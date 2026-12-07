@@ -7,7 +7,7 @@
 Cockpit+ to otwarte oprogramowanie do nawigacji FullView i dodatkowych wskazań kokpitu. Aplikacja odczytuje telemetrię UDS wyłącznie do odczytu. Interfejs aplikacji jest po polsku, a teksty wyświetlane na zestawie wskaźników i HUD można przełączać między angielskim (domyślnie) i polskim.
 
 > [!NOTE]
-> Wersja `0.9.25` zawiera polski interfejs Cockpit+ i odświeżone strony prawego widżetu. Funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
+> Wersja `0.9.26` poprawia strony Trip i spalania, dokładność dystansu podróży, wyświetlanie polskich znaków w Media oraz przełączanie ekranów BC. Funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
 
 ## Funkcje
 
@@ -28,7 +28,7 @@ Repozytorium udostępnia aplikację Cockpit+ i narzędzie `cockpit-fullview`. Po
 | `cluster-render` | Narzędzie | `2.9.9` | Renderowanie warstw zestawu wskaźników i HUD, tekst GPU oraz wygaszanie krawędzi mapy |
 | `waze-on-cluster` | Narzędzie | `2.9.6` | Projekcja CarPlay / Android Auto na zestaw wskaźników i HUD |
 | `cockpit-fullview` | Narzędzie | `1.1.0` | Konfiguracja trybu FullView i naprawa konfliktujących ustawień |
-| `id7_cockpit_plus` | Aplikacja | `0.9.25` | Menu, widżety zestawu wskaźników i HUD |
+| `id7_cockpit_plus` | Aplikacja | `0.9.26` | Menu, widżety zestawu wskaźników i HUD |
 
 ## Instalacja z MGU Store
 
