@@ -309,6 +309,14 @@ process.on('message', (msg) => {
         if (hu.settings.get('demo') !== (simMode === 'manual' ? 'off' : 'ice')) {
             applyBenchSetting('demo', simMode === 'manual' ? 'off' : 'ice');
         }
+    } else if (msg.t === 'bc') {
+        const feedBcStalk = (pressed) => hu.feed('de.bmw.body.Light', 'IndicatorSteeringColumn', {
+            operationColumnStalks: pressed ? 0x40 : 0,
+        });
+        // Establish a released baseline, then simulate a short press/release on the BC stalk.
+        feedBcStalk(false);
+        feedBcStalk(true);
+        setTimeout(() => feedBcStalk(false), 180);
     } else if (msg.t === 'set') {
         applyBenchSetting(msg.key, msg.value);
     }

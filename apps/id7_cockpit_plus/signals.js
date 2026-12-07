@@ -1561,6 +1561,7 @@ class SignalHub {
         this.callStateChangedAt = 0;
         this.callEndedAt = 0;
         this.live = { tpms: {}, brakeRestVal: null, rawBraking: null };
+        this._tripDistanceEstimate = null;
         this._bdsGbxFirst = null;
         this._bdsGbxMoved = false;
         this._egsFails = 0;
@@ -1659,6 +1660,7 @@ class SignalHub {
                 if (val !== null) {
                     const prevSpd = this.live.speedKmh;
                     this.live.speedKmh = val;
+                    this.live.speedKmhUpdatedAt = Date.now();
                     markReal();
                     const g = this.guess.feed(this.live.rpm, val);
                     if (g !== null) this.live.guessedGear = g;
@@ -2034,9 +2036,13 @@ class SignalHub {
             statusBordcomputerTravelData: (v) => {
                 if (!v || typeof v !== 'object') return;
                 // KombiIF.statusBordcomputerTravelData.wayPassed is always in km (never display miles)
-                if (typeof v.wayPassed === 'number' && v.wayPassed < 65535) {
-                    this.live.rawWayPassed = v.wayPassed;
-                    this.live.tripDistKm = v.wayPassed;
+                if (typeof v.wayPassed === 'number' && isFinite(v.wayPassed) && v.wayPassed >= 0) {
+                    // KOMBI uses the top uint16 values as unavailable/uninitialized sentinels.
+                    // In particular, 65533 can appear before the engine starts; don't display it
+                    // as a real trip distance. Present an empty trip as 0 km instead.
+                    const wayPassed = v.wayPassed >= 65533 ? 0 : v.wayPassed;
+                    this.live.rawWayPassed = wayPassed;
+                    this.live.tripDistKm = wayPassed;
                 }
                 if (typeof v.rideDurationHours === 'number' && v.rideDurationHours < 4095 &&
                     typeof v.rideDurationMinutes === 'number' && v.rideDurationMinutes < 60) {
@@ -3104,6 +3110,38 @@ class SignalHub {
         return this.navTracker.routing() && !this.navTracker.phonesMismatch();
     }
 
+    tripDistanceForDisplay(now) {
+        const rawKm = this.live.tripDistKm;
+        if (typeof rawKm !== 'number' || !isFinite(rawKm) || rawKm < 0) return null;
+
+        // Keep BMW's native 100 m precision when it is available. When KombiIF publishes
+        // whole kilometres, use that value as the entire-kilometre base and estimate only
+        // the fractional 100 m digit from speed. Never let interpolation advance the base.
+        if (Math.abs(rawKm * 10 - Math.round(rawKm * 10)) > 0.001) {
+            this._tripDistanceEstimate = null;
+            return rawKm;
+        }
+
+        let estimate = this._tripDistanceEstimate;
+        if (!estimate || rawKm < estimate.rawKm) {
+            this._tripDistanceEstimate = { rawKm, fractionKm: 0, updatedAt: now };
+            return rawKm;
+        }
+
+        const elapsedMs = Math.max(0, Math.min(1000, now - estimate.updatedAt));
+        const speedFresh = now - (this.live.speedKmhUpdatedAt || 0) <= 2000;
+        const speedKmh = speedFresh && typeof this.live.speedKmh === 'number' && isFinite(this.live.speedKmh)
+            ? Math.max(0, Math.min(300, this.live.speedKmh)) : 0;
+        estimate.fractionKm = Math.min(0.9, estimate.fractionKm + speedKmh * elapsedMs / 3600000);
+        if (rawKm > estimate.rawKm) {
+            // Only KOMBI may advance the whole-kilometre value; start a fresh fraction.
+            estimate.fractionKm = 0;
+            estimate.rawKm = rawKm;
+        }
+        estimate.updatedAt = now;
+        return rawKm + estimate.fractionKm;
+    }
+
     snapshot(nowMs) {
         const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
         const demoMode = (this.ctx.settings && this.ctx.settings.get('demo')) || 'auto';
@@ -3253,7 +3291,7 @@ class SignalHub {
             charging,
             localClockOffsetMin,
             carClockSource: l.carClockSource || null,
-            tripDistKm: l.tripDistKm !== undefined ? l.tripDistKm : null,
+            tripDistKm: this.tripDistanceForDisplay(now),
             rawWayPassed: l.rawWayPassed !== undefined ? l.rawWayPassed : null,
             odoKm: l.odoKm !== undefined ? l.odoKm : null,
             tripMinutes: l.tripMinutes !== undefined ? l.tripMinutes : null,

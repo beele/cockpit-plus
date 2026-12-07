@@ -400,6 +400,11 @@ const httpServer = http.createServer(async (req, res) => {
         res.writeHead(204);
         return res.end();
     }
+    if (req.method === 'POST' && route === '/bc') {
+        if (workerProc) workerProc.send({ t: 'bc' });
+        res.writeHead(204);
+        return res.end();
+    }
     if (req.method === 'POST' && route === '/setting') {
         const body = await parseJsonBody(req);
         if (workerProc) workerProc.send({ t: 'set', key: body.key, value: body.value });

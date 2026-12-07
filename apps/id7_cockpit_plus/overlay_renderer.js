@@ -1912,8 +1912,11 @@ class OverlayRenderer {
                         this.lastRightWidgetKey = rwKey;
                     }
                 }
-                this._setVisible('right_widget', true);
+                // Upload the newly painted page before revealing a widget that was hidden.
+                // Otherwise cluster-render can process `visible: true` first and briefly
+                // expose the previous page's retained pixels (for example Media before Trip).
                 this._upload('right_widget');
+                this._setVisible('right_widget', true);
             } else {
                 this.mediaMarqueeActive = false;
                 this._setVisible('right_widget', false);
@@ -2570,17 +2573,18 @@ class OverlayRenderer {
         const tripMinutes = typeof t.tripMinutes === 'number' && isFinite(t.tripMinutes) && t.tripMinutes >= 0 ? t.tripMinutes : null;
         const durationText = tripMinutes === null ? '---' : Math.floor(tripMinutes / 60) + ' h ' + String(Math.floor(tripMinutes % 60)).padStart(2, '0') + ' min';
 
-        cv.text(tr('TOTAL MILEAGE'), midX, 92, 15, quiet, { font: 'label', align: 'center' });
-        cv.text(odoText, midX, 137, 31, ink, { font: 'num', align: 'center' });
-        cv.fillRect(leftX, 164, rightX - leftX, 1, line);
+        // Keep the complete trip composition vertically centered in the 520px widget.
+        cv.text(tr('TOTAL MILEAGE'), midX, 146, 15, quiet, { font: 'label', align: 'center' });
+        cv.text(odoText, midX, 191, 31, ink, { font: 'num', align: 'center' });
+        cv.fillRect(leftX, 218, rightX - leftX, 1, line);
 
         // BMW's current KombiIF feed exposes the trip distance/time as the resettable
         // since-start values. It does not expose the selected factory/custom BC range mode.
-        cv.text(tr('SINCE START'), midX, 198, 15, quiet, { font: 'label', align: 'center' });
-        cv.text(tripText, midX, 244, 30, ink, { font: 'num', align: 'center' });
-        cv.fillRect(leftX, 278, rightX - leftX, 1, line);
-        cv.text(tr('DRIVING TIME'), leftX, 332, 14, quiet, { font: 'label', align: 'left' });
-        cv.text(durationText, rightX, 332, 17, secondary, { font: 'num', align: 'right' });
+        cv.text(tr('SINCE START'), midX, 252, 15, quiet, { font: 'label', align: 'center' });
+        cv.text(tripText, midX, 298, 30, ink, { font: 'num', align: 'center' });
+        cv.fillRect(leftX, 332, rightX - leftX, 1, line);
+        cv.text(tr('DRIVING TIME'), leftX, 386, 14, quiet, { font: 'label', align: 'left' });
+        cv.text(durationText, rightX, 386, 17, secondary, { font: 'num', align: 'right' });
     }
 
     /** Separate BC page for average and instantaneous fuel consumption. */
@@ -2599,14 +2603,13 @@ class OverlayRenderer {
         const avgFuel = formatFuelEff(avgL100, false, units);
         const instFuel = formatFuelEff(eff && eff.fuelInstLPer100km, eff && eff.isDfco, units);
 
-        cv.fillRect(leftX, 164, rightX - leftX, 1, line);
-        cv.text(tr('AVG. FUEL'), 116, 218, 14, quiet, { font: 'label', align: 'center' });
-        cv.text(tr('INSTANT FUEL'), 272, 218, 14, quiet, { font: 'label', align: 'center' });
-        cv.fillRect(midX, 190, 1, 112, line);
-        const avgFit = fitTextLine(cv, avgFuel.value + ' ' + avgFuel.unit, 142, [23, 21, 19, 17], 'num');
-        const instFit = fitTextLine(cv, instFuel.value + ' ' + instFuel.unit, 142, [23, 21, 19, 17], 'num');
-        cv.text(avgFit.text, 116, 264, avgFit.size, ink, { font: 'num', align: 'center' });
-        cv.text(instFit.text, 272, 264, instFit.size, ink, { font: 'num', align: 'center' });
+        cv.text(tr('AVG. FUEL'), midX, 180, 16, quiet, { font: 'label', align: 'center' });
+        const avgFit = fitTextLine(cv, avgFuel.value + ' ' + avgFuel.unit, rightX - leftX, [30, 28, 26, 24, 22], 'num');
+        cv.text(avgFit.text, midX, 226, avgFit.size, ink, { font: 'num', align: 'center' });
+        cv.fillRect(leftX, 260, rightX - leftX, 1, line);
+        cv.text(tr('INSTANT FUEL'), midX, 304, 16, quiet, { font: 'label', align: 'center' });
+        const instFit = fitTextLine(cv, instFuel.value + ' ' + instFuel.unit, rightX - leftX, [30, 28, 26, 24, 22], 'num');
+        cv.text(instFit.text, midX, 350, instFit.size, ink, { font: 'num', align: 'center' });
     }
 
     /**

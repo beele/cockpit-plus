@@ -48,6 +48,10 @@ function hasImageMagic(buf) {
 
 function isRenderableMediaCp(cp) {
     if (cp >= 0x20 && cp <= 0x7e) return true;
+    // Polish Latin letters are part of song/artist metadata and must not be transliterated.
+    if ([0x0104, 0x0105, 0x0106, 0x0107, 0x0118, 0x0119, 0x0141, 0x0142,
+        0x0143, 0x0144, 0x00d3, 0x00f3, 0x015a, 0x015b, 0x0179, 0x017a,
+        0x017b, 0x017c].indexOf(cp) >= 0) return true;
     if (cp === 0x00b0 || cp === 0x00b7 || cp === 0x2014 || cp === 0x2022 || cp === 0x2026) return true;
     if (cp >= 0x3000 && cp <= 0x30ff) return true; // CJK symbols, Hiragana, Katakana
     if (cp >= 0x31f0 && cp <= 0x31ff) return true; // Katakana phonetic extensions
@@ -67,7 +71,7 @@ function cleanMediaText(raw, maxLen) {
     if (typeof raw !== 'string') return '';
     const rawTrim = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!rawTrim) return '';
-    // Map common punctuation & Latin diacritics while keeping CJK / Japanese / Korean intact
+    // Map common punctuation while keeping Polish, CJK, Japanese and Korean text intact.
     let mapped = rawTrim
         .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
         .replace(/[\u201C\u201D\u201E]/g, '"')
@@ -79,8 +83,6 @@ function cleanMediaText(raw, maxLen) {
         .replace(/\u00E6/g, 'ae')
         .replace(/\u00D8/g, 'O')
         .replace(/\u00F8/g, 'o')
-        .replace(/\u0141/g, 'L')
-        .replace(/\u0142/g, 'l')
         .replace(/\uFF08/g, '(')
         .replace(/\uFF09/g, ')')
         .replace(/\uFF01/g, '!')
@@ -88,9 +90,20 @@ function cleanMediaText(raw, maxLen) {
         .replace(/\uFF1A/g, ':')
         .replace(/\uFF5E/g, '~');
     if (typeof mapped.normalize === 'function') {
-        // Strip Latin combining diacritics (U+0300..U+036F) then re-compose NFC so Japanese
-        // dakuten/handakuten (e.g. 'で', 'が', 'ぱ') and Korean Hangul stay intact!
-        mapped = mapped.normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC');
+        // Preserve Polish letters when metadata arrives decomposed (e.g. 'ą' as 'a' + ogonek),
+        // while folding other Latin accents to ASCII as before. Re-compose afterward so Japanese
+        // dakuten/handakuten and Korean Hangul stay intact.
+        mapped = mapped.normalize('NFD')
+            .replace(/A\u0328/g, 'Ą').replace(/a\u0328/g, 'ą')
+            .replace(/C\u0301/g, 'Ć').replace(/c\u0301/g, 'ć')
+            .replace(/E\u0328/g, 'Ę').replace(/e\u0328/g, 'ę')
+            .replace(/N\u0301/g, 'Ń').replace(/n\u0301/g, 'ń')
+            .replace(/O\u0301/g, 'Ó').replace(/o\u0301/g, 'ó')
+            .replace(/S\u0301/g, 'Ś').replace(/s\u0301/g, 'ś')
+            .replace(/Z\u0301/g, 'Ź').replace(/z\u0301/g, 'ź')
+            .replace(/Z\u0307/g, 'Ż').replace(/z\u0307/g, 'ż')
+            .replace(/[\u0300-\u036f]/g, '')
+            .normalize('NFC');
     }
     let kept = '';
     for (const ch of mapped) {

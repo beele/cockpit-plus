@@ -56,6 +56,8 @@
   .controls-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 7px 10px; }
   .ctrl { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); }
   .ctrl-row { display: flex; align-items: center; gap: 6px; }
+  .bc-control button { border-color: var(--cyan); color: #fff; font-weight: 600; }
+  .bc-control button:disabled { opacity: .6; cursor: wait; }
   .ctrl input[type="range"] { width: 100%; margin: 0; accent-color: var(--cyan); }
   .pill { display: inline-block; padding: 1px 7px; border-radius: 99px; font-size: 11px; border: 1px solid var(--border); background: #0c131e; color: var(--cyan); }
   .settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
@@ -214,6 +216,18 @@ function buildUiControls() {
 
   const mBox = document.getElementById('manualControls');
   mBox.innerHTML = '';
+  const bcDiv = document.createElement('div');
+  bcDiv.className = 'ctrl bc-control';
+  bcDiv.innerHTML = '<span>Przycisk komputera pokładowego</span><button type="button">BC · następny ekran</button>';
+  const bcButton = bcDiv.querySelector('button');
+  bcButton.onclick = () => {
+    bcButton.disabled = true;
+    fetch('/bc', { method: 'POST' })
+      .catch(() => {})
+      .finally(() => setTimeout(() => { bcButton.disabled = false; }, 250));
+  };
+  mBox.appendChild(bcDiv);
+
   SLIDERS.forEach((s) => {
     const d = document.createElement('div');
     d.className = 'ctrl';
