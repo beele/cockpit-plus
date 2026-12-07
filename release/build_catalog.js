@@ -25,7 +25,7 @@ const DIST_DIR = path.join(ROOT, 'dist');
 
 function parseArgs(argv) {
   const opts = {
-    repo: process.env.GITHUB_REPOSITORY || 'Hyperionism/idrive7-cockpit-plus',
+    repo: process.env.GITHUB_REPOSITORY || 'bmw-apps/cockpit-plus-pl',
     tag: '',
     language: 'en',
     extraCatalogs: [],
@@ -258,7 +258,7 @@ function main() {
 
   fs.mkdirSync(DIST_DIR, { recursive: true });
 
-  // 1. Build Cockpit+ OAP app tarball (--omit-sdk) with Simplified Chinese UI by default
+  // 1. Build with English as the fallback; all runtime locales, including Polish, are bundled.
   const buildArgs = [...py.args, BUILD_PY, '--app-root', ROOT, '--language', opts.language, '--omit-sdk', appManifest.id];
   const buildRes = childProcess.spawnSync(py.cmd, buildArgs, { cwd: ROOT, encoding: 'utf8' });
   if (buildRes.status !== 0) {

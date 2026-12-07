@@ -3,6 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 const defaultLocale = require('./locale.json');
+let polishDict = {};
+try { polishDict = JSON.parse(fs.readFileSync(path.join(__dirname, 'locales', 'pl.json'), 'utf8')); } catch (e) { /* optional in development builds */ }
 let dict = defaultLocale.strings || {};
 const defaultLanguage = defaultLocale.language || 'en';
 let systemLanguage = null;
@@ -27,6 +29,7 @@ function normalizeLanguage(raw) {
     if (/^zh[-_]?cn\b|^zh[-_]?sg\b|^zh[-_]?hans\b|^zh$|chinese[_ -]?simplified|simplified[_ -]?chinese/.test(low)) {
         return 'zh-CN';
     }
+    if (/^pl(?:[-_][a-z]{2})?$|polish|polski|polish/.test(low)) return 'pl';
     if (/^[a-z]{2}(?:[-_][a-z]{2})?$/.test(low) || /english|german|deutsch|french|francais|spanish|espanol|italian|italiano|japanese|korean|russian|dutch|polish|portuguese|swedish|turkish|arabic/.test(low)) {
         return 'en';
     }
@@ -45,6 +48,12 @@ function setSystemLanguage(raw) {
 // The rule picks the form index; Node 8 on the car has no Intl.PluralRules.
 const PLURAL_RULES = {
     en: (n) => (n === 1 ? 0 : 1),
+    pl: (n) => {
+        const n10 = Math.abs(n) % 10, n100 = Math.abs(n) % 100;
+        if (n === 1) return 0;
+        if (n10 >= 2 && n10 <= 4 && !(n100 >= 12 && n100 <= 14)) return 1;
+        return 2;
+    },
     ru: (n) => { // one | few | many
         const mod100 = Math.abs(n) % 100, mod10 = mod100 % 10;
         if (mod100 >= 11 && mod100 <= 14) return 2;
@@ -128,4 +137,16 @@ function t(value) {
     cache.set(s, out);
     return out;
 }
-module.exports = { t, plural, PLURAL_RULES, dict, getLanguage, setLanguage, normalizeLanguage, setSystemLanguage, getSystemLanguage };
+const polishPhrases = Object.keys(polishDict).filter((s) => s.length >= 4 && s.indexOf('|') < 0).sort((a, b) => b.length - a.length);
+const polishPattern = polishPhrases.length
+    ? new RegExp('(^|[^A-Za-z0-9_./])(' + polishPhrases.map(escape).join('|') + ')(?=$|[^A-Za-z0-9_./])', 'gi')
+    : /(?!)/;
+function tm(value) {
+    const s = String(value == null ? '' : value);
+    const key = s.trim();
+    if (Object.prototype.hasOwnProperty.call(polishDict, key)) {
+        return s.slice(0, s.indexOf(key)) + polishDict[key] + s.slice(s.indexOf(key) + key.length);
+    }
+    return s.replace(polishPattern, (_, before, word) => before + (polishDict[word] || polishDict[word.toLowerCase()] || word));
+}
+module.exports = { t, tm, plural, PLURAL_RULES, dict, getLanguage, setLanguage, normalizeLanguage, setSystemLanguage, getSystemLanguage };

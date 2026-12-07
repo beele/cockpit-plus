@@ -11,7 +11,7 @@
 
 const mgu = require('./kit/mgu');
 const fontsMod = require('./kit/fonts');
-const { t: tr, getLanguage, setLanguage } = require('./kit/i18n');
+const { tm, setLanguage } = require('./kit/i18n');
 const { installStockBmwFonts, getFontStatus } = require('./bmw_font');
 const { SignalHub } = require('./signals');
 const { EfficiencyTracker } = require('./efficiency');
@@ -20,11 +20,26 @@ const { OverlayRenderer } = require('./overlay_renderer');
 const { formatTemp, formatSpeed } = require('./units');
 
 function asciiOnly(str) {
-    const out = tr(String(str == null ? '' : str));
-    if (getLanguage() === 'en') {
-        return out.replace(/\u00B0/g, ' ').replace(/[^\x20-\x7e]/g, '');
-    }
-    return out.replace(/[\x00-\x1f\x7f]/g, '');
+    return tm(String(str == null ? '' : str)).replace(/[\x00-\x1f\x7f]/g, '');
+}
+
+// The setting controls cluster/HUD graphics only. The app menus remain Polish;
+// map legacy Auto/Chinese values to English so upgraded installs get the new default.
+function requestedUiLanguage(value) {
+    return String(value || '').toLowerCase() === 'pl' ? 'pl' : 'en';
+}
+
+function yieldReasonName(value) {
+    const names = {
+        phone_call: tm('phone call'), waze_hud: tm('Waze HUD'), route: tm('route'),
+        minimap: tm('mini-map'), lanes: tm('lane guidance'), bmw_nav_fallback: tm('BMW navigation'),
+    };
+    return names[value] || '';
+}
+
+function vehicleModeName(value) {
+    const names = { gas_warm: tm('Petrol'), gas_cold: tm('Cold engine'), ev_drive: tm('Electric'), ev_regen: tm('Regen') };
+    return names[value] || tm('Live');
 }
 
 function fmtTempAscii(tempC, units) {
@@ -145,7 +160,7 @@ function buildPreviewAlertByKey(key, units, seq, liveTpms) {
 
 function createBackgroundRuntime(bg) {
     const { settings, log, dataDir } = bg;
-    setLanguage(settings.get('uiLanguage') || 'auto');
+    setLanguage(requestedUiLanguage(settings.get('uiLanguage')));
     installStockBmwFonts(fontsMod, { cacheDir: dataDir, log });
 
     // Migrate legacy v0.6/v0.7.0 rightWidgetMode dropdown into widgetMedia + widgetTrip checkboxes once
@@ -341,7 +356,7 @@ function createBackgroundRuntime(bg) {
     hub.syncDemand(settings.values, { diagVisible: false });
 
     settings.onChange(() => {
-        setLanguage(settings.get('uiLanguage') || 'auto');
+        setLanguage(requestedUiLanguage(settings.get('uiLanguage')));
         hub.syncDemand(settings.values, { diagVisible: state.diagVisible });
         const nowEnabled = settings.get('enabled') !== false;
         if (!prevEnabled && nowEnabled) {
@@ -384,7 +399,7 @@ mgu.run({
 
         let lastAppliedLangPref = null;
         const syncUiLanguage = (force) => {
-            const pref = settings.get('uiLanguage') || 'auto';
+            const pref = requestedUiLanguage(settings.get('uiLanguage'));
             if (!force && pref === lastAppliedLangPref) return;
             lastAppliedLangPref = pref;
             Object.keys(lastRowCache).forEach((k) => { delete lastRowCache[k]; });
@@ -393,9 +408,9 @@ mgu.run({
             } else {
                 setLanguage(pref);
             }
-            try { ui.text('BTN_READ_NOW', tr('Read UDS Sensors Now')); } catch (e) { /* ignore */ }
+            try { ui.text('BTN_READ_NOW', tm('Read UDS Sensors Now')); } catch (e) { /* ignore */ }
             if (!lastProbeActive) {
-                try { ui.text('BTN_PROBE_BRAKE', tr('Record 30s Brake Probe')); } catch (e) { /* ignore */ }
+                try { ui.text('BTN_PROBE_BRAKE', tm('Record 30s Brake Probe')); } catch (e) { /* ignore */ }
             }
         };
         syncUiLanguage(true);
@@ -405,15 +420,6 @@ mgu.run({
                 tick(Date.now(), true);
             }
         });
-        if (typeof ctx.onSystemLanguageChange === 'function') {
-            ctx.onSystemLanguageChange(() => {
-                if ((settings.get('uiLanguage') || 'auto') === 'auto') {
-                    syncUiLanguage(true);
-                    tick(Date.now(), true);
-                }
-            });
-        }
-
         function setTwoRow(name, row1, row2) {
             const r1 = asciiOnly(row1);
             const r2 = asciiOnly(row2);
@@ -459,8 +465,8 @@ mgu.run({
             const fmtSigned = (n) => (n > 0 ? ('+' + n) : String(n));
             setTwoRow(
                 'POS_STATUS',
-                tr(cfg.label) + '  |  X ' + fmtSigned(vx) + ' px, Y ' + fmtSigned(vy) + ' px',
-                tr('Step') + ': ' + step + ' px  |  X [' + cfg.minX + '..+' + cfg.maxX + '], Y [' + cfg.minY + '..+' + cfg.maxY + ']'
+                tm(cfg.label) + '  |  X ' + fmtSigned(vx) + ' px, Y ' + fmtSigned(vy) + ' px',
+                tm('Step') + ': ' + step + ' px  |  X [' + cfg.minX + '..+' + cfg.maxX + '], Y [' + cfg.minY + '..+' + cfg.maxY + ']'
             );
         }
 
@@ -487,14 +493,14 @@ mgu.run({
             if (pa && rem > 0) {
                 setTwoRow(
                     'ALERT_PREVIEW_STATUS',
-                    tr(dismissed ? 'Dismissed via BC: ' : 'Showing: ') + tr(pa.hudText || pa.label) + ' (' + rem + 's)',
-                    tr(pa.desc || 'Preview active') + (dismissed ? (' - ' + tr('Tap any alert to re-trigger')) : (' - ' + tr('Press BC to dismiss')))
+                    tm(dismissed ? 'Dismissed via BC: ' : 'Showing: ') + tm(pa.hudText || pa.label) + ' (' + rem + 's)',
+                    tm(pa.desc || 'Preview active') + (dismissed ? (' - ' + tm('Tap any alert to re-trigger')) : (' - ' + tm('Press BC to dismiss')))
                 );
             } else {
                 setTwoRow(
                     'ALERT_PREVIEW_STATUS',
-                    tr('No Alert Preview Active'),
-                    tr('Tap any alert below to auto-switch Right Widget & HUD for 30s')
+                    tm('No Alert Preview Active'),
+                    tm('Tap any alert below to auto-switch Right Widget & HUD for 30s')
                 );
             }
         }
@@ -511,28 +517,28 @@ mgu.run({
                 setTwoRow(
                     'STATUS_SUMMARY',
                     isScene
-                        ? (tr('Action Needed: Stale cluster-render.local.conf') + ' (' + renderer.slotStatus.sceneId + ')')
-                        : (tr('Action Needed: Revert cluster-render.local.conf') + ' (' + renderer.slotStatus.panelSlot + ')'),
+                        ? (tm('Action Needed: Stale cluster-render.local.conf') + ' (' + renderer.slotStatus.sceneId + ')')
+                        : (tm('Action Needed: Revert cluster-render.local.conf') + ' (' + renderer.slotStatus.panelSlot + ')'),
                     isScene
-                        ? tr('panel_scene_id 0x010004f0 conflicts with map; reinstall cockpit-fullview or set 0x010004f8')
-                        : tr('Slot 0x202 hides Power Gauge; reinstall cockpit-fullview to restore 0x203')
+                        ? tm('panel_scene_id 0x010004f0 conflicts with map; reinstall cockpit-fullview or set 0x010004f8')
+                        : tm('Slot 0x202 hides Power Gauge; reinstall cockpit-fullview to restore 0x203')
                 );
                 return;
             }
 
-            const clusterNote = (sum.showMapOverlay || sum.nativePanelReleased) ? ('  |  ' + tr('Map 0x100 (BC OK)'))
-                : (sum.isCharging ? ('  |  ' + tr('Charging (auto)'))
-                    : (sum.hudYieldedToNav ? ('  |  ' + tr('HUD yielded') + ' (' + (sum.hudYieldReason || 'mini-map') + ')')
-                        : (sum.wocHudOverlay ? ('  |  ' + tr('HUD over Waze'))
-                            : (sum.showOwnHudNav ? ('  |  ' + tr('HUD + Nav')) : ''))));
-            const stateTag = !enabled ? tr('Metrics Paused')
-                : (renderer.ready ? tr('Metrics Active') : tr('Waiting for cluster-render')) +
-                  '  |  ' + (t.demo ? tr('Demo') : tr('Live')) + ' ' + model.profile.mode.toUpperCase().replace('_', ' ') +
+            const clusterNote = (sum.showMapOverlay || sum.nativePanelReleased) ? ('  |  ' + tm('Map 0x100 (BC OK)'))
+                : (sum.isCharging ? ('  |  ' + tm('Charging (auto)'))
+                    : (sum.hudYieldedToNav ? ('  |  ' + tm('HUD yielded') + ' (' + (yieldReasonName(sum.hudYieldReason) || tm('mini-map')) + ')')
+                        : (sum.wocHudOverlay ? ('  |  ' + tm('HUD over Waze'))
+                            : (sum.showOwnHudNav ? ('  |  ' + tm('HUD + Nav')) : ''))));
+            const stateTag = !enabled ? tm('Metrics Paused')
+                : (renderer.ready ? tm('Metrics Active') : tm('Waiting for cluster-render')) +
+                  '  |  ' + (t.demo ? tm('Demo') : tm('Live')) + ' ' + vehicleModeName(model.profile.mode) +
                   clusterNote;
 
             const socPart = (typeof t.soc === 'number' && isFinite(t.soc)) ? ('SOC ' + Math.round(t.soc) + '%')
-                : (tr('OIL') + ' ' + fmtTempAscii(t.oilTempC, units));
-            const gearPart = sum.isCharging ? (tr('Stage') + ' P') : (sum.inNormalD ? (tr('Gear') + ' D' + Math.round(t.gear)) : (tr('Stage') + ' ' + (t.stage || '--')));
+                : (tm('OIL') + ' ' + fmtTempAscii(t.oilTempC, units));
+            const gearPart = sum.isCharging ? (tm('Stage') + ' P') : (sum.inNormalD ? (tm('Gear') + ' D' + Math.round(t.gear)) : (tm('Stage') + ' ' + (t.stage || '--')));
             const detailLine = hero.value + ' ' + hero.unit +
                 '  |  ' + asciiOnly(sum.subText || '--') +
                 '  |  ' + socPart +
@@ -540,39 +546,39 @@ mgu.run({
 
             setTwoRow('STATUS_SUMMARY', stateTag, detailLine);
 
-            const targetNames = { both: tr('Cluster + HUD'), cluster: tr('Cluster only'), hud: tr('HUD only') };
-            const genLine = (enabled ? tr('Enabled') : tr('Paused')) + '  |  ' +
-                (targetNames[settings.get('displayTarget') || 'both'] || tr('Cluster + HUD')) +
-                '  |  ' + tr('Units') + ': ' + units.system.toUpperCase();
-            setTwoRow('TAB_GENERAL', tr('General'), genLine);
+            const targetNames = { both: tm('Cluster + HUD'), cluster: tm('Cluster only'), hud: tm('HUD only') };
+            const genLine = (enabled ? tm('Enabled') : tm('Paused')) + '  |  ' +
+                (targetNames[settings.get('displayTarget') || 'both'] || tm('Cluster + HUD')) +
+                '  |  ' + tm('Units') + ': ' + units.system.toUpperCase();
+            setTwoRow('TAB_GENERAL', tm('General'), genLine);
 
             const rwParts = [];
-            if (settings.get('widgetMedia') !== false) rwParts.push(tr('Media'));
-            if (settings.get('widgetTrip') !== false) rwParts.push(tr('Trip'));
-            if (settings.get('widgetTpms') !== false) rwParts.push(tr('Tires'));
-            if (sum.isCharging) rwParts.push(tr('Charging'));
+            if (settings.get('widgetMedia') !== false) rwParts.push(tm('Media'));
+            if (settings.get('widgetTrip') !== false) rwParts.push(tm('Trip'));
+            if (settings.get('widgetTpms') !== false) rwParts.push(tm('Tires'));
+            if (sum.isCharging) rwParts.push(tm('Charging'));
             const clusExtras = [];
-            if (settings.get('clusterTurnCard') !== false) clusExtras.push(tr('Turn'));
+            if (settings.get('clusterTurnCard') !== false) clusExtras.push(tm('Turn'));
             if (settings.get('clusterEtaPill') !== false) clusExtras.push('ETA');
-            if (sum.showClusterSpeed) clusExtras.push(tr('Spd'));
-            if (settings.get('cabinTempDisplay') !== false) clusExtras.push(tr('Cabin'));
+            if (sum.showClusterSpeed) clusExtras.push(tm('Spd'));
+            if (settings.get('cabinTempDisplay') !== false) clusExtras.push(tm('Cabin'));
             if (settings.get('hvSocGauge') !== false && (model.profile.vehicleType === 'phev' || model.profile.vehicleType === 'bev')) clusExtras.push('HV%');
             const mapModeVal = String(settings.get('mapHostMode') || 'fullview_dials');
-            const mapModeLbl = mapModeVal === 'center_panel' ? tr('Center Map')
-                : (mapModeVal === 'native' ? tr('Native Map') : tr('FullView'));
+            const mapModeLbl = mapModeVal === 'center_panel' ? tm('Center Map')
+                : (mapModeVal === 'native' ? tm('Native Map') : tm('FullView'));
             const clusLine = mapModeLbl +
-                '  |  ' + tr('Widgets') + ': ' + (rwParts.length ? rwParts.join('+') : tr('Off')) +
+                '  |  ' + tm('Widgets') + ': ' + (rwParts.length ? rwParts.join('+') : tm('Off')) +
                 (clusExtras.length ? ('  |  +' + clusExtras.join('/')) : '') +
-                '  |  ' + tr('Gear') + ': ' + (settings.get('gearDisplay') || 'below_speed');
-            setTwoRow('TAB_CLUSTER', tr('Cluster'), clusLine);
+                '  |  ' + tm('Gear') + ': ' + settings.display('gearDisplay');
+            setTwoRow('TAB_CLUSTER', tm('Cluster'), clusLine);
 
             const hwMode = settings.get('hudHeadway') || 'full';
-            const hudLine = tr('Nav') + ': ' + (settings.get('hudNavMode') || 'own_nav_minimap') +
-                '  |  ' + tr('Headway') + ': ' + hwMode +
-                '  |  ' + (settings.get('hudLine1') || 'efficiency_gear') +
-                '/' + (settings.get('hudLine2') || 'power') +
-                '/' + (settings.get('hudLine3') || 'brake');
-            setTwoRow('TAB_HUD', tr('HUD'), hudLine);
+            const hudLine = tm('Nav') + ': ' + settings.display('hudNavMode') +
+                '  |  ' + tm('Headway') + ': ' + settings.display('hudHeadway') +
+                '  |  ' + settings.display('hudLine1') +
+                '/' + settings.display('hudLine2') +
+                '/' + settings.display('hudLine3');
+            setTwoRow('TAB_HUD', tm('HUD'), hudLine);
         }
 
         function updateDiagRows(model) {
@@ -584,7 +590,7 @@ mgu.run({
             const spd = formatSpeed(t.speedKmh, units);
             const diagStats = (hub.uds && hub.uds.stats) || {};
 
-            const connState = renderer.ready ? tr('Connected') : (renderer.connected ? tr('Handshake') : tr('Disconnected'));
+            const connState = renderer.ready ? tm('Connected') : (renderer.connected ? tm('Handshake') : tm('Disconnected'));
             const clusterModeNote = renderer.slotStatus.conflictSlot
                 ? (renderer.slotStatus.panelSlot + ' (BLOCKS POWER GAUGE - revert local.conf!)')
                 : (renderer.slotStatus.conflictScene
@@ -592,7 +598,7 @@ mgu.run({
                     : (sum.nativePanelReleased ? 'native 0x100 (0x203 off -> stock BC 0x200)'
                         : (sum.showMapOverlay ? 'map 0x100 (BC widget OK)'
                             : (sum.panelAllowed ? ('panel ' + renderer.slotStatus.panelSlot + ' [RW:' + (sum.rightWidgetPage || 'off') + ']') : 'cluster idle'))));
-            const hudNote = sum.hudYieldedToNav ? ('HUD yielded (' + (sum.hudYieldReason || 'nav') + ')')
+            const hudNote = sum.hudYieldedToNav ? ('HUD yielded (' + (yieldReasonName(sum.hudYieldReason) || tm('nav')) + ')')
                 : (sum.wocHudOverlay ? 'HUD 3-line over Waze'
                     : (sum.showOwnHudNav ? ('HUD ' + (sum.showHudRoad ? 'RoadBanner+Nav' : 'FullNav')) : (sum.showHud ? 'HUD 3-line' : 'HUD off')));
             const fSt = getFontStatus();
@@ -920,18 +926,18 @@ mgu.run({
         });
 
         ui.onClick('BTN_READ_NOW', () => {
-            ui.text('BTN_READ_NOW', tr('Reading UDS...'));
+            ui.text('BTN_READ_NOW', tm('Reading UDS...'));
             hub.pollNow().then(() => {
-                ui.text('BTN_READ_NOW', tr('Read UDS Sensors Now'));
+                ui.text('BTN_READ_NOW', tm('Read UDS Sensors Now'));
                 tick(Date.now(), true);
             }).catch(() => {
-                ui.text('BTN_READ_NOW', tr('Read UDS Sensors Now'));
+                ui.text('BTN_READ_NOW', tm('Read UDS Sensors Now'));
             });
         });
 
         ui.onClick('BTN_PROBE_BRAKE', () => {
             lastProbeActive = true;
-            ui.text('BTN_PROBE_BRAKE', tr('Recording Probe (30s)...'));
+            ui.text('BTN_PROBE_BRAKE', tm('Recording Probe (30s)...'));
             hub.startProbe(30000).then(() => {
                 tick(Date.now(), true);
             }).catch(() => {});

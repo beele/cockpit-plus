@@ -881,12 +881,12 @@ function inBox(x, y, box) {
 
             hu.ui.comp('TAB_GENERAL').emit('action', {});
             await wait(15);
-            hu.ui.comp('SET_UILANGUAGE').emit('action', { row: 2 }); // 'zh-TW'
+            hu.ui.comp('SET_UILANGUAGE').emit('action', { row: 1 }); // 'pl'
             await wait(15);
-            assert.strictEqual(hu.settings.get('uiLanguage'), 'zh-TW');
-            hu.ui.comp('SET_UILANGUAGE').emit('action', { row: 0 }); // 'auto'
+            assert.strictEqual(hu.settings.get('uiLanguage'), 'pl');
+            hu.ui.comp('SET_UILANGUAGE').emit('action', { row: 0 }); // 'en'
             await wait(15);
-            assert.strictEqual(hu.settings.get('uiLanguage'), 'auto');
+            assert.strictEqual(hu.settings.get('uiLanguage'), 'en');
             hu.ui.comp('TAB_CLUSTER').emit('action', {});
             await wait(20);
             assert(hu.stack.includes('CLUSTER'), 'TAB_CLUSTER must open CLUSTER page');
@@ -1566,7 +1566,7 @@ function inBox(x, y, box) {
         assert.strictEqual(mSnap.title, '691. Is This What a Healthy Economy Looks Like?');
         assert.strictEqual(mSnap.artist, 'Freakonomics Radio');
         assert(mSnap.cover && mSnap.cover.w === 176);
-        assert.strictEqual(mSnap.page, 'media');
+        assert.strictEqual(mSnap.page, 'trip');
 
         // Verify long title shrinks to 22px min and paginates smoothly over time (never truncating permanently)
         const testCv = new Canvas(456, 396);
@@ -1584,7 +1584,7 @@ function inBox(x, y, box) {
             telemetry: { speedKmh: 60, rpm: 0, hvKw: 12.4, soc: 76, erangeKm: 28, frangeKm: 310, tripDistKm: 19.4, gearboxOilC: 84, battTempC: 25, v12: 14.1, stage: 'D', program: 'D', gear: 5, frictionG: 0.24, brakeBar: 20, media: mSnap },
         };
         r.render(model, { enabled: true, rightWidgetMode: 'cycle', hudLine1: 'efficiency_gear', hudLine2: 'power', hudLine3: 'brake' }, 12000);
-        assert.strictEqual(r.lastSummary.rightWidgetPage, 'media');
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip');
         assert.strictEqual(r.layers.right_widget.visible, true);
 
         // Verify non-shifting HUD Line 1 Efficiency + Gear alignment (uniform Row-2 band y=38..62):
@@ -1612,28 +1612,28 @@ function inBox(x, y, box) {
         model.telemetry.stage = 'D';
         model.telemetry.gear = 5;
 
-        // Cycle 1: KombiIF.statusKombiSelection change -> flips page 'media' -> 'trip'
+        // Cycle 1: KombiIF.statusKombiSelection change -> flips page 'trip' -> 'fuel'
         mt.feedKombiSelection({ statusActivationInstrumentPackContent: 1, statusActivationInstrumentPackBC: 10 }, 12000); // baseline
         assert.strictEqual(mt.feedKombiSelection({ statusActivationInstrumentPackContent: 2, statusActivationInstrumentPackBC: 11 }, 12500), true);
         mSnap = mt.snapshot(12500, false);
-        assert.strictEqual(mSnap.page, 'trip');
+        assert.strictEqual(mSnap.page, 'fuel');
         model.telemetry.media = mSnap;
         r.render(model, { enabled: true, rightWidgetMode: 'cycle' }, 12500);
-        assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip');
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'fuel');
         assert.strictEqual(r.layers.right_widget.visible, true);
 
-        // Cycle 2: Left-stalk momentary BC button pulse (operationColumnStalks 0 -> 64 -> 0, bit 0x40) -> flips 'trip' -> 'off' (when widgetTpms not enabled)
+        // Cycle 2: Left-stalk momentary BC button pulse (operationColumnStalks 0 -> 64 -> 0, bit 0x40) -> flips 'fuel' -> 'media'
         mt.feedStalk({ operationColumnStalks: 0 }, 13000); // baseline rest
         mt.feedStalk({ operationColumnStalks: 64 }, 13100); // press BC (0x40)
         assert.strictEqual(mt.feedStalk({ operationColumnStalks: 0 }, 13220), true); // release
         mSnap = mt.snapshot(13220, false);
-        assert.strictEqual(mSnap.page, 'tpms');
+        assert.strictEqual(mSnap.page, 'media');
         model.telemetry.media = mSnap;
         r.render(model, { enabled: true, rightWidgetMode: 'cycle' }, 13220);
-        assert.strictEqual(r.lastSummary.rightWidgetPage, 'off');
-        assert.strictEqual(r.layers.right_widget.visible, false);
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'media');
+        assert.strictEqual(r.layers.right_widget.visible, true);
 
-        // Cycle 3: Quick double-tap of left-stalk HBA button must NOT cycle right_widget; genuine BC click cycles back to 'media'
+        // Cycle 3: Quick double-tap of left-stalk HBA button must NOT cycle right_widget; genuine BC click advances to TPMS in the tracker, while the disabled TPMS widget resolves to Off.
         mt.feedStalk({ operationColumnStalks: 0, statusPushButtonMainBeamAssistant: 'TASTER_GEDRUECKT' }, 14000);
         mt.feedStalk({ operationColumnStalks: 0, statusPushButtonMainBeamAssistant: 'KEINE_BETAETIGUNG' }, 14080);
         mt.feedStalk({ operationColumnStalks: 0, statusPushButtonMainBeamAssistant: 'TASTER_GEDRUECKT' }, 14200);
@@ -1645,7 +1645,7 @@ function inBox(x, y, box) {
         mSnap = mt.snapshot(15150, false);
         model.telemetry.media = mSnap;
         r.render(model, { enabled: true, rightWidgetMode: 'cycle' }, 15150);
-        assert.strictEqual(r.lastSummary.rightWidgetPage, 'media', '3rd genuine BC click must cycle right_widget back to media');
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'off', '3rd genuine BC click must cycle right_widget to Off after Trip, Fuel and Media');
 
         // Fallback rendering when audio source has no cover art or is inactive
         model.telemetry.media = { active: true, title: 'FM 88.5 KQED', artist: 'Live Radio', cover: null, playing: true, page: 'media', bcStep: 0 };
@@ -1654,14 +1654,13 @@ function inBox(x, y, box) {
         model.telemetry.media = { active: false, page: 'media', bcStep: 0 };
         r.render(model, { enabled: true, rightWidgetMode: 'media' }, 15300);
         assert.strictEqual(r.layers.right_widget.visible, true, 'right_widget visible for inactive media standby');
-        // Cycle 4: When media is paused/inactive (active: false), resolveRightWidgetPage must exclude 'media'
-        // from the cycle (trip -> off -> trip) with ZERO duplicate consecutive pages!
+        // Cycle 4: Trip, Fuel and Media are distinct pages even when media is paused; Off follows them.
         const { resolveRightWidgetPage } = require(path.join(APP_DIR, 'media_tracker'));
         const idleSettings = { widgetMedia: true, widgetTrip: true, widgetTpms: false };
         const p0 = resolveRightWidgetPage(idleSettings, { active: false, playing: false, bcStep: 0 }, false, 0);
         const p1 = resolveRightWidgetPage(idleSettings, { active: false, playing: false, bcStep: 1 }, false, 0);
         const p2 = resolveRightWidgetPage(idleSettings, { active: false, playing: false, bcStep: 2 }, false, 0);
-        assert.deepStrictEqual([p0, p1, p2], ['trip', 'off', 'trip'], 'inactive media must cycle trip -> off -> trip without duplicate consecutive pages');
+        assert.deepStrictEqual([p0, p1, p2], ['trip', 'fuel', 'media'], 'trip, fuel and media must cycle as separate pages');
 
         // Cycle 5: Per-channel stalk isolation ('isc' vs 'isc_complete'), instant tap (heldMs >= 0),
         // cross-channel dedup (< 420ms), and immediate onBcClick listener!
@@ -1736,7 +1735,7 @@ function inBox(x, y, box) {
             telemetry: {
                 speedKmh: 0, rpm: 0, hvKw: 0.4, soc: 68, erangeKm: 26, frangeKm: 390,
                 stage: 'P', program: 'D', gear: 0, frictionG: 0, brakeBar: 0,
-                media: Object.assign({}, snap2, { title: jpTitle + ' (' + cnTitle + ')', artist: cnArtist + ' / YOASOBI' }),
+                media: Object.assign({}, snap2, { title: jpTitle + ' (' + cnTitle + ')', artist: cnArtist + ' / YOASOBI', bcStep: 2 }),
                 charging: { active: false, plugConnected: false },
             },
         };
@@ -1795,14 +1794,13 @@ function inBox(x, y, box) {
         r.render(model, { enabled: true, widgetMedia: false, widgetTrip: false }, 6100);
         assert.strictEqual(r.lastSummary.isCharging, false);
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'off', 'charging widget must disable automatically when not charging');
-        // Cycle 4: When media is paused/inactive (active: false), resolveRightWidgetPage must exclude 'media'
-        // from the cycle (trip -> off -> trip) with ZERO duplicate consecutive pages!
+        // Cycle 4: Trip, Fuel and Media remain distinct pages when media is paused; Off follows them.
         const { resolveRightWidgetPage } = require(path.join(APP_DIR, 'media_tracker'));
         const idleSettings = { widgetMedia: true, widgetTrip: true, widgetTpms: false };
         const p0 = resolveRightWidgetPage(idleSettings, { active: false, playing: false, bcStep: 0 }, false, 0);
         const p1 = resolveRightWidgetPage(idleSettings, { active: false, playing: false, bcStep: 1 }, false, 0);
         const p2 = resolveRightWidgetPage(idleSettings, { active: false, playing: false, bcStep: 2 }, false, 0);
-        assert.deepStrictEqual([p0, p1, p2], ['trip', 'off', 'trip'], 'inactive media must cycle trip -> off -> trip without duplicate consecutive pages');
+        assert.deepStrictEqual([p0, p1, p2], ['trip', 'fuel', 'media'], 'trip, fuel and media must cycle as separate pages');
 
         // Cycle 5: Per-channel stalk isolation ('isc' vs 'isc_complete'), instant tap (heldMs >= 0),
         // cross-channel dedup (< 420ms), and immediate onBcClick listener!
@@ -2246,7 +2244,7 @@ function inBox(x, y, box) {
         assert(Math.abs(s1.remainMin - s0.remainMin) <= 4,
             'brief 1s kW dip must be smoothed in ETA (s0=' + s0.remainMin + ', s1=' + s1.remainMin + ')');
 
-        // C. BC button cycles Charging -> Media -> Trip -> Off -> Charging while plugged in!
+        // C. BC button cycles Charging -> Trip -> Fuel -> Media -> Off -> Charging while plugged in!
         const r = new OverlayRenderer({ allowPanel: true });
         const model = {
             units: unitsMod.US_PRESET,
@@ -2264,16 +2262,19 @@ function inBox(x, y, box) {
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'charging', 'charging must auto-open on charging widget');
         model.telemetry.media.bcStep = 6;
         r.render(model, opts, 1200);
-        assert.strictEqual(r.lastSummary.rightWidgetPage, 'media', '1st BC click while charging must switch to media');
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip', '1st BC click while charging must switch to trip');
         model.telemetry.media.bcStep = 7;
         r.render(model, opts, 1400);
-        assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip', '2nd BC click while charging must switch to trip');
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'fuel', '2nd BC click while charging must switch to fuel');
         model.telemetry.media.bcStep = 8;
         r.render(model, opts, 1600);
-        assert.strictEqual(r.lastSummary.rightWidgetPage, 'off', '3rd BC click while charging must hide right widget');
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'media', '3rd BC click while charging must switch to media');
         model.telemetry.media.bcStep = 9;
         r.render(model, opts, 1800);
-        assert.strictEqual(r.lastSummary.rightWidgetPage, 'charging', '4th BC click must cycle back to charging');
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'off', '4th BC click while charging must hide right widget');
+        model.telemetry.media.bcStep = 10;
+        r.render(model, opts, 2000);
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'charging', '5th BC click must cycle back to charging');
 
         // D. Smart alert preview auto-switches right_widget to 'tpms' & HUD (and NEVER draws tiny text on brake_rail)
         model.previewAlert = {
@@ -2538,10 +2539,10 @@ function inBox(x, y, box) {
                     RL: { pressureBar: 2.62, targetBar: 2.62, tempC: 25 },
                     RR: { pressureBar: 2.62, targetBar: 2.62, tempC: 26 },
                 },
-                media: { active: true, playing: true, title: 'The Daily', artist: 'NYT', bcStep: 2 },
+                media: { active: true, playing: true, title: 'The Daily', artist: 'NYT', bcStep: 3 },
             },
         };
-        // Step 2 in ['media', 'trip', 'tpms', 'off'] -> normal 4-wheel 'tpms' view!
+        // Step 3 in ['trip', 'fuel', 'media', 'tpms', 'off'] -> normal 4-wheel TPMS view.
         r.render(m, settingsObj, 3000);
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'tpms');
         let belowSafe = 0;
@@ -2552,8 +2553,8 @@ function inBox(x, y, box) {
         }
         assert.strictEqual(belowSafe, 0, 'normal 4-wheel TPMS widget must keep ry >= 428 clear');
 
-        // Driver is on 'trip' (bcStep = 1), then TPMS Low Alert fires -> auto-switches to 'tpms' + shows HUD alert!
-        m.telemetry.media.bcStep = 1;
+        // Driver is on 'trip' (bcStep = 0), then TPMS Low Alert fires -> auto-switches to 'tpms' + shows HUD alert!
+        m.telemetry.media.bcStep = 0;
         r.render(m, settingsObj, 3200);
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip');
 
@@ -2569,12 +2570,12 @@ function inBox(x, y, box) {
         }
         assert(hudRow3Lit > 120, 'HUD Row 3 must render readable "Tire Pressure Low" message');
 
-        // Driver presses BC once (bcStep 1 -> 2): HUD alert MUST dismiss AND right_widget MUST switch to 'media' (NOT stay on 'tpms'!)
-        m.telemetry.media.bcStep = 2;
+        // Driver presses BC once (bcStep 0 -> 1): HUD alert MUST dismiss and reset the page cycle to Trip.
+        m.telemetry.media.bcStep = 1;
         r.render(m, settingsObj, 3600);
         assert.strictEqual(r.lastSummary.alertDismissed, true, 'BC press must dismiss active alert');
         assert.strictEqual(r.lastSummary.activeAlert, null, 'HUD activeAlert must clear on BC press');
-        assert.strictEqual(r.lastSummary.rightWidgetPage, 'media', 'BC dismiss must switch right_widget away from tpms to media');
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip', 'BC dismiss must switch right_widget away from tpms and reset to Trip');
         let hudRow3AfterDismiss = 0;
         for (let y = 74; y < 99; y++) {
             for (let x = 4; x < 240; x++) {
@@ -2646,7 +2647,7 @@ function inBox(x, y, box) {
                 stage: 'D', program: 'D', gear: 6, frictionG: 0,
                 media: {
                     active: true, playing: true, title: '季節は次々死んでいく', artist: 'amazarashi',
-                    cover: cov176, coverRev: 1, totalSec: 240, elapsedSec: 120, remainSec: 120, frac: 0.5, bcStep: 0,
+                    cover: cov176, coverRev: 1, totalSec: 240, elapsedSec: 120, remainSec: 120, frac: 0.5, bcStep: 2,
                 },
             },
         }, { enabled: true, widgetMedia: true }, 5000);
@@ -2666,26 +2667,26 @@ function inBox(x, y, box) {
                 stage: 'D', program: 'D', gear: 7, frictionG: 0,
                 media: {
                     active: true, playing: true, title: '季節は次々死んでいく', artist: 'amazarashi',
-                    cover: cov176, coverRev: 1, totalSec: 240, elapsedSec: 120, remainSec: 120, frac: 0.5, bcStep: 0,
+                    cover: cov176, coverRev: 1, totalSec: 240, elapsedSec: 120, remainSec: 120, frac: 0.5, bcStep: 2,
                 },
             },
         }, { enabled: true, widgetMedia: true }, 5200);
         assert.strictEqual(r.lastSummary.subText, '2143 RPM  +5.1 PSI', 'Warm gas mode must show raw Live RPM + Turbo Boost PSI');
         assert.strictEqual(r.lastSummary.subCol, '#f2f5fa', 'Warm gas mode Line 2 must stay white');
 
-        // Check '/' forward-slash right end of cyan progress fill bar at barY=440 (top row y=440 vs bottom row y=451)
+        // Check '/' forward-slash right end of OEM-red progress fill at barY=444 (top row y=444 vs bottom row y=449)
         const rw = r.layers.right_widget.cv;
-        const maxCyanX = (py) => {
+        const maxRedX = (py) => {
             let mx = -1;
             for (let x = 52; x < 395; x++) {
                 const o = (py * rw.w + x) * 4;
-                if (rw.d[o + 1] > 190 && rw.d[o + 2] > 235 && rw.d[o + 3] === 255) mx = x;
+                if (rw.d[o] > 200 && rw.d[o + 1] < 100 && rw.d[o + 2] < 120 && rw.d[o + 3] === 255) mx = x;
             }
             return mx;
         };
-        const topBarRight = maxCyanX(440);
-        const botBarRight = maxCyanX(451);
-        assert(topBarRight > botBarRight + 8,
+        const topBarRight = maxRedX(444);
+        const botBarRight = maxRedX(449);
+        assert(topBarRight > botBarRight + 3,
             'Media progress bar must slant "/" (top-right > bottom-right), got top=' + topBarRight + ' vs bot=' + botBarRight);
     });
 
@@ -2797,7 +2798,7 @@ function inBox(x, y, box) {
         assert.strictEqual(r.lastSummary.iceChargeActive, true);
         assert.strictEqual(r.lastSummary.iceChargeLit, 8, '6.0 / 15.0 kW must light 8/20 left-to-right segments');
         assert.strictEqual(r.lastSummary.subText, '1780 RPM  +2.0 PSI', 'Line 2 RPM + Boost must stay 100% untouched');
-        assert.strictEqual(r.lastSummary.rightWidgetPage, 'media', 'Now Playing media card must remain active on right wing');
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip', 'The first BC page must show trip data while media remains available on its own page');
 
         const brCv = r.layers.brake_rail.cv;
         // Leftmost segment (x=6, y=24) must be bright cyan (#38c7ff -> R=56, G=199, B=255), while rightmost (x=288, y=24) stays dim
@@ -3687,7 +3688,7 @@ function inBox(x, y, box) {
         assert.strictEqual(sHold.active, true, 'Transient empty HMI metadata must hold previous active media for 5s');
         assert.strictEqual(sHold.everActive, true);
         const { resolveRightWidgetPage } = require(path.join(APP_DIR, 'media_tracker'));
-        assert.strictEqual(resolveRightWidgetPage({ rightWidget: true, widgetMedia: true, widgetTrip: true, widgetTpms: true }, sHold, false, 0), 'media', 'Must not flash TPMS on transient media packet drop');
+        assert.strictEqual(resolveRightWidgetPage({ rightWidget: true, widgetMedia: true, widgetTrip: true, widgetTpms: true }, sHold, false, 0), 'trip', 'Transient media packet drops must keep the selected first Trip page, not flash TPMS');
 
         // 4. BC cross-channel dedup within 650ms advances page only ONCE, while >= 650ms advances cleanly!
         assert.strictEqual(mt.pageIndex, 0);
@@ -3995,7 +3996,7 @@ function inBox(x, y, box) {
                 speedKmh: 65, rpm: 2100, stage: 'D', program: 'D', gear: 5,
                 oilTempC: 92, coolantTempC: 90, gearboxOilC: 78, v12: 14.1, soc12: 88,
                 frangeKm: 420, tripDistKm: 18.5, bcFuelLPer100km: 7.6,
-                media: { active: true, playing: true, title: 'A Very Long Chinese And English Song Title That Must Stay 42px', artist: 'Artist', elapsedSec: 30, totalSec: 210, remainSec: 180, frac: 0.14, trackSinceMs: 1000 },
+                media: { active: true, playing: true, title: 'A Very Long Chinese And English Song Title That Must Stay 42px', artist: 'Artist', elapsedSec: 30, totalSec: 210, remainSec: 180, frac: 0.14, trackSinceMs: 1000, bcStep: 1 },
                 callState: 0, callActive: false, callRinging: false, callEndedAt: 0, callHoldActive: false,
             },
         };
@@ -4017,7 +4018,7 @@ function inBox(x, y, box) {
         assert.strictEqual(shortT.size, 38);
         assert.strictEqual(longT.size, 32);
 
-        // 3. EfficiencyTracker tripAvgFuelL100 integration & BC Trip card rendering with TRIP AVG (no IAT dependency)
+        // 3. EfficiencyTracker tripAvgFuelL100 integration & separate BC Fuel page (no IAT dependency)
         const et = new EfficiencyTracker();
         for (let i = 0; i <= 10; i++) {
             et.update({ speedKmh: 72, rpm: 2000, engineOn: true, dmeFuelLh: 5.76 }, 10000 + i * 1000);
@@ -4026,8 +4027,8 @@ function inBox(x, y, box) {
         assert(typeof effSnap.tripAvgFuelL100 === 'number' && Math.abs(effSnap.tripAvgFuelL100 - 8.0) < 0.2, 'Expected ~8.0 L/100km tripAvgFuelL100, got ' + effSnap.tripAvgFuelL100);
 
         rClean.render(baseModel, { enabled: true, widgetMedia: false, widgetTrip: true }, 5200);
-        assert.strictEqual(rClean.lastSummary.rightWidgetPage, 'trip');
-        assert(rClean.lastRightWidgetKey.indexOf('|76|') >= 0, 'Trip rwKey must track bcFuelLPer100km (7.6 -> 76)');
+        assert.strictEqual(rClean.lastSummary.rightWidgetPage, 'fuel');
+        assert(rClean.lastRightWidgetKey.indexOf('|76|') >= 0, 'Fuel rwKey must track bcFuelLPer100km (7.6 -> 76)');
 
         // 4. Phone call state decoding + SignalHub subscription + full-call panel yield & ringing HUD yield
         assert.strictEqual(decodeCallState(0), 0);
@@ -4185,6 +4186,12 @@ function inBox(x, y, box) {
         assert.strictEqual(i18nMod.normalizeLanguage('de_DE'), 'en');
         assert.strictEqual(i18nMod.normalizeLanguage('zh_CN'), 'zh-CN');
         assert.strictEqual(i18nMod.normalizeLanguage('zh_TW'), 'zh-TW');
+        assert.strictEqual(i18nMod.normalizeLanguage('pl-PL'), 'pl');
+        assert.strictEqual(i18nMod.normalizeLanguage('polish'), 'pl');
+        assert.strictEqual(i18nMod.setLanguage('pl'), 'pl');
+        assert.strictEqual(i18nMod.t('EFFICIENCY'), 'SPALANIE');
+        assert.strictEqual(i18nMod.tm('Display language'), 'Język tekstów kokpitu');
+        assert.strictEqual(i18nMod.setLanguage('auto'), 'en', 'legacy Auto preference should fall back to English');
         i18nMod.setSystemLanguage('zh_CN');
         assert.strictEqual(i18nMod.setLanguage('auto'), 'zh-CN');
         i18nMod.setSystemLanguage('en_GB');
@@ -4202,13 +4209,13 @@ function inBox(x, y, box) {
             assert.strictEqual(deStr.SID_APP_LANG_DETECT, 'en');
             assert.strictEqual(cnStr.SID_APP_LANG_DETECT, 'zh-CN');
             assert.strictEqual(twStr.SID_APP_LANG_DETECT, 'zh-TW');
-            assert.strictEqual(enStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Cluster', 'en_US.json must have English submenu titles');
-            assert.strictEqual(deStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Cluster', 'de_DE.json must fall back to English, not Chinese');
-            assert.notStrictEqual(cnStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Cluster', 'zh_CN.json must have Chinese submenu titles');
+            assert.strictEqual(enStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Zestaw wskaźników', 'menu title must be Polish in English HMI locale');
+            assert.strictEqual(deStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Zestaw wskaźników', 'menu title must remain Polish in other HMI locales');
+            assert.strictEqual(cnStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Zestaw wskaźników', 'Chinese HMI locale must not change the app menu language');
             assert(fs.existsSync(path.join(distAppDir, 'source', 'javascript', 'kit', 'rhmi-strings.json')), 'rhmi-strings.json must be emitted for runtime submenu switching');
             const rtSpec = JSON.parse(fs.readFileSync(path.join(distAppDir, 'source', 'javascript', 'kit', 'app-spec.json'), 'utf8'));
             const wmSetting = rtSpec.settings.find((x) => x.key === 'widgetMedia');
-            assert.strictEqual(wmSetting.label, 'Right widget: Media playback', 'app-spec.json must retain canonical English keys');
+            assert.strictEqual(wmSetting.label, 'Prawy widżet: multimedia', 'runtime setting labels must be Polish');
         }
 
         // 4. Smooth Lyrics Marquee + titleSinceMs reset on lyric change (Item 5)

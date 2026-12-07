@@ -1893,22 +1893,22 @@ class OverlayRenderer {
                     }
                 } else {
                     this.mediaMarqueeActive = false;
-                    const tripAvgL100 = (typeof t.bcFuelLPer100km === 'number' && isFinite(t.bcFuelLPer100km) && t.bcFuelLPer100km > 0)
-                        ? t.bcFuelLPer100km
-                        : (eff && typeof eff.tripAvgFuelL100 === 'number' && isFinite(eff.tripAvgFuelL100) && eff.tripAvgFuelL100 > 0
-                            ? eff.tripAvgFuelL100 : -1);
-                    const rwKey = 'T|' + getLanguage() + '|' + (profile ? profile.vehicleType : '') + '|' + [
-                        units.system, units.tempUnit, units.distUnit, units.fuelEffUnit,
+                    const rwKey = rightWidgetPage === 'fuel'
+                        ? 'F|' + getLanguage() + '|' + [
+                            units.system, units.fuelEffUnit,
+                            Math.round((t.bcFuelLPer100km || -1) * 10),
+                            Math.round((eff && eff.tripAvgFuelL100 || -1) * 10),
+                            Math.round((eff && eff.fuelInstLPer100km || -1) * 10), eff && eff.isDfco ? 1 : 0,
+                        ].join('|')
+                        : 'T|' + getLanguage() + '|' + [
+                        units.distUnit,
                         Math.round(t.erangeKm || -1), Math.round(t.frangeKm || -1),
                         Math.round((t.tripDistKm || -1) * 10), t.tripMinutes || -1,
-                        Math.round(t.gearboxOilC || -99), Math.round(t.battTempC || -99),
-                        Math.round(tripAvgL100 * 10), typeof t.v12 === 'number' ? t.v12.toFixed(1) : '--',
-                        typeof t.soc12 === 'number' ? Math.round(t.soc12) : -1,
-                        Math.round(t.hvVolts || -1),
-                        hero.value, hero.unit,
+                        Math.round((t.odoKm || -1) * 10),
                     ].join('|');
                     if (rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
-                        this._paintRightTrip(lRw.cv, t, hero, profile, units, eff);
+                        if (rightWidgetPage === 'fuel') this._paintRightFuel(lRw.cv, t, units, eff);
+                        else this._paintRightTrip(lRw.cv, t, units);
                         this.lastRightWidgetKey = rwKey;
                     }
                 }
@@ -2352,16 +2352,14 @@ class OverlayRenderer {
     }
 
     /**
-     * Re-implemented OEM-scale Right-Wing Media Playback Widget (536x520 at 1244,88):
-     *   - Gauge-edge translucent album-art backdrop filling the right-wing face cleanly (y=91..599, out to x=1772)
-     *   - Enlarged 176x176 album artwork centered vertically at world (1376, 186) -> (1552, 362) for balanced margins
-     *   - Track title (38 -> 35 -> 32px bold) + artist (31 -> 28 -> 25px) below artwork
-     *   - Compact right-aligned remaining/PAUSED time (22px) above a '/' forward-slash cyan progress bar (356x12)
+     * OEM-inspired Right-Wing Media Playback Widget (536x520 at 1244,88):
+     *   - Album art and centered metadata on a transparent cluster background
+     *   - Quiet white/gray typography with elapsed time and a thin red progress line
      */
     _drawMarqueeTitle(cv, tInfo, centerX, baselineY, maxW) {
         if (!tInfo || !tInfo.text) return;
         if (!tInfo.scrolling) {
-            drawTextBoldShadow(cv, tInfo.text, centerX, baselineY, tInfo.size, COL.white, { font: 'bold', align: 'center' });
+            cv.text(tInfo.text, centerX, baselineY, tInfo.size, '#f0f1f2', { font: 'bold', align: 'center' });
             return;
         }
         const stripW = maxW + 8;
@@ -2372,7 +2370,7 @@ class OverlayRenderer {
         const strip = this._marqueeCv;
         strip.clear(COL.clear);
         const stripBaseY = 42;
-        drawTextBoldShadow(strip, tInfo.text, 4 - tInfo.offsetPx, stripBaseY, tInfo.size, COL.white, { font: 'bold', align: 'left' });
+        strip.text(tInfo.text, 4 - tInfo.offsetPx, stripBaseY, tInfo.size, '#f0f1f2', { font: 'bold', align: 'left' });
 
         // Soft 14px horizontal alpha fade on clipped edges
         const fadeW = 14;
@@ -2435,7 +2433,7 @@ class OverlayRenderer {
     _paintRightMedia(cv, media, titleInfoPre, ox, oy, showBackdropOpt) {
         cv.clear(COL.clear);
         const showBackdrop = showBackdropOpt !== false;
-        const drawMediaTxt = drawTextBoldShadow;
+        const drawMediaTxt = (str, x, y, size, color, opts) => cv.text(str, x, y, size, color, opts || {});
         const coverSide = COVER_SIDE; // 176
         const coverX = 132; // world x = 1244 + 132 = 1376
         const coverY = 98;  // world y = 88 + 98 = 186 -> 362 (balanced top/bottom margins inside wing)
@@ -2476,18 +2474,16 @@ class OverlayRenderer {
             if (showBackdrop) {
                 paintRadialGlow(cv, fgCx, coverY + Math.round(coverSide / 2), 138, [56, 178, 246], hasMedia ? 38 : 24);
             }
-            cv.roundRect(coverX, coverY, coverSide, coverSide, 4, COL.tileBg);
-            cv.strokeRoundRect(coverX, coverY, coverSide, coverSide, 4, 2, COL.tileRim);
-            cv.roundRect(fgCx - 29, coverY + 98, 26, 22, 11, COL.icyBlue);
-            cv.roundRect(fgCx + 7, coverY + 90, 26, 22, 11, COL.icyBlue);
-            cv.fillRect(fgCx - 8, coverY + 52, 5, 56, COL.icyBlue);
-            cv.fillRect(fgCx + 28, coverY + 46, 5, 54, COL.icyBlue);
-            cv.fillRect(fgCx - 8, coverY + 46, 41, 8, COL.icyBlue);
+            cv.fillRect(fgCx - 2, coverY + 54, 5, 52, '#aeb6c0');
+            cv.fillRect(fgCx + 1, coverY + 54, 27, 5, '#aeb6c0');
+            cv.fillRect(fgCx + 23, coverY + 57, 5, 35, '#aeb6c0');
+            cv.fillRect(fgCx - 16, coverY + 94, 18, 8, '#aeb6c0');
+            cv.fillRect(fgCx + 14, coverY + 88, 18, 8, '#aeb6c0');
         }
 
         if (!hasMedia) {
-            drawMediaTxt(cv, tr('No Media Playing'), fgCx, 338, 30, COL.mediaSub, { font: 'bold', align: 'center' });
-            drawMediaTxt(cv, tr('Press BC for Trip Info'), fgCx, 376, 21, COL.tagGray, { font: 'label', align: 'center' });
+            drawMediaTxt(tr('No Media Playing'), fgCx, 338, 25, '#d7dce2', { font: 'label', align: 'center' });
+            drawMediaTxt(tr('Press BC for Trip Info'), fgCx, 376, 18, '#9ca4ae', { font: 'label', align: 'center' });
             return;
         }
 
@@ -2498,28 +2494,25 @@ class OverlayRenderer {
 
         const subRaw = media.artist || media.source || '';
         if (subRaw) {
-            const aFit = fitTextLine(cv, subRaw, 388, [31, 28, 25], 'label');
-            drawMediaTxt(cv, aFit.text, fgCx, 382, aFit.size, '#dde3ec', { font: 'label', align: 'center' });
+            const aFit = fitTextLine(cv, subRaw, 388, [27, 24, 21, 18], 'label');
+            drawMediaTxt(aFit.text, fgCx, 382, aFit.size, '#c6cbd2', { font: 'label', align: 'center' });
         }
 
         const barW = 356;
         const barX0 = fgCx - Math.round(barW / 2); // 42 -> world x = 1286..1642
-        const barX1 = barX0 + barW;
-        const barY = 440; // world y = 528..540 (balanced top/bottom clearance above stock '20 mi' at y=556 & 'Power %' at y=586)
-        const barH = 12;
+        const barY = 444;
+        const barH = 6;
 
         if (typeof media.totalSec === 'number' && media.totalSec > 0 && typeof media.elapsedSec === 'number') {
             const frac = clamp(media.frac || 0, 0, 1);
-            const fillW = Math.max(barH + 2, Math.round(barW * frac));
-            const rem = typeof media.remainSec === 'number' ? Math.max(0, media.remainSec) : Math.max(0, media.totalSec - media.elapsedSec);
-            const remLabel = media.playing === false ? (tr('PAUSED') + '  -' + formatDuration(rem)) : ('-' + formatDuration(rem));
-            drawMediaTxt(cv, remLabel, barX1, 426, 22, media.playing === false ? COL.amber : '#e4eaf2', { font: 'label', align: 'right' });
-
-            fillSlantBar(cv, barX0, barY, barW, barH, barW, COL.progTrack);
-            fillSlantBar(cv, barX0, barY, barW, barH, fillW, media.playing === false ? [255, 179, 71, 255] : [69, 214, 255, 255]);
+            const fillW = Math.max(0, Math.round(barW * frac));
+            drawMediaTxt(formatDuration(Math.max(0, media.elapsedSec)), fgCx, 428, 19, '#d9dde2', { font: 'label', align: 'center' });
+            fillSlantBar(cv, barX0, barY, barW, barH, barW, [102, 106, 112, 255]);
+            fillSlantBar(cv, barX0, barY, barW, barH, fillW,
+                media.playing === false ? [168, 173, 179, 255] : [226, 59, 67, 255]);
         } else {
             const liveTag = media.playing === false ? tr('PAUSED') : (media.source || tr('LIVE AUDIO'));
-            drawMediaTxt(cv, liveTag, barX1, 428, 20, media.playing === false ? COL.amber : COL.mediaTime, { font: 'label', align: 'right' });
+            drawMediaTxt(liveTag, fgCx, 428, 19, '#c6cbd2', { font: 'label', align: 'center' });
         }
     }
 
@@ -2555,9 +2548,9 @@ class OverlayRenderer {
     }
 
     /**
-     * Right-Wing Trip & Powertrain Summary Widget (centered identically at world x=1438, BC-cycled):
+     * Right-Wing trip computer page (odometer + trip distance/time).
      */
-    _paintRightTrip(cv, t, hero, profile, units, eff) {
+    _paintRightTrip(cv, t, units) {
         cv.clear(COL.clear);
         const midX = 194;
         const leftX = 48;
@@ -2566,93 +2559,54 @@ class OverlayRenderer {
         const dUnit = isMi ? ' mi' : ' km';
         const dScale = isMi ? 0.621371 : 1;
 
-        drawTextBoldShadow(cv, tr('TRIP & POWERTRAIN'), midX, 122, 17, COL.tagGray, { font: 'bold', align: 'center' });
-        cv.fillRect(leftX, 136, rightX - leftX, 2, [0, 2, 6, 125]);
-        cv.fillRect(leftX, 134, rightX - leftX, 2, COL.divider);
+        const ink = '#f0f1f2';
+        const secondary = '#abb0b6';
+        const quiet = '#858b92';
+        const line = [225, 229, 234, 105];
+        const odoKm = typeof t.odoKm === 'number' && isFinite(t.odoKm) ? t.odoKm : null;
+        const odoText = odoKm === null ? '---' : Math.round(odoKm * dScale).toLocaleString('en-US').replace(/,/g, ' ') + dUnit;
+        const tripText = typeof t.tripDistKm === 'number' && isFinite(t.tripDistKm)
+            ? (t.tripDistKm * dScale).toFixed(1) + dUnit : '---' + dUnit;
+        const tripMinutes = typeof t.tripMinutes === 'number' && isFinite(t.tripMinutes) && t.tripMinutes >= 0 ? t.tripMinutes : null;
+        const durationText = tripMinutes === null ? '---' : Math.floor(tripMinutes / 60) + ' h ' + String(Math.floor(tripMinutes % 60)).padStart(2, '0') + ' min';
 
-        const isBev = Boolean(profile && profile.vehicleType === 'bev');
-        const isPhev = Boolean(profile && profile.vehicleType === 'phev');
+        cv.text(tr('TOTAL MILEAGE'), midX, 92, 15, quiet, { font: 'label', align: 'center' });
+        cv.text(odoText, midX, 137, 31, ink, { font: 'num', align: 'center' });
+        cv.fillRect(leftX, 164, rightX - leftX, 1, line);
 
-        if (isBev) {
-            drawTextBoldShadow(cv, tr('EFFICIENCY'), leftX, 168, 15, COL.tagBlue, { font: 'bold', align: 'left' });
-            drawTextBoldShadow(cv, hero.value + ' ' + hero.unit, leftX, 202, 24, COL.white, { font: 'bold', align: 'left' });
+        // BMW's current KombiIF feed exposes the trip distance/time as the resettable
+        // since-start values. It does not expose the selected factory/custom BC range mode.
+        cv.text(tr('SINCE START'), midX, 198, 15, quiet, { font: 'label', align: 'center' });
+        cv.text(tripText, midX, 244, 30, ink, { font: 'num', align: 'center' });
+        cv.fillRect(leftX, 278, rightX - leftX, 1, line);
+        cv.text(tr('DRIVING TIME'), leftX, 332, 14, quiet, { font: 'label', align: 'left' });
+        cv.text(durationText, rightX, 332, 17, secondary, { font: 'num', align: 'right' });
+    }
 
-            const evStr = (typeof t.erangeKm === 'number' && isFinite(t.erangeKm))
-                ? (Math.round(t.erangeKm * dScale) + dUnit) : ('--' + dUnit);
-            drawTextBoldShadow(cv, tr('EV RANGE'), rightX, 168, 15, COL.tagBlue, { font: 'bold', align: 'right' });
-            drawTextBoldShadow(cv, evStr, rightX, 202, 28, COL.cyan, { font: 'num', align: 'right' });
-        } else {
-            if (isPhev) {
-                const evStr = (typeof t.erangeKm === 'number' && isFinite(t.erangeKm))
-                    ? (Math.round(t.erangeKm * dScale) + dUnit) : ('--' + dUnit);
-                drawTextBoldShadow(cv, tr('EV RANGE'), leftX, 168, 15, COL.tagBlue, { font: 'bold', align: 'left' });
-                drawTextBoldShadow(cv, evStr, leftX, 202, 28, COL.cyan, { font: 'num', align: 'left' });
-            } else {
-                drawTextBoldShadow(cv, tr('EFFICIENCY'), leftX, 168, 15, COL.tagBlue, { font: 'bold', align: 'left' });
-                drawTextBoldShadow(cv, hero.value + ' ' + hero.unit, leftX, 202, 24, COL.white, { font: 'bold', align: 'left' });
-            }
+    /** Separate BC page for average and instantaneous fuel consumption. */
+    _paintRightFuel(cv, t, units, eff) {
+        cv.clear(COL.clear);
+        const midX = 194;
+        const leftX = 48;
+        const rightX = 340;
+        const ink = '#f0f1f2';
+        const quiet = '#858b92';
+        const line = [225, 229, 234, 105];
+        const avgL100 = (typeof t.bcFuelLPer100km === 'number' && isFinite(t.bcFuelLPer100km) && t.bcFuelLPer100km > 0)
+            ? t.bcFuelLPer100km
+            : (eff && typeof eff.tripAvgFuelL100 === 'number' && isFinite(eff.tripAvgFuelL100) && eff.tripAvgFuelL100 > 0
+                ? eff.tripAvgFuelL100 : null);
+        const avgFuel = formatFuelEff(avgL100, false, units);
+        const instFuel = formatFuelEff(eff && eff.fuelInstLPer100km, eff && eff.isDfco, units);
 
-            const fuelStr = (typeof t.frangeKm === 'number' && isFinite(t.frangeKm))
-                ? (Math.round(t.frangeKm * dScale) + dUnit) : ('--' + dUnit);
-            drawTextBoldShadow(cv, tr('FUEL RANGE'), rightX, 168, 15, COL.tagBlue, { font: 'bold', align: 'right' });
-            drawTextBoldShadow(cv, fuelStr, rightX, 202, 28, COL.white, { font: 'num', align: 'right' });
-        }
-
-        let tripStr = '--';
-        if (typeof t.tripDistKm === 'number' && isFinite(t.tripDistKm)) {
-            tripStr = (t.tripDistKm * dScale).toFixed(1) + dUnit;
-        } else if (typeof t.tripMinutes === 'number' && t.tripMinutes >= 0) {
-            tripStr = Math.floor(t.tripMinutes / 60) + 'h ' + (t.tripMinutes % 60) + 'm';
-        }
-        drawTextBoldShadow(cv, tr('TRIP DIST'), leftX, 254, 15, COL.tagBlue, { font: 'bold', align: 'left' });
-        drawTextBoldShadow(cv, tripStr, leftX, 288, 28, COL.white, { font: 'num', align: 'left' });
-
-        if (isBev) {
-            const socStr = (typeof t.hvSocPct === 'number' && isFinite(t.hvSocPct))
-                ? (Math.round(t.hvSocPct) + '%') : '--%';
-            drawTextBoldShadow(cv, tr('HV PACK'), rightX, 254, 15, COL.tagBlue, { font: 'bold', align: 'right' });
-            drawTextBoldShadow(cv, socStr, rightX, 288, 28, COL.cyan, { font: 'num', align: 'right' });
-
-            const btStr = formatTemp(t.battTempC, units).text;
-            drawTextBoldShadow(cv, tr('HV BATT'), leftX, 340, 15, COL.tagBlue, { font: 'bold', align: 'left' });
-            drawTextBoldShadow(cv, btStr, leftX, 374, 28, COL.white, { font: 'num', align: 'left' });
-        } else {
-            const gbxStr = formatTemp(t.gearboxOilC, units).text;
-            const gbxCol = (typeof t.gearboxOilC === 'number' && t.gearboxOilC >= 105) ? COL.amber : COL.white;
-            drawTextBoldShadow(cv, tr('GEARBOX'), rightX, 254, 15, COL.tagBlue, { font: 'bold', align: 'right' });
-            drawTextBoldShadow(cv, gbxStr, rightX, 288, 28, gbxCol, { font: 'num', align: 'right' });
-
-            if (isPhev) {
-                const btStr = formatTemp(t.battTempC, units).text;
-                drawTextBoldShadow(cv, tr('HV BATT'), leftX, 340, 15, COL.tagBlue, { font: 'bold', align: 'left' });
-                drawTextBoldShadow(cv, btStr, leftX, 374, 28, COL.white, { font: 'num', align: 'left' });
-            } else {
-                const avgL100 = (typeof t.bcFuelLPer100km === 'number' && isFinite(t.bcFuelLPer100km) && t.bcFuelLPer100km > 0)
-                    ? t.bcFuelLPer100km
-                    : (eff && typeof eff.tripAvgFuelL100 === 'number' && isFinite(eff.tripAvgFuelL100) && eff.tripAvgFuelL100 > 0
-                        ? eff.tripAvgFuelL100 : null);
-                const avgFmt = formatFuelEff(avgL100, false, units);
-                const avgStr = avgFmt.value === '--' ? ('-- ' + avgFmt.unit) : (avgFmt.value + ' ' + avgFmt.unit);
-                const avgFit = fitTextLine(cv, avgStr, 166, [24, 22, 20, 18], 'bold');
-                drawTextBoldShadow(cv, tr('TRIP AVG'), leftX, 340, 15, COL.tagBlue, { font: 'bold', align: 'left' });
-                drawTextBoldShadow(cv, avgFit.text, leftX, 374, avgFit.size, COL.white, { font: 'bold', align: 'left' });
-            }
-        }
-
-        const hasV12 = typeof t.v12 === 'number' && isFinite(t.v12);
-        const hasSoc12 = typeof t.soc12 === 'number' && isFinite(t.soc12);
-        let v12Str = '--';
-        if (hasV12 && hasSoc12) {
-            v12Str = t.v12.toFixed(1) + 'V ' + Math.round(t.soc12) + '%';
-        } else if (hasSoc12) {
-            v12Str = Math.round(t.soc12) + '%';
-        } else if (hasV12) {
-            v12Str = t.v12.toFixed(1) + 'V';
-        }
-        const v12Low = (hasV12 && t.v12 < 12.1) || (hasSoc12 && t.soc12 < 55);
-        const v12Col = (hasSoc12 && t.soc12 < 40) ? COL.red : (v12Low ? COL.amber : COL.white);
-        drawTextBoldShadow(cv, tr('12V AUX'), rightX, 340, 15, COL.tagBlue, { font: 'bold', align: 'right' });
-        drawTextBoldShadow(cv, v12Str, rightX, 374, (hasV12 && hasSoc12) ? 23 : 28, v12Col, { font: (hasV12 && hasSoc12) ? 'bold' : 'num', align: 'right' });
+        cv.fillRect(leftX, 164, rightX - leftX, 1, line);
+        cv.text(tr('AVG. FUEL'), 116, 218, 14, quiet, { font: 'label', align: 'center' });
+        cv.text(tr('INSTANT FUEL'), 272, 218, 14, quiet, { font: 'label', align: 'center' });
+        cv.fillRect(midX, 190, 1, 112, line);
+        const avgFit = fitTextLine(cv, avgFuel.value + ' ' + avgFuel.unit, 142, [23, 21, 19, 17], 'num');
+        const instFit = fitTextLine(cv, instFuel.value + ' ' + instFuel.unit, 142, [23, 21, 19, 17], 'num');
+        cv.text(avgFit.text, 116, 264, avgFit.size, ink, { font: 'num', align: 'center' });
+        cv.text(instFit.text, 272, 264, instFit.size, ink, { font: 'num', align: 'center' });
     }
 
     /**
@@ -3478,7 +3432,7 @@ class OverlayRenderer {
         const arriveWord = isTw ? '\u5230\u9054' : '\u5230\u8fbe';
         const hourWord = isTw ? '\u5c0f\u6642' : '\u5c0f\u65f6';
         const minLongWord = isTw ? '\u5206\u9418' : '\u5206\u949f';
-        const etaPrefix = eta.text ? (isZh ? (eta.text + ' ' + arriveWord) : ('ETA ' + eta.text)) : '';
+        const etaPrefix = eta.text ? (isZh ? (eta.text + ' ' + arriveWord) : (lang === 'pl' ? (eta.text + ' ' + tr('ETA')) : ('ETA ' + eta.text))) : '';
         const parts = [];
         if (typeof eta.remainSec === 'number' && isFinite(eta.remainSec) && eta.remainSec > 0) {
             const mins = Math.max(1, Math.round(eta.remainSec / 60));

@@ -645,8 +645,7 @@ function testClusterWidgetPlateToggles() {
 }
 
 function testSimplifiedChineseLocaleAndPackage() {
-  // After testAppRequiresAndSchema2Catalog ran build_catalog.js (default --language en with full multi-lang RHMI),
-  // inspect the built package tarball & staged files for genuine en / zh-CN / zh-TW multi-language support.
+  // Inspect the built package for a Polish menu and the English/Polish cluster locale resources.
   const appSpec = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
   const builtLocalePath = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'kit', 'locale.json');
   assert.ok(fs.existsSync(builtLocalePath), 'release build must emit kit/locale.json');
@@ -659,6 +658,7 @@ function testSimplifiedChineseLocaleAndPackage() {
   assert.strictEqual(pkgJson.version, appSpec.version, 'release package must preserve clean SemVer');
   assert.ok(entries.has('package/javascript/kit/locales/zh-CN.json'), 'package must bundle runtime zh-CN locale');
   assert.ok(entries.has('package/javascript/kit/locales/zh-TW.json'), 'package must bundle runtime zh-TW locale');
+  assert.ok(entries.has('package/javascript/kit/locales/pl.json'), 'package must bundle runtime Polish locale');
   assert.ok(entries.has('package/javascript/kit/rhmi-strings.json'), 'package must bundle rhmi-strings.json for submenu switching');
 
   const enBundleEntry = entries.get('package/rhmiData/variantGroups/Common/texts/en_US.json');
@@ -666,38 +666,26 @@ function testSimplifiedChineseLocaleAndPackage() {
   assert.ok(enBundleEntry && deBundleEntry, 'package must include en_US.json and de_DE.json');
   const enVals = Object.values(JSON.parse(enBundleEntry.toString('utf8')));
   const deVals = Object.values(JSON.parse(deBundleEntry.toString('utf8')));
-  assert.ok(enVals.includes('General') && enVals.includes('Cluster Nav & Speed Layout'), 'en_US RHMI StringBundle must contain English titles');
-  assert.ok(deVals.includes('General') && !deVals.includes('通用设置'), 'non-Chinese RHMI StringBundles must default to English, not Chinese');
+  assert.ok(enVals.includes('Ogólne') && enVals.includes('Układ nawigacji i prędkościomierza'), 'en_US RHMI StringBundle must keep the menu in Polish');
+  assert.ok(deVals.includes('Ogólne') && !deVals.includes('通用设置'), 'other RHMI StringBundles must keep the menu in Polish');
 
   const zhBundleEntry = entries.get('package/rhmiData/variantGroups/Common/texts/zh_CN.json');
   assert.ok(zhBundleEntry, 'release package must include rhmiData/variantGroups/Common/texts/zh_CN.json');
   const bundleStrings = JSON.parse(zhBundleEntry.toString('utf8'));
   const vals = Object.values(bundleStrings);
-  assert.ok(vals.includes('通用设置') && vals.includes('地图模式与导航卡片设置'), 'RHMI StringBundle must contain Simplified Chinese titles');
+  assert.ok(vals.includes('Ogólne'), 'Chinese HMI locale must not change the app menu language');
   assert.ok(Object.prototype.hasOwnProperty.call(bundleStrings, 'SID_CN_DYNAMIC_0000'), 'SID_CN_DYNAMIC pool must be pre-allocated');
 
   const twBundleEntry = entries.get('package/rhmiData/variantGroups/Common/texts/zh_TW.json');
   assert.ok(twBundleEntry, 'release package must also include rhmiData/variantGroups/Common/texts/zh_TW.json');
   const twBundleStrings = JSON.parse(twBundleEntry.toString('utf8'));
   const twVals = Object.values(twBundleStrings);
-  assert.ok(twVals.includes('通用設定') && twVals.includes('地圖模式與導航卡片設定'), 'zh_TW RHMI StringBundle must contain Traditional Chinese titles');
+  assert.ok(twVals.includes('Ogólne'), 'Traditional Chinese HMI locale must not change the app menu language');
 
   // Verify 100% of app.json UI strings have zh-CN AND zh-TW translations
   const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'locales', 'zh-CN.json'), 'utf8'));
   const twDict = JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'locales', 'zh-TW.json'), 'utf8'));
-  const missingAppKeys = [];
-  const checkKey = (s) => { if (s && /[A-Za-z]/.test(s) && (!zhDict[s] || !twDict[s])) missingAppKeys.push(s); };
-  checkKey(appSpec.title);
-  for (const sc of appSpec.screens || []) {
-    checkKey(sc.title);
-    for (const it of sc.items || []) if (it[2]) checkKey(it[2]);
-    for (const it of sc.settings || []) if (Array.isArray(it) && it[2]) checkKey(it[2]);
-  }
-  for (const st of appSpec.settings || []) {
-    checkKey(st.label);
-    for (const opt of st.options || []) checkKey(opt[1]);
-  }
-  assert.strictEqual(missingAppKeys.length, 0, 'Missing zh-CN/zh-TW translations for app.json keys: ' + missingAppKeys.join(', '));
+  assert.ok(zhDict['TIRE PRESSURE & TEMP'] && twDict['TIRE PRESSURE & TEMP'], 'existing Chinese cockpit catalogs remain available to the renderer');
 
   // Verify every Chinese translation character in zh-CN.json and zh-TW.json is covered by baked cjk_gothic.pack
   const { Canvas } = require(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'canvas'));
@@ -717,11 +705,17 @@ function testSimplifiedChineseLocaleAndPackage() {
   }
   assert.strictEqual(missing.length, 0, 'Missing CJK glyphs in cjk_gothic.pack: ' + missing.join(','));
 
-  // Verify runtime setLanguage('zh-TW') switches translated terms dynamically
+  // Verify the selected cluster/HUD language switches dynamically without changing the app menu.
   const builtI18nPath = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'kit', 'i18n.js');
   delete require.cache[require.resolve(builtLocalePath)];
   delete require.cache[require.resolve(builtI18nPath)];
   const builtI18n = require(builtI18nPath);
+  builtI18n.setLanguage('pl');
+  assert.strictEqual(builtI18n.getLanguage(), 'pl');
+  assert.strictEqual(builtI18n.t('EFFICIENCY'), 'SPALANIE');
+  assert.strictEqual(builtI18n.tm('General'), 'Ogólne');
+  builtI18n.setLanguage('en');
+  assert.strictEqual(builtI18n.getLanguage(), 'en');
   builtI18n.setLanguage('zh-TW');
   assert.strictEqual(builtI18n.getLanguage(), 'zh-TW');
   assert.strictEqual(builtI18n.t('TIRE PRESSURE & TEMP'), '胎壓與胎溫');
@@ -734,7 +728,7 @@ function testSimplifiedChineseLocaleAndPackage() {
   assert.strictEqual(builtI18n.getLanguage(), 'zh-CN');
   builtI18n.setSystemLanguage(null);
   builtI18n.setLanguage('auto');
-  assert.strictEqual(builtI18n.getLanguage(), 'en');
+  assert.strictEqual(builtI18n.getLanguage(), 'en', 'packaged fallback is English; Polish remains explicitly selectable');
 
   // Verify HUD road banner preserves Chinese road names instead of stripping via foldAscii
   const builtJsDir = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript');

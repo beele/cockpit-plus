@@ -2,7 +2,7 @@
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
   "description": "Cockpit+ for BMW iDrive 7 (KOMBI4 + HUD): calibrated KOMBI4 bezel SDF FullView with 340/7 halo & custom fade width, symmetric Center Small Map (0x203), Pure Stock 0x100+0x200 mode, smooth BC card cycling, raised 5AU turn card & ETA pill, and bold HUD navigation",
-  "version": "0.9.24",
+  "version": "0.9.25",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -22,11 +22,13 @@
     "- kit/fonts/{bold,gear,label,light,num}.json: Ubuntu Font Licence 1.0 (LICENSE-UbuntuFont.txt)",
     "- latin_auto.pack, kit/fonts/cjk.json & cjk_gothic.pack: Noto Sans & Noto Sans CJK (SC/JP/TC/KR), SIL Open Font License 1.1 (LICENSE-NotoSansCJK.txt)"
   ],
-  "repoTitle": "GitHub Repository",
-  "repoLink": "github.com/Hyperionism/idrive7-cockpit-plus",
+  "repoTitle": "Repozytorium GitHub",
+  "repoLink": "github.com/bmw-apps/cockpit-plus-pl",
   "loggingId": "OA7C",
   "iconGlyph": "id7_cockpit_plus",
-  "mguHmi": ["ID7"],
+  "mguHmi": [
+    "ID7"
+  ],
   "requires": {
     "cluster-render": "2.9.9",
     "waze-on-cluster": "2.9.6",
@@ -254,17 +256,17 @@
         [
           "tworow",
           "STATUS_SUMMARY",
-          "Cockpit+ Status"
+          "Stan Cockpit+"
         ],
         [
           "tworow",
           "TAB_GENERAL",
-          "General"
+          "Ogólne"
         ],
         [
           "tworow",
           "TAB_CLUSTER",
-          "Cluster"
+          "Zestaw wskaźników"
         ],
         [
           "tworow",
@@ -274,14 +276,14 @@
         [
           "button",
           "BTN_DIAG",
-          "Live Telemetry & Diagnostics"
+          "Telemetria i diagnostyka na żywo"
         ]
       ]
     },
     {
       "name": "GENERAL",
       "kind": "menu",
-      "title": "General",
+      "title": "Ogólne",
       "repoLink": true,
       "settings": [
         "enabled",
@@ -292,13 +294,13 @@
         [
           "button",
           "BTN_UNITS_MENU",
-          "Fine-tune units & oil threshold..."
+          "Dostosuj jednostki i próg temperatury oleju..."
         ],
         "smartAlerts",
         [
           "button",
           "BTN_ALERTS_MENU",
-          "Preview smart alerts..."
+          "Podgląd inteligentnych alertów..."
         ],
         "demo"
       ]
@@ -306,7 +308,7 @@
     {
       "name": "UNITS",
       "kind": "menu",
-      "title": "Units & Thresholds",
+      "title": "Jednostki i progi",
       "repoLink": false,
       "settings": [
         "tempUnit",
@@ -319,71 +321,71 @@
     {
       "name": "ALERTS",
       "kind": "menu",
-      "title": "Smart Alert Previews",
+      "title": "Podgląd alertów",
       "repoLink": false,
       "items": [
         [
           "tworow",
           "ALERT_PREVIEW_STATUS",
-          "Active Alert Preview"
+          "Podgląd aktywnego alertu"
         ],
         [
           "button",
           "ALERT_TPMS_LOW",
-          "TPMS Low Pressure (Amber)"
+          "Niskie ciśnienie opon (żółty)"
         ],
         [
           "button",
           "ALERT_TPMS_CRIT",
-          "TPMS Critical Flat (Red)"
+          "Przebita opona (czerwony)"
         ],
         [
           "button",
           "ALERT_TPMS_HOT",
-          "TPMS Hot Tire (Amber)"
+          "Wysoka temp. opony (żółty)"
         ],
         [
           "button",
           "ALERT_GBX_WARN",
-          "Gearbox Hot (Amber)"
+          "Wysoka temp. skrzyni (żółty)"
         ],
         [
           "button",
           "ALERT_GBX_CRIT",
-          "Gearbox Critical (Red)"
+          "Krytyczna temp. skrzyni (czerwony)"
         ],
         [
           "button",
           "ALERT_12V_SOC",
-          "12V Battery Low % (Amber)"
+          "Niski poziom akumulatora 12 V (żółty)"
         ],
         [
           "button",
           "ALERT_12V_VOLT",
-          "12V Battery Critical V (Red)"
+          "Napięcie 12 V krytyczne (czerwony)"
         ],
         [
           "button",
           "ALERT_CLEAR",
-          "Clear Active Preview"
+          "Wyłącz podgląd alertu"
         ]
       ]
     },
     {
       "name": "CLUSTER",
       "kind": "menu",
-      "title": "Cluster",
+      "title": "Zestaw wskaźników",
       "repoLink": false,
       "settings": [
         [
           "button",
           "BTN_COCKPIT_NAV",
-          "FullView map, nav cards & speed..."
+          "Mapa FullView, wskazówki i prędkość..."
         ],
         [
           "button",
           "BTN_LAYOUT_POS",
-          "Adjust widget positions (free X/Y)..."
+          "Ustaw położenie elementów (X/Y)..."
         ],
         "widgetMedia",
         "mediaBackdrop",
@@ -392,7 +394,7 @@
         [
           "checkbox",
           "WIDGET_CHARGING",
-          "Right widget: Charging finish time (auto)"
+          "Prawy widżet: czas zakończenia ładowania (auto)"
         ],
         "belowSpeedLine1",
         "belowSpeedLine2",
@@ -409,7 +411,7 @@
     {
       "name": "COCKPIT_NAV",
       "kind": "menu",
-      "title": "Cluster Nav & Speed Layout",
+      "title": "Układ nawigacji i prędkościomierza",
       "repoLink": false,
       "settings": [
         "mapHostMode",
@@ -433,14 +435,14 @@
         [
           "button",
           "BTN_NAV_TO_POS",
-          "Adjust widget positions (free X/Y)..."
+          "Ustaw położenie elementów (X/Y)..."
         ]
       ]
     },
     {
       "name": "LAYOUT_POS",
       "kind": "menu",
-      "title": "Widget Position Studio",
+      "title": "Ustawianie położenia elementów",
       "repoLink": false,
       "settings": [
         "posTarget",
@@ -448,37 +450,37 @@
         [
           "tworow",
           "POS_STATUS",
-          "Selected Widget Position"
+          "Położenie wybranego elementu"
         ],
         [
           "button",
           "BTN_POS_LEFT",
-          "Move Left (-X)"
+          "Przesuń w lewo (-X)"
         ],
         [
           "button",
           "BTN_POS_RIGHT",
-          "Move Right (+X)"
+          "Przesuń w prawo (+X)"
         ],
         [
           "button",
           "BTN_POS_UP",
-          "Move Up (-Y)"
+          "Przesuń w górę (-Y)"
         ],
         [
           "button",
           "BTN_POS_DOWN",
-          "Move Down (+Y)"
+          "Przesuń w dół (+Y)"
         ],
         [
           "button",
           "BTN_POS_RESET_ONE",
-          "Reset Selected Widget (0, 0)"
+          "Resetuj wybrany element (0, 0)"
         ],
         [
           "button",
           "BTN_POS_RESET_ALL",
-          "Reset All Widget Positions"
+          "Resetuj położenie elementów"
         ]
       ]
     },
@@ -496,80 +498,80 @@
         [
           "button",
           "BTN_HUD_TO_POS",
-          "Adjust HUD position (free X/Y)..."
+          "Ustaw położenie HUD (X/Y)..."
         ]
       ]
     },
     {
       "name": "DIAG",
       "kind": "menu",
-      "title": "Live Telemetry & Diagnostics",
+      "title": "Telemetria i diagnostyka na żywo",
       "repoLink": false,
       "items": [
         [
           "button",
           "BTN_READ_NOW",
-          "Read UDS Sensors Now"
+          "Odczytuję czujniki UDS"
         ],
         [
           "button",
           "BTN_PROBE_BRAKE",
-          "Record 30s Brake & HUD Nav Probe"
+          "Zapisz próbę hamulców i HUD (30 s)"
         ],
         [
           "tworow",
           "DIAG_RENDER",
-          "Cluster & HUD Renderer"
+          "Renderer wskaźników i HUD"
         ],
         [
           "tworow",
           "DIAG_NAV",
-          "HUD Navigation & Mini-Map Detector"
+          "Nawigacja HUD i wykrywanie mapy"
         ],
         [
           "tworow",
           "DIAG_HEADWAY",
-          "HUD Lead-Car Headway (GapVehicleAhead)"
+          "HUD: odstęp od poprzedzającego auta"
         ],
         [
           "tworow",
           "DIAG_MEDIA",
-          "Right Widget (Media & BC Button)"
+          "Prawy widżet (multimedia i przycisk BC)"
         ],
         [
           "tworow",
           "DIAG_CHARGING",
-          "Plug-In Charging & Finish Prognosis"
+          "Ładowanie hybrydy i prognoza końca"
         ],
         [
           "tworow",
           "DIAG_BRAKE_ECU",
-          "Brake ECU (DSC 0x29 Hydraulic & Regen)"
+          "Sterownik hamulców DSC: hydraulika i rekuperacja"
         ],
         [
           "tworow",
           "DIAG_POWERTRAIN",
-          "Powertrain & Instant Efficiency"
+          "Napęd i chwilowe zużycie"
         ],
         [
           "tworow",
           "DIAG_BATTERY",
-          "HV Battery (Charge / Power / Temp)"
+          "Akumulator HV (poziom / moc / temp.)"
         ],
         [
           "tworow",
           "DIAG_TEMPS",
-          "Engine & Gearbox Temperatures"
+          "Temperatura silnika i skrzyni"
         ],
         [
           "tworow",
           "DIAG_CHASSIS",
-          "Gearbox & Friction Brake"
+          "Skrzynia biegów i hamulce"
         ],
         [
           "tworow",
           "DIAG_UDS",
-          "Read-Only UDS & Aux Telemetry"
+          "Dane UDS tylko do odczytu i dodatkowa telemetria"
         ]
       ]
     }
@@ -577,469 +579,461 @@
   "settings": [
     {
       "key": "enabled",
-      "label": "Enable Cockpit+",
+      "label": "Włącz Cockpit+",
       "type": "bool",
       "default": true
     },
     {
       "key": "displayTarget",
-      "label": "Display target",
+      "label": "Wyświetlaj na",
       "type": "choice",
       "default": "both",
       "options": [
         [
           "both",
-          "Cluster + HUD"
+          "Zestaw wskaźników + HUD"
         ],
         [
           "cluster",
-          "Cluster only"
+          "Tylko zestaw wskaźników"
         ],
         [
           "hud",
-          "HUD only"
+          "Tylko HUD"
         ]
       ]
     },
     {
       "key": "uiLanguage",
-      "label": "Display language",
+      "label": "Język tekstów kokpitu",
       "type": "choice",
-      "default": "auto",
+      "default": "en",
       "options": [
         [
-          "auto",
-          "Follow car language (Auto)"
-        ],
-        [
-          "zh-CN",
-          "Simplified Chinese"
-        ],
-        [
-          "zh-TW",
-          "Traditional Chinese"
-        ],
-        [
           "en",
-          "English"
+          "Angielski"
+        ],
+        [
+          "pl",
+          "Polski"
         ]
       ]
     },
     {
       "key": "widgetMedia",
-      "label": "Right widget: Media playback",
+      "label": "Prawy widżet: multimedia",
       "type": "bool",
       "default": true
     },
     {
       "key": "mediaBackdrop",
-      "label": "Media card ambient album backdrop",
+      "label": "Tło karty multimediów z okładki albumu",
       "type": "bool",
-      "default": true
+      "default": false
     },
     {
       "key": "widgetTrip",
-      "label": "Right widget: Trip & powertrain",
+      "label": "Prawy widżet: podróż i spalanie",
       "type": "bool",
       "default": true
     },
     {
       "key": "widgetTpms",
-      "label": "Right widget: Tire pressure & alerts",
+      "label": "Prawy widżet: ciśnienie opon i alerty",
       "type": "bool",
       "default": true
     },
     {
       "key": "hudNavMode",
-      "label": "HUD during navigation",
+      "label": "HUD podczas nawigacji",
       "type": "choice",
       "default": "own_nav_minimap",
       "reset": 2,
       "options": [
         [
           "own_nav_minimap",
-          "Draw HUD nav + yield for intersection mini-map"
+          "Nawigacja HUD; ustąp mapie na skrzyżowaniu"
         ],
         [
           "own_nav_keep",
-          "Always draw HUD nav + metrics (never yield)"
+          "Zawsze pokazuj nawigację i dane HUD"
         ],
         [
           "yield_lanes",
-          "Draw HUD nav + yield during lane / mini-map"
+          "Nawigacja HUD; ustąp pasom i mapie"
         ],
         [
           "yield_route",
-          "Hide HUD metrics during entire active route"
+          "Ukryj dane HUD na całej trasie"
         ]
       ]
     },
     {
       "key": "hudHeadway",
-      "label": "Lead-car headway (HUD)",
+      "label": "Odstęp od auta z przodu (HUD)",
       "type": "choice",
       "default": "full",
       "options": [
         [
           "full",
-          "Time + distance + closing speed"
+          "Czas + dystans + prędkość zbliżania"
         ],
         [
           "compact",
-          "Time + distance only"
+          "Tylko czas i dystans"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "hudLine1",
-      "label": "HUD Line 1 (top)",
+      "label": "Linia HUD 1 (góra)",
       "type": "choice",
       "default": "off",
       "reset": 3,
       "options": [
         [
           "efficiency_gear",
-          "Efficiency + Gear"
+          "Spalanie + bieg"
         ],
         [
           "efficiency",
-          "Efficiency (mi/kWh or MPG)"
+          "Spalanie (mi/kWh lub MPG)"
         ],
         [
           "power_gear",
-          "Power / Boost + Gear"
+          "Moc / doładowanie + bieg"
         ],
         [
           "gear",
-          "Current gear (D1-D8)"
+          "Bieżący bieg (D1-D8)"
         ],
         [
           "soc",
-          "HV Battery %"
+          "Akumulator HV %"
         ],
         [
           "soc12",
-          "12V Battery %"
+          "Akumulator 12 V %"
         ],
         [
           "headway",
-          "Lead-car headway"
+          "Odstęp od auta z przodu"
         ],
         [
           "temps",
-          "Oil + Coolant temp"
+          "Temp. oleju + płynu"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "hudLine2",
-      "label": "HUD Line 2 (middle)",
+      "label": "Linia HUD 2 (środek)",
       "type": "choice",
       "default": "off",
       "reset": 3,
       "options": [
         [
           "power",
-          "Power / RPM & Boost"
+          "Moc / obr. i doładowanie"
         ],
         [
           "power_gear",
-          "Power / Boost + Gear"
+          "Moc / doładowanie + bieg"
         ],
         [
           "gear",
-          "Current gear (D1-D8)"
+          "Bieżący bieg (D1-D8)"
         ],
         [
           "soc",
-          "HV Battery %"
+          "Akumulator HV %"
         ],
         [
           "soc12",
-          "12V Battery %"
+          "Akumulator 12 V %"
         ],
         [
           "soc_oil",
-          "HV Battery % + Oil temp"
+          "Akumulator HV % + temp. oleju"
         ],
         [
           "headway",
-          "Lead-car headway"
+          "Odstęp od auta z przodu"
         ],
         [
           "temps",
-          "Oil + Coolant temp"
+          "Temp. oleju + płynu"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "hudLine3",
-      "label": "HUD Line 3 (bottom)",
+      "label": "Linia HUD 3 (dół)",
       "type": "choice",
       "default": "off",
       "reset": 1,
       "options": [
         [
           "brake",
-          "Friction brake bar"
+          "Wskaźnik hamowania"
         ],
         [
           "soc",
-          "HV Battery %"
+          "Akumulator HV %"
         ],
         [
           "temps",
-          "Oil + Coolant temp"
+          "Temp. oleju + płynu"
         ],
         [
           "soc_oil",
-          "HV Battery % + Oil temp"
+          "Akumulator HV % + temp. oleju"
         ],
         [
           "soc12",
-          "12V Battery %"
+          "Akumulator 12 V %"
         ],
         [
           "headway",
-          "Lead-car headway"
+          "Odstęp od auta z przodu"
         ],
         [
           "gear",
-          "Current gear (D1-D8)"
+          "Bieżący bieg (D1-D8)"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "cabinTempDisplay",
-      "label": "Cabin temperature (left of ambient)",
+      "label": "Temp. kabiny (obok zewnętrznej)",
       "type": "bool",
       "default": true
     },
     {
       "key": "hvSocGauge",
-      "label": "HV battery % on gauge (PHEV)",
+      "label": "Poziom akumulatora HV na wskaźniku (PHEV)",
       "type": "bool",
       "default": true
     },
     {
       "key": "cornerRightDisplay",
-      "label": "Bottom-right indicator",
+      "label": "Wskaźnik w prawym dolnym rogu",
       "type": "choice",
       "default": "auto",
       "reset": 2,
       "options": [
         [
           "auto",
-          "Auto (12V % / 12V V / IAT)"
+          "Auto (12 V % / napięcie / temp. dolotu)"
         ],
         [
           "soc12",
-          "12V battery %"
+          "Akumulator 12 V %"
         ],
         [
           "batt",
-          "HV battery temp"
+          "Temp. akumulatora HV"
         ],
         [
           "gbx",
-          "Gearbox oil temp"
+          "Temp. oleju skrzyni"
         ],
         [
           "v12",
-          "12V battery voltage"
+          "Napięcie akumulatora 12 V"
         ],
         [
           "iat",
-          "Intake air temp"
+          "Temp. powietrza dolotowego"
         ],
         [
           "soc",
-          "HV battery % (bottom corner)"
+          "Akumulator HV % (dolny róg)"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "cornerLeftDisplay",
-      "label": "Bottom-left temperatures",
+      "label": "Temperatury w lewym dolnym rogu",
       "type": "choice",
       "default": "oil_cool",
       "options": [
         [
           "oil_cool",
-          "Oil + Coolant"
+          "Olej + płyn chłodzący"
         ],
         [
           "oil_gbx",
-          "Oil + Gearbox oil"
+          "Olej silnika + skrzyni"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "belowSpeedLine1",
-      "label": "Below speed Line 1 (top)",
+      "label": "Linia 1 pod prędkością (góra)",
       "type": "choice",
       "default": "off",
       "reset": 1,
       "options": [
         [
           "efficiency",
-          "Efficiency / Charging kW"
+          "Spalanie / ładowanie kW"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "belowSpeedLine2",
-      "label": "Below speed Line 2 (bottom)",
+      "label": "Linia 2 pod prędkością (dół)",
       "type": "choice",
       "default": "off",
       "reset": 1,
       "options": [
         [
           "power",
-          "Power / RPM & Boost"
+          "Moc / obr. i doładowanie"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "belowSpeedPlate",
-      "label": "Below-speed readout background",
+      "label": "Tło danych pod prędkością",
       "type": "choice",
       "default": "none",
       "options": [
         [
           "none",
-          "Frameless (no background)"
+          "Bez ramki i tła"
         ],
         [
           "glass_light",
-          "Light translucent glass"
+          "Jasne, przezroczyste szkło"
         ],
         [
           "glass_frost",
-          "Frosted smoke glass"
+          "Matowe, przyciemniane szkło"
         ],
         [
           "glass",
-          "Deep translucent glass"
+          "Ciemne, przezroczyste szkło"
         ],
         [
           "outline_only",
-          "Thin outline border only"
+          "Tylko cienki obrys"
         ]
       ]
     },
     {
       "key": "gearDisplay",
-      "label": "Current gear (1-8 in D)",
+      "label": "Bieżący bieg (1-8 w D)",
       "type": "choice",
       "default": "below_speed",
       "reset": 2,
       "options": [
         [
           "below_speed",
-          "Below speed"
+          "Pod prędkością"
         ],
         [
           "next_to_d",
-          "Next to D (bottom bar)"
+          "Obok D (dolny pasek)"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "brakeIndicator",
-      "label": "Friction brake indicator",
+      "label": "Wskaźnik hamulców",
       "type": "choice",
       "default": "bar_num",
       "options": [
         [
           "bar_num",
-          "Segments + bar / g"
+          "Segmenty + pasek / g"
         ],
         [
           "bar_only",
-          "Segments only"
+          "Tylko segmenty"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "iceChargeBar",
-      "label": "Engine battery-charge bar (PHEV)",
+      "label": "Wskaźnik ładowania akumulatora (PHEV)",
       "type": "bool",
       "default": true
     },
     {
       "key": "smartAlerts",
-      "label": "Smart anomaly alerts (TPMS / 12V / Gearbox)",
+      "label": "Alerty usterek (TPMS / 12 V / skrzynia)",
       "type": "bool",
       "default": true
     },
     {
       "key": "unitSystem",
-      "label": "Units system",
+      "label": "Układ jednostek",
       "type": "choice",
       "default": "auto",
       "options": [
         [
           "auto",
-          "Auto (follow car)"
+          "Auto (z samochodu)"
         ],
         [
           "us",
-          "US (mph, MPG, mi/kWh, degF, psi)"
+          "USA (mph, MPG, mi/kWh, °F, psi)"
         ],
         [
           "metric",
-          "Metric (km/h, L/100km, kWh/100km, degC, bar)"
+          "Metryczny (km/h, l/100 km, kWh/100 km, °C, bar)"
         ],
         [
           "uk",
-          "UK (mph, MPG UK, mi/kWh, degC, psi)"
+          "Wielka Brytania (mph, MPG, mi/kWh, °C, psi)"
         ]
       ]
     },
     {
       "key": "tempUnit",
-      "label": "Temperature unit",
+      "label": "Jednostka temperatury",
       "type": "choice",
       "default": "auto",
       "options": [
@@ -1053,13 +1047,13 @@
         ],
         [
           "C",
-          "Celsius"
+          "Celsjusz"
         ]
       ]
     },
     {
       "key": "evEffUnit",
-      "label": "Electric efficiency unit",
+      "label": "Jednostka zużycia energii",
       "type": "choice",
       "default": "auto",
       "options": [
@@ -1083,7 +1077,7 @@
     },
     {
       "key": "fuelEffUnit",
-      "label": "Fuel efficiency unit",
+      "label": "Jednostka spalania",
       "type": "choice",
       "default": "auto",
       "options": [
@@ -1111,7 +1105,7 @@
     },
     {
       "key": "pressUnit",
-      "label": "Boost & pressure unit",
+      "label": "Jednostka ciśnienia i doładowania",
       "type": "choice",
       "default": "auto",
       "options": [
@@ -1131,31 +1125,31 @@
     },
     {
       "key": "vehicle",
-      "label": "Vehicle type",
+      "label": "Typ pojazdu",
       "type": "choice",
       "default": "auto",
       "options": [
         [
           "auto",
-          "Auto (detect BEV / PHEV / ICE)"
+          "Auto (wykryj BEV / PHEV / spalinowy)"
         ],
         [
           "bev",
-          "Pure Electric (i4 / iX / iX3 / BEV)"
+          "Elektryczny (i4 / iX / iX3)"
         ],
         [
           "phev",
-          "Plug-in Hybrid (530e / 330e / 45e)"
+          "Hybryda plug-in (530e / 330e / 45e)"
         ],
         [
           "ice",
-          "Petrol / Diesel (ICE)"
+          "Benzyna / diesel"
         ]
       ]
     },
     {
       "key": "coldOilC",
-      "label": "Warm oil threshold",
+      "label": "Próg rozgrzania oleju",
       "type": "number",
       "unit": "degC",
       "default": 75,
@@ -1169,7 +1163,7 @@
     },
     {
       "key": "hudNudgeX",
-      "label": "HUD horizontal offset",
+      "label": "Przesunięcie HUD w poziomie",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1187,7 +1181,7 @@
     },
     {
       "key": "hudNudgeY",
-      "label": "HUD vertical offset",
+      "label": "Przesunięcie HUD w pionie",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1205,7 +1199,7 @@
     },
     {
       "key": "clusterNudgeX",
-      "label": "Cluster readout X offset",
+      "label": "Przesunięcie danych wskaźników X",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1221,7 +1215,7 @@
     },
     {
       "key": "clusterNudgeY",
-      "label": "Cluster readout Y offset",
+      "label": "Przesunięcie danych wskaźników Y",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1237,34 +1231,34 @@
     },
     {
       "key": "mapHostMode",
-      "label": "Full-screen CarPlay map host",
+      "label": "Tryb pełnoekranowej mapy CarPlay",
       "type": "choice",
       "default": "fullview_dials",
       "reset": 5,
       "options": [
         [
           "fullview_dials",
-          "FullView Map (alpha cutout, default)"
+          "Mapa FullView (przezroczyste krawędzie, domyślnie)"
         ],
         [
           "center_panel",
-          "Center Small Map (OEM 0x100 + widgets & BC)"
+          "Mała mapa pośrodku (OEM 0x100 + widżety i BC)"
         ],
         [
           "native",
-          "Pure Stock Map (0x100 native dials & stock BC)"
+          "Mapa fabryczna (0x100 i fabryczne BC)"
         ]
       ]
     },
     {
       "key": "nativeMapZoom",
-      "label": "Small/native map zoom",
+      "label": "Powiększenie małej mapy",
       "type": "choice",
       "default": "140",
       "options": [
         [
           "100",
-          "1.0x (Wide, full view)"
+          "1,0x (szeroki widok)"
         ],
         [
           "110",
@@ -1280,42 +1274,42 @@
         ],
         [
           "140",
-          "1.4x (default)"
+          "1,4x (domyślnie)"
         ],
         [
           "150",
-          "1.5x (Closest, 1:1 crop)"
+          "1,5x (najbliżej, kadr 1:1)"
         ]
       ]
     },
     {
       "key": "mapBezelFeather",
-      "label": "Bezel fade width",
+      "label": "Szerokość wygaszania przy tarczy",
       "type": "choice",
       "default": "standard",
       "reset": 5,
       "options": [
         [
           "standard",
-          "Standard 52 px (default)"
+          "Standardowa 52 px (domyślnie)"
         ],
         [
           "tight",
-          "Compact 36 px (wider map)"
+          "Kompaktowa 36 px (szersza mapa)"
         ],
         [
           "wide",
-          "Soft 84 px (wider fade)"
+          "Łagodna 84 px (szersze wygaszanie)"
         ],
         [
           "custom",
-          "Custom (use pixel setting below)"
+          "Własna (ustaw piksele poniżej)"
         ]
       ]
     },
     {
       "key": "mapBezelFeatherCustomPx",
-      "label": "Custom map fade width",
+      "label": "Własna szerokość wygaszania mapy",
       "type": "number",
       "unit": "px",
       "default": 52,
@@ -1338,85 +1332,85 @@
     },
     {
       "key": "clusterTurnCard",
-      "label": "Top-center iOS turn card (5AU pocket)",
+      "label": "Karta manewru u góry (miejsce 5AU)",
       "type": "bool",
       "default": true
     },
     {
       "key": "turnCardTriggerM",
-      "label": "Turn card trigger distance",
+      "label": "Odległość wyświetlenia karty manewru",
       "type": "choice",
       "default": "350",
       "options": [
         [
           "200",
-          "200 m before turn"
+          "200 m przed manewrem"
         ],
         [
           "350",
-          "350 m before turn (default)"
+          "350 m przed manewrem (domyślnie)"
         ],
         [
           "500",
-          "500 m before turn"
+          "500 m przed manewrem"
         ],
         [
           "800",
-          "800 m before turn"
+          "800 m przed manewrem"
         ],
         [
           "always",
-          "Always show while routing"
+          "Zawsze podczas nawigacji"
         ]
       ]
     },
     {
       "key": "turnCardAlign",
-      "label": "Turn card alignment",
+      "label": "Wyrównanie karty manewru",
       "type": "choice",
       "default": "auto_fit",
       "options": [
         [
           "auto_fit",
-          "Auto fit plate & center (default)"
+          "Dopasuj i wyśrodkuj (domyślnie)"
         ],
         [
           "center",
-          "Center text inside plate"
+          "Wyśrodkuj tekst na karcie"
         ],
         [
           "left",
-          "Left align (classic)"
+          "Wyrównaj do lewej (klasycznie)"
         ]
       ]
     },
     {
       "key": "turnCardScale",
-      "label": "Turn card size",
+      "label": "Rozmiar karty manewru",
       "type": "choice",
       "default": "standard",
       "options": [
         [
           "compact",
-          "Compact (85%)"
+          "Kompaktowy (85%)"
         ],
         [
           "standard",
-          "Standard (100%)"
+          "Standardowy (100%)"
         ],
         [
           "large",
-          "Large (115%)"
+          "Duży (115%)"
         ],
         [
           "xlarge",
-          "Extra Large (130%)"
+          "Bardzo duży (130%)"
         ]
       ]
     },
     {
       "key": "turnCardTextOffsetX",
-      "label": "Turn card text X offset",
+      "label": "Przesunięcie tekstu karty X",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1432,232 +1426,232 @@
     },
     {
       "key": "turnCardPlate",
-      "label": "Turn card background",
+      "label": "Tło karty manewru",
       "type": "choice",
       "default": "glass_light",
       "reset": 2,
       "options": [
         [
           "glass_light",
-          "Light translucent glass"
+          "Jasne, przezroczyste szkło"
         ],
         [
           "glass_frost",
-          "Frosted smoke glass"
+          "Matowe, przyciemniane szkło"
         ],
         [
           "glass",
-          "Deep translucent glass"
+          "Ciemne, przezroczyste szkło"
         ],
         [
           "outline_only",
-          "Thin outline border only"
+          "Tylko cienki obrys"
         ],
         [
           "none",
-          "Frameless (no background)"
+          "Bez ramki i tła"
         ]
       ]
     },
     {
       "key": "clusterEtaPill",
-      "label": "Bottom arrival ETA capsule",
+      "label": "Dolna kapsuła ETA",
       "type": "bool",
       "default": true
     },
     {
       "key": "etaPillScale",
-      "label": "ETA capsule size",
+      "label": "Rozmiar kapsuły ETA",
       "type": "choice",
       "default": "standard",
       "options": [
         [
           "compact",
-          "Compact (85%)"
+          "Kompaktowy (85%)"
         ],
         [
           "standard",
-          "Standard (100%)"
+          "Standardowy (100%)"
         ],
         [
           "large",
-          "Large (115%)"
+          "Duży (115%)"
         ],
         [
           "xlarge",
-          "Extra Large (130%)"
+          "Bardzo duży (130%)"
         ]
       ]
     },
     {
       "key": "etaPillPlate",
-      "label": "ETA capsule background",
+      "label": "Tło kapsuły ETA",
       "type": "choice",
       "default": "glass_light",
       "reset": 2,
       "options": [
         [
           "glass_light",
-          "Light translucent glass"
+          "Jasne, przezroczyste szkło"
         ],
         [
           "glass_frost",
-          "Frosted smoke glass"
+          "Matowe, przyciemniane szkło"
         ],
         [
           "glass",
-          "Deep translucent glass"
+          "Ciemne, przezroczyste szkło"
         ],
         [
           "outline_only",
-          "Thin outline border only"
+          "Tylko cienki obrys"
         ],
         [
           "none",
-          "Frameless (no background)"
+          "Bez ramki i tła"
         ]
       ]
     },
     {
       "key": "clusterSpeedOverlay",
-      "label": "Digital speed overlay",
+      "label": "Cyfrowy prędkościomierz",
       "type": "choice",
       "default": "auto",
       "reset": 2,
       "options": [
         [
           "auto",
-          "Auto (FullView map only)"
+          "Auto (tylko mapa FullView)"
         ],
         [
           "on",
-          "Always show"
+          "Zawsze pokazuj"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     },
     {
       "key": "speedDisplayOffset",
-      "label": "Speed display offset",
+      "label": "Korekta prędkości",
       "type": "choice",
       "default": "0",
       "options": [
         [
           "0",
-          "True speed (+0, default)"
+          "Rzeczywista (+0, domyślnie)"
         ],
         [
           "oem",
-          "Match BMW OEM (+2.5% +1.5 km/h)"
+          "Jak BMW (+2,5% +1,5 km/h)"
         ],
         [
           "1",
-          "+1 unit"
+          "+1 jednostka"
         ],
         [
           "2",
-          "+2 units"
+          "+2 jednostki"
         ],
         [
           "3",
-          "+3 units"
+          "+3 jednostki"
         ],
         [
           "4",
-          "+4 units"
+          "+4 jednostki"
         ],
         [
           "5",
-          "+5 units"
+          "+5 jednostek"
         ],
         [
           "6",
-          "+6 units"
+          "+6 jednostek"
         ],
         [
           "-1",
-          "-1 unit"
+          "-1 jednostka"
         ],
         [
           "-2",
-          "-2 units"
+          "-2 jednostki"
         ]
       ]
     },
     {
       "key": "speedFontStyle",
-      "label": "Speed font style",
+      "label": "Krój cyfr prędkości",
       "type": "choice",
       "default": "sport",
       "options": [
         [
           "sport",
-          "Sport (YouSheBiaoTiHei)"
+          "Sportowy (YouSheBiaoTiHei)"
         ],
         [
           "oem",
-          "Classic BMW OEM"
+          "Klasyczny BMW"
         ]
       ]
     },
     {
       "key": "speedScale",
-      "label": "Speed overlay size",
+      "label": "Rozmiar prędkościomierza",
       "type": "choice",
       "default": "standard",
       "options": [
         [
           "compact",
-          "Compact (85%)"
+          "Kompaktowy (85%)"
         ],
         [
           "standard",
-          "Standard (100%)"
+          "Standardowy (100%)"
         ],
         [
           "large",
-          "Large (115%)"
+          "Duży (115%)"
         ],
         [
           "xlarge",
-          "Extra Large (130%)"
+          "Bardzo duży (130%)"
         ]
       ]
     },
     {
       "key": "speedPlate",
-      "label": "Speed overlay background",
+      "label": "Tło prędkościomierza",
       "type": "choice",
       "default": "none",
       "options": [
         [
           "none",
-          "Frameless (no background)"
+          "Bez ramki i tła"
         ],
         [
           "glass_light",
-          "Light translucent glass"
+          "Jasne, przezroczyste szkło"
         ],
         [
           "glass_frost",
-          "Frosted smoke glass"
+          "Matowe, przyciemniane szkło"
         ],
         [
           "glass",
-          "Deep translucent glass"
+          "Ciemne, przezroczyste szkło"
         ],
         [
           "outline_only",
-          "Thin outline border only"
+          "Tylko cienki obrys"
         ]
       ]
     },
     {
       "key": "turnCardNudgeX",
-      "label": "Turn card X offset",
+      "label": "Przesunięcie karty manewru X",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1673,7 +1667,7 @@
     },
     {
       "key": "turnCardNudgeY",
-      "label": "Turn card Y offset",
+      "label": "Przesunięcie karty manewru Y",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1690,7 +1684,7 @@
     },
     {
       "key": "etaPillNudgeX",
-      "label": "ETA capsule X offset",
+      "label": "Przesunięcie kapsuły ETA X",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1705,7 +1699,7 @@
     },
     {
       "key": "etaPillNudgeY",
-      "label": "ETA capsule Y offset",
+      "label": "Przesunięcie kapsuły ETA Y",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1720,7 +1714,7 @@
     },
     {
       "key": "speedOverlayNudgeX",
-      "label": "Speed overlay X offset",
+      "label": "Przesunięcie prędkościomierza X",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1738,7 +1732,7 @@
     },
     {
       "key": "speedOverlayNudgeY",
-      "label": "Speed overlay Y offset",
+      "label": "Przesunięcie prędkościomierza Y",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1756,7 +1750,7 @@
     },
     {
       "key": "gearNudgeX",
-      "label": "Gear digit X offset",
+      "label": "Przesunięcie cyfry biegu X",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1773,7 +1767,7 @@
     },
     {
       "key": "gearNudgeY",
-      "label": "Gear digit Y offset",
+      "label": "Przesunięcie cyfry biegu Y",
       "type": "number",
       "unit": "px",
       "default": 0,
@@ -1790,69 +1784,69 @@
     },
     {
       "key": "posTarget",
-      "label": "Widget to adjust",
+      "label": "Ustawiany element",
       "type": "choice",
       "default": "turn_card",
       "options": [
         [
           "turn_card",
-          "Top-center iOS turn card"
+          "Górna karta manewru"
         ],
         [
           "turn_card_text",
-          "Turn card text offset"
+          "Przesunięcie tekstu karty"
         ],
         [
           "eta_pill",
-          "Bottom ETA capsule"
+          "Dolna kapsuła ETA"
         ],
         [
           "speed_overlay",
-          "Digital speed overlay"
+          "Cyfrowy prędkościomierz"
         ],
         [
           "gear_d",
-          "Gear display"
+          "Wyświetlanie biegu"
         ],
         [
           "cluster_all",
-          "Cluster outer readouts"
+          "Dane wokół wskaźników"
         ],
         [
           "hud_all",
-          "HUD telemetry & nav"
+          "Telemetria i nawigacja HUD"
         ]
       ]
     },
     {
       "key": "posStep",
-      "label": "Move step size",
+      "label": "Wielkość kroku",
       "type": "choice",
       "default": "10",
       "options": [
         [
           "2",
-          "Fine 2 px"
+          "Dokładny 2 px"
         ],
         [
           "10",
-          "Standard 10 px (default)"
+          "Standardowy 10 px (domyślnie)"
         ],
         [
           "30",
-          "Fast 30 px"
+          "Szybki 30 px"
         ]
       ]
     },
     {
       "key": "demo",
-      "label": "Demo data",
+      "label": "Dane demonstracyjne",
       "type": "choice",
       "default": "auto",
       "options": [
         [
           "auto",
-          "Auto (when off car)"
+          "Auto (poza samochodem)"
         ],
         [
           "phev",
@@ -1860,15 +1854,15 @@
         ],
         [
           "charging",
-          "Demo PHEV Charging"
+          "Demo ładowania PHEV"
         ],
         [
           "ice",
-          "Demo ICE (B48 / B58)"
+          "Demo spalinowy (B48 / B58)"
         ],
         [
           "off",
-          "Off"
+          "Wył."
         ]
       ]
     }
