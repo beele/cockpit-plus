@@ -117,7 +117,6 @@ let manualState = {
 };
 let fuelCounterRaw = 10000;
 let tickStep = 0;
-
 function readNum(key, fallback) {
     const v = manualState[key];
     return typeof v === 'number' && isFinite(v) ? v : fallback;

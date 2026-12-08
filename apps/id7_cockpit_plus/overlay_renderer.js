@@ -323,6 +323,13 @@ function scaleFactorOf(v) {
     return 1.0;
 }
 
+function gearFontScaleOf(v) {
+    const named = { small: 0.75, standard: 0.9, large: 1.0, xlarge: 1.15 };
+    if (Object.prototype.hasOwnProperty.call(named, String(v))) return named[String(v)];
+    const n = Number(v);
+    return isFinite(n) ? clamp(n, 0.65, 4) : 0.9;
+}
+
 function cabinHvacPalette(hvacMode) {
     if (hvacMode === 'cooling') {
         return { val: '#5bc8ff', unit: '#7fb8e6' };
@@ -440,6 +447,29 @@ function drawTextOutline(cv, str, x, y, size, color, opts) {
     cv.text(str, x + 1, y - 1, size, COL.outline, o);
     cv.text(str, x - 1, y + 1, size, COL.outline, o);
     cv.text(str, x + 1, y + 1, size, COL.outline, o);
+    return cv.text(str, x, y, size, color, o);
+}
+
+// Render the whole gear string with the selected face. Missing Latin glyphs in
+// the compact sport subset use the font module's regular vector fallback.
+function drawGearDisplayText(cv, str, x, y, size, color, opts, font) {
+    const text = String(str || '');
+    const o = Object.assign({ literal: true }, opts || {});
+    return drawTextOutline(cv, text, x, y, size, color, Object.assign({}, o, { font: font || 'gear' }));
+}
+
+function drawTextSubtleBlackOutline(cv, str, x, y, size, color, opts) {
+    const o = Object.assign({ literal: true }, opts || {});
+    const edge = [0, 0, 0, 235];
+    const softEdge = [0, 0, 0, 145];
+    cv.text(str, x - 2, y, size, softEdge, o);
+    cv.text(str, x + 2, y, size, softEdge, o);
+    cv.text(str, x, y - 2, size, softEdge, o);
+    cv.text(str, x, y + 2, size, softEdge, o);
+    cv.text(str, x - 1, y, size, edge, o);
+    cv.text(str, x + 1, y, size, edge, o);
+    cv.text(str, x, y - 1, size, edge, o);
+    cv.text(str, x, y + 1, size, edge, o);
     return cv.text(str, x, y, size, color, o);
 }
 
@@ -673,7 +703,7 @@ function blitCoverArt(cv, ox, oy, cover, radius) {
 }
 
 function resolveCornerRightMode(settingVal, profile, t, hvSocGaugeOn) {
-    const mode = settingVal || 'auto';
+    const mode = settingVal || 'oil';
     if (mode === 'off') return 'off';
     if (mode !== 'auto') return mode;
     const isPhev = Boolean((profile && profile.vehicleType === 'phev') ||
@@ -722,9 +752,14 @@ function formatCornerRightMetric(t, units, mode) {
                 : COL.white;
         }
     } else if (mode === 'gbx') {
-        tag = 'GBX';
+        tag = tr('GBX');
         valText = formatTemp(t.gearboxOilC, units).text;
         col = (typeof t.gearboxOilC === 'number' && t.gearboxOilC >= 105) ? COL.amber : COL.white;
+    } else if (mode === 'oil') {
+        tag = tr('OIL');
+        valText = formatTemp(t.oilTempC, units).text;
+        col = (typeof t.oilTempC === 'number' && t.oilTempC >= 118) ? COL.amber
+            : (typeof t.oilTempC === 'number' && t.oilTempC < 75 ? COL.icyBlue : COL.white);
     } else if (mode === 'v12') {
         tag = '12V';
         valText = (typeof t.v12 === 'number' && isFinite(t.v12)) ? (t.v12.toFixed(1) + 'V') : '--';
@@ -801,6 +836,7 @@ class OverlayRenderer {
         this.lastHudNavKey = '';
         this.lastHudRoadKey = '';
         this.lastRightWidgetKey = '';
+        this._lastRightWidgetPage = null;
         this.lastTurnCardKey = '';
         this.lastEtaPillKey = '';
         this.lastSpeedKey = '';
@@ -1249,12 +1285,16 @@ class OverlayRenderer {
         const rawClusterProfile = safeMinimal ? 'safe_minimal' : (autoSafeBottom ? 'm_compat' : 'standard');
         const rawGearDisplay = s.gearDisplay === 'left_of_speed' ? 'below_speed' : (s.gearDisplay || 'below_speed');
         const gearDisplay = isBevCar ? 'off' : ((autoSafeBottom && rawGearDisplay === 'next_to_d') ? 'below_speed' : rawGearDisplay);
+        const gearFontScale = gearFontScaleOf(s.gearFontSize);
+        const gearFontSize = Math.round(38 * gearFontScale);
+        const gearFont = s.speedFontStyle === 'oem' || s.speedFontStyle === 'num' ? 'num' : 'sport';
+        const rightWidgetTextOutline = s.rightWidgetTextOutline !== false;
         const belowSpeedLine1 = s.belowSpeedLine1 || 'off';
         const belowSpeedLine2 = s.belowSpeedLine2 || 'off';
         const showBsLine1 = belowSpeedLine1 !== 'off';
         const showBsLine2 = belowSpeedLine2 !== 'off';
         const brakeMode = s.brakeIndicator || 'bar_num';
-        const cornerLeftMode = s.cornerLeftDisplay || 'oil_cool';
+        const cornerLeftMode = s.cornerLeftDisplay || 'cool_only';
         const hvSocGaugeEnabled = !safeMinimal && s.hvSocGauge !== false;
         const cabinTempEnabled = !safeMinimal && s.cabinTempDisplay !== false;
         const speedMode = s.clusterSpeedOverlay;
@@ -1326,6 +1366,13 @@ class OverlayRenderer {
         const activeAlert = (rawAlert && !this._alertDismissed) ? rawAlert : null;
         const rightWidgetPage = (!panelAllowed || isOuterOnlyMode || isPureNativeMode) ? 'off'
             : (activeAlert ? 'tpms' : resolveRightWidgetPage(s, media, isCharging, this._bcBase));
+        const rightWidgetPageChanged = rightWidgetPage !== this._lastRightWidgetPage;
+        this._lastRightWidgetPage = rightWidgetPage;
+        if (rightWidgetPageChanged) {
+            // Hide the previous BC page before drawing the next one. Otherwise
+            // cluster-render can briefly show the retained MEDIA pixels over TRIP.
+            this._setVisible('right_widget', false);
+        }
 
         let hero;
         let heroCol;
@@ -1553,7 +1600,7 @@ class OverlayRenderer {
                     minX: 387, maxX: 412, minY: 433, maxY: 452,
                 });
                 const lBs = this._ensureOrLocal('below_speed', Object.assign({ target: 'panel', visible: true, z: 12 }, bsRect));
-                this._paintBelowSpeed(lBs.cv, hero, heroCol, heroUnitCol, subText, subCol, subBolt, bsGearStr, gearDisplay === 'below_speed' && !useStandaloneGearBadge, 108, showBsLine1, showBsLine2, belowSpeedPlate);
+                this._paintBelowSpeed(lBs.cv, hero, heroCol, heroUnitCol, subText, subCol, subBolt, bsGearStr, gearDisplay === 'below_speed' && !useStandaloneGearBadge, 108, showBsLine1, showBsLine2, belowSpeedPlate, gearFont, gearFontScale);
                 this._setVisible('below_speed', true);
                 this._upload('below_speed');
             } else {
@@ -1704,15 +1751,22 @@ class OverlayRenderer {
             if (showGearDigit) {
                 const gdNx = clamp(gearNudgeX, 0, 120);
                 const gdNy = clamp(gearNudgeY, -12, 12);
-                const gdRect = resolveWidgetRect(layoutState, 'gear_d', GEAR_D_BASE, cx + gdNx, cy + gdNy, {
+                const gdH = Math.round(GEAR_D_BASE.h * gearFontScale);
+                const gdBase = Object.assign({}, GEAR_D_BASE, {
+                    x: GEAR_D_BASE.x,
+                    y: GEAR_D_BASE.y + GEAR_D_BASE.h - gdH,
+                    w: Math.round(GEAR_D_BASE.w * gearFontScale),
+                    h: gdH,
+                });
+                const gdRect = resolveWidgetRect(layoutState, 'gear_d', gdBase, cx + gdNx, cy + gdNy, {
                     minX: 1461,
                     maxX: gdNx > 0 ? 1580 : 1464,
-                    minY: gdNy !== 0 ? 638 : 648,
-                    maxY: gdNy !== 0 ? 662 : 654,
+                    minY: clamp(gdBase.y - 12, 0, 720 - gdH),
+                    maxY: clamp(gdBase.y + 12, 0, 720 - gdH),
                 });
                 gdRect.x = Math.max(1461, gdRect.x);
                 const lGd = this._ensureOrLocal('gear_d', Object.assign({ target: 'panel', visible: true, z: 14 }, gdRect));
-                this._paintGearNextToD(lGd.cv, String(Math.round(t.gear)));
+                this._paintGearNextToD(lGd.cv, String(Math.round(t.gear)), gearFontSize, gearFont);
                 this._setVisible('gear_d', true);
                 this._upload('gear_d');
             } else {
@@ -1722,17 +1776,27 @@ class OverlayRenderer {
             if (useStandaloneGearBadge) {
                 const gbNx = clamp(gearNudgeX, -300, 960);
                 const gbNy = clamp(gearNudgeY, -360, 220);
-                const gbRect = resolveWidgetRect(layoutState, 'gear_badge', GEAR_BADGE_BASE, cx + gbNx, cy + gbNy, {
-                    minX: 140, maxX: 1760 - GEAR_BADGE_BASE.w, minY: 40, maxY: 642 - GEAR_BADGE_BASE.h,
+                const gbFontSize = Math.round(26 * gearFontScale);
+                const gbW = Math.round(GEAR_BADGE_BASE.w * gearFontScale);
+                const gbH = Math.round(GEAR_BADGE_BASE.h * gearFontScale);
+                const gbBase = Object.assign({}, GEAR_BADGE_BASE, {
+                    x: GEAR_BADGE_BASE.x + Math.round((GEAR_BADGE_BASE.w - gbW) / 2),
+                    y: GEAR_BADGE_BASE.y + Math.round((GEAR_BADGE_BASE.h - gbH) / 2),
+                    w: gbW,
+                    h: gbH,
+                });
+                const gbRect = resolveWidgetRect(layoutState, 'gear_badge', gbBase, cx + gbNx, cy + gbNy, {
+                    minX: 140, maxX: 1760 - gbW, minY: 40, maxY: 642 - gbH,
                 });
                 if (gbRect.y + gbRect.h > 646 && gbRect.x < 1461 && gbRect.x + gbRect.w > 1378) {
                     gbRect.y = 646 - gbRect.h;
                 }
                 const lGb = this._ensureOrLocal('gear_badge', Object.assign({ target: 'panel', visible: true, z: 14 }, gbRect));
-                const gbKey = dGearText + '|' + gbRect.w + 'x' + gbRect.h;
+                const gbKey = dGearText + '|' + gearFont + '|' + gbFontSize + '|' + gbRect.w + 'x' + gbRect.h;
                 if (gbKey !== lGb._renderedKey || (this.cr && !lGb.prevBuf)) {
                     lGb.cv.clear(COL.clear);
-                    drawTextBoldShadow(lGb.cv, dGearText, Math.round(lGb.cv.w / 2), 30, 26, COL.white, { font: 'bold', align: 'center' });
+                    const gbBaseline = Math.round((lGb.cv.h + gbFontSize * 0.65) / 2);
+                    drawGearDisplayText(lGb.cv, dGearText, Math.round(lGb.cv.w / 2), gbBaseline, gbFontSize, COL.white, { align: 'center' }, gearFont);
                     lGb._renderedKey = gbKey;
                 }
                 this._setVisible('gear_badge', true);
@@ -1834,7 +1898,7 @@ class OverlayRenderer {
                     w: RIGHT_WIDGET_BASE.w,
                     h: RIGHT_WIDGET_BASE.h,
                 };
-                const lRw = this._ensureOrLocal('right_widget', Object.assign({ target: 'panel', visible: true, z: 11 }, rwRect));
+                const lRw = this._ensureOrLocal('right_widget', Object.assign({ target: 'panel', visible: !rightWidgetPageChanged, z: 11 }, rwRect));
                 if (rightWidgetPage === 'charging') {
                     const hvVKey = (typeof t.hvVolts === 'number' && isFinite(t.hvVolts)) ? Math.round(t.hvVolts) : -1;
                     const battTKey = (typeof t.battTempC === 'number' && isFinite(t.battTempC)) ? Math.round(t.battTempC) : -99;
@@ -1847,7 +1911,7 @@ class OverlayRenderer {
                         battTKey,
                         units.tempUnit,
                     ].join('|');
-                    if (rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
+                    if (rightWidgetPageChanged || rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
                         this._paintRightCharging(lRw.cv, chg, t, units);
                         this.lastRightWidgetKey = rwKey;
                     }
@@ -1860,13 +1924,13 @@ class OverlayRenderer {
                         : null;
                     this.mediaMarqueeActive = Boolean(titleInfo && titleInfo.scrolling && media.playing !== false);
                     const offKey = titleInfo ? (titleInfo.scrolling ? Math.round(titleInfo.offsetPx / 2) : 0) : 0;
-                    const rwKey = 'M|' + getLanguage() + '|' + rwRect.x + ',' + rwRect.y + '|' + (showMediaBackdrop ? 1 : 0) + '|' + (media
+                    const rwKey = 'M|' + getLanguage() + '|' + rwRect.x + ',' + rwRect.y + '|' + (showMediaBackdrop ? 1 : 0) + '|' + (rightWidgetTextOutline ? 1 : 0) + '|' + (media
                         ? [media.active ? 1 : 0, media.playing ? 1 : 0, media.title, media.artist, media.coverRev,
                             media.cover && media.cover.id ? media.cover.id : '',
                             offKey, remKey, totKey].join('|')
                         : 'none');
-                    if (rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
-                        this._paintRightMedia(lRw.cv, media, titleInfo, rwRect.x, rwRect.y, showMediaBackdrop);
+                    if (rightWidgetPageChanged || rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
+                        this._paintRightMedia(lRw.cv, media, titleInfo, rwRect.x, rwRect.y, showMediaBackdrop, rightWidgetTextOutline);
                         this.lastRightWidgetKey = rwKey;
                     }
                     this._lastMediaCtx = { rwRect, showMediaBackdrop, page: rightWidgetPage, panelAllowed: true };
@@ -1887,7 +1951,7 @@ class OverlayRenderer {
                         typeof t.v12 === 'number' ? t.v12.toFixed(1) : '--',
                         typeof t.soc12 === 'number' ? Math.round(t.soc12) : -1,
                     ].join('|');
-                    if (rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
+                    if (rightWidgetPageChanged || rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
                         this._paintRightTpmsAlerts(lRw.cv, t, rawAlert, units);
                         this.lastRightWidgetKey = rwKey;
                     }
@@ -1899,27 +1963,40 @@ class OverlayRenderer {
                             Math.round((t.bcFuelLPer100km || -1) * 10),
                             Math.round((eff && eff.tripAvgFuelL100 || -1) * 10),
                             Math.round((eff && eff.fuelInstLPer100km || -1) * 10), eff && eff.isDfco ? 1 : 0,
+                            rightWidgetTextOutline ? 1 : 0,
                         ].join('|')
                         : 'T|' + getLanguage() + '|' + [
                         units.distUnit,
                         Math.round(t.erangeKm || -1), Math.round(t.frangeKm || -1),
                         Math.round((t.tripDistKm || -1) * 10), t.tripMinutes || -1,
                         Math.round((t.odoKm || -1) * 10),
+                        rightWidgetTextOutline ? 1 : 0,
                     ].join('|');
-                    if (rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
-                        if (rightWidgetPage === 'fuel') this._paintRightFuel(lRw.cv, t, units, eff);
-                        else this._paintRightTrip(lRw.cv, t, units);
+                    if (rightWidgetPageChanged || rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
+                        if (rightWidgetPage === 'fuel') this._paintRightFuel(lRw.cv, t, units, eff, rightWidgetTextOutline);
+                        else this._paintRightTrip(lRw.cv, t, units, rightWidgetTextOutline);
                         this.lastRightWidgetKey = rwKey;
                     }
                 }
-                // Upload the newly painted page before revealing a widget that was hidden.
-                // Otherwise cluster-render can process `visible: true` first and briefly
-                // expose the previous page's retained pixels (for example Media before Trip).
+                // Match the working renderer: upload, then show the latest page.
+                // Do not wait on client-internal dirty flags; the bench client may
+                // retain them after the image has already been accepted for upload.
                 this._upload('right_widget');
                 this._setVisible('right_widget', true);
             } else {
                 this.mediaMarqueeActive = false;
                 this._setVisible('right_widget', false);
+                if (rightWidgetPageChanged) {
+                    // BLANK is an actual transparent frame. Clear both the local
+                    // canvas and the host image while the layer stays hidden, so
+                    // no retained MEDIA pixels can flash on the next BC page.
+                    const lRw = this.layers.right_widget;
+                    if (lRw) {
+                        lRw.cv.clear(COL.clear);
+                        this._upload('right_widget', true);
+                    }
+                    this.lastRightWidgetKey = '';
+                }
             }
         } else {
             this.mediaMarqueeActive = false;
@@ -1958,6 +2035,7 @@ class OverlayRenderer {
                 [hudLine1, hudLine2, hudLine3],
                 hero, heroCol, heroUnitCol, subText, subCol, subBolt,
                 gearDisplay !== 'off' ? dGearText : '',
+                gearFont, gearFontScale,
                 t, profile, units, fg, brakeLit, brakeHold, activeAlert,
                 showHudRoad, showHudHeadway, iceChargeKw
             );
@@ -2018,7 +2096,7 @@ class OverlayRenderer {
                     x: msRect.x, y: msRect.y, w: msRect.w, h: msRect.h,
                     visible: true, z: 20,
                 });
-                this._paintBelowSpeed(lMapSpd.cv, hero, heroCol, heroUnitCol, subText, subCol, subBolt, bsGearStr, gearDisplay === 'below_speed', 84, showBsLine1, showBsLine2);
+                this._paintBelowSpeed(lMapSpd.cv, hero, heroCol, heroUnitCol, subText, subCol, subBolt, bsGearStr, gearDisplay === 'below_speed', 84, showBsLine1, showBsLine2, null, gearFont, gearFontScale);
                 this._setVisible('map_speed', true);
                 this._upload('map_speed');
             } else {
@@ -2062,7 +2140,8 @@ class OverlayRenderer {
                 this._paintMapRight(
                     lMapRight.cv, gearOnMapRight, t, units, cornerRightMode,
                     showBrakeRail, brakeMode === 'bar_num' && (brakeLit === 0 || !brakeHold),
-                    fg, brakeLit, Boolean(t.absActive), alertMap, iceChargeKw
+                    fg, brakeLit, Boolean(t.absActive), alertMap, iceChargeKw,
+                    gearFont, gearFontSize
                 );
                 this._setVisible('map_right', true);
                 this._upload('map_right');
@@ -2140,7 +2219,7 @@ class OverlayRenderer {
         return this.layers[name];
     }
 
-    _paintBelowSpeed(cv, hero, heroCol, heroUnitCol, subText, subCol, subBolt, gearStr, reserveGearSlot, heroRightX, showLine1, showLine2, plateStyle) {
+    _paintBelowSpeed(cv, hero, heroCol, heroUnitCol, subText, subCol, subBolt, gearStr, reserveGearSlot, heroRightX, showLine1, showLine2, plateStyle, gearFont, gearFontScale) {
         cv.clear(COL.clear);
         const style = resolvePlateStyle(plateStyle, 'none');
         if (style !== 'none') {
@@ -2176,7 +2255,7 @@ class OverlayRenderer {
                     drawLightningBolt(cv, bx, line2Y - subBoltH + 1, subCol, subBoltH);
                 }
                 if (gearStr) {
-                    drawTextOutline(cv, gearStr, rx + 32, line2Y, 22, COL.white, { font: 'bold', align: 'left' });
+                    drawGearDisplayText(cv, gearStr, rx + 32, line2Y, Math.round(22 * (gearFontScale || 1)), COL.white, { align: 'left' }, gearFont);
                 }
             } else {
                 const sFit = fitTextLine(cv, subText, Math.max(40, cv.w - 12 - subBoltPad), [22, 20, 18, 16], 'bold');
@@ -2191,14 +2270,14 @@ class OverlayRenderer {
                 }
             }
         } else if (gearStr) {
-            drawTextOutline(cv, gearStr, Math.round(cv.w / 2), line2Y, 24, COL.white, { font: 'bold', align: 'center' });
+            drawGearDisplayText(cv, gearStr, Math.round(cv.w / 2), line2Y, Math.round(24 * (gearFontScale || 1)), COL.white, { align: 'center' }, gearFont);
         }
     }
 
-    _paintGearNextToD(cv, digitStr) {
+    _paintGearNextToD(cv, digitStr, fontSize, font) {
         cv.clear(COL.clear);
         if (!digitStr) return;
-        drawTextOutline(cv, digitStr, 0, 46, 38, COL.white, { font: 'bold', align: 'left' });
+        drawTextOutline(cv, digitStr, 0, cv.h - 10, fontSize || 38, COL.white, { font: font || 'bold', align: 'left' });
         // Trim left glyph side-bearing so the first visible ink pixel sits flush at x=0
         // (panel x=1461, literally 1px outside KOMBI4 GEAR_WIN 1380..1460) for tightest safe spacing to 'D'.
         const d = cv.d;
@@ -2327,23 +2406,35 @@ class OverlayRenderer {
             drawTextOutline(cv, socFit.text, 3, 53, socFit.size, COL.softBlue, { font: 'bold', align: 'left' });
             return;
         }
-        const oil = formatTemp(t.oilTempC, units);
-        const isColdOil = typeof t.oilTempC === 'number' && t.oilTempC < coldOilC;
-        const isHotOil = typeof t.oilTempC === 'number' && t.oilTempC >= 118;
-        const colOil = isColdOil ? COL.icyBlue : (isHotOil ? COL.amber : COL.white);
-        const oilFit = fitTextLine(cv, tr('OIL') + ' ' + oil.text, maxW, [22, 20, 18, 16], 'bold');
-        drawTextOutline(cv, oilFit.text, 3, 24, oilFit.size, colOil, { font: 'bold', align: 'left' });
+        const drawOil = mode === 'oil_cool' || mode === 'oil_gbx';
+        if (drawOil) {
+            const oil = formatTemp(t.oilTempC, units);
+            const isColdOil = typeof t.oilTempC === 'number' && t.oilTempC < coldOilC;
+            const isHotOil = typeof t.oilTempC === 'number' && t.oilTempC >= 118;
+            const colOil = isColdOil ? COL.icyBlue : (isHotOil ? COL.amber : COL.white);
+            const oilFit = fitTextLine(cv, tr('OIL') + ' ' + oil.text, maxW, [22, 20, 18, 16], 'bold');
+            drawTextOutline(cv, oilFit.text, 3, 24, oilFit.size, colOil, { font: 'bold', align: 'left' });
+        }
 
         if (mode === 'oil_gbx') {
             const gbx = formatTemp(t.gearboxOilC, units);
             const colGbx = (typeof t.gearboxOilC === 'number' && t.gearboxOilC >= 105) ? COL.amber : COL.softBlue;
             const gbxFit = fitTextLine(cv, tr('GBX') + ' ' + gbx.text, maxW, [21, 19, 17, 15], 'bold');
             drawTextOutline(cv, gbxFit.text, 3, 53, gbxFit.size, colGbx, { font: 'bold', align: 'left' });
-        } else {
+        } else if (mode === 'oil_cool') {
             const cool = formatTemp(t.coolantTempC, units);
             const colCool = (typeof t.coolantTempC === 'number' && t.coolantTempC >= 108) ? COL.red : COL.softBlue;
             const coolFit = fitTextLine(cv, tr('CL') + ' ' + cool.text, maxW, [22, 20, 18, 16], 'bold');
             drawTextOutline(cv, coolFit.text, 3, 53, coolFit.size, colCool, { font: 'bold', align: 'left' });
+        } else if (mode === 'cool_only' || mode === 'oil_only') {
+            const isOil = mode === 'oil_only';
+            const val = isOil ? formatTemp(t.oilTempC, units) : formatTemp(t.coolantTempC, units);
+            const hot = isOil ? (typeof t.oilTempC === 'number' && t.oilTempC >= 118)
+                : (typeof t.coolantTempC === 'number' && t.coolantTempC >= 108);
+            const cold = isOil && typeof t.oilTempC === 'number' && t.oilTempC < coldOilC;
+            const col = hot ? (isOil ? COL.amber : COL.red) : (cold ? COL.icyBlue : COL.softBlue);
+            const fit = fitTextLine(cv, tr(isOil ? 'OIL' : 'CL') + ' ' + val.text, maxW, [22, 20, 18, 16], 'bold');
+            drawTextOutline(cv, fit.text, 3, 53, fit.size, col, { font: 'bold', align: 'left' });
         }
     }
 
@@ -2359,10 +2450,11 @@ class OverlayRenderer {
      *   - Album art and centered metadata on a transparent cluster background
      *   - Quiet white/gray typography with elapsed time and a thin red progress line
      */
-    _drawMarqueeTitle(cv, tInfo, centerX, baselineY, maxW) {
+    _drawMarqueeTitle(cv, tInfo, centerX, baselineY, maxW, outlineOn) {
         if (!tInfo || !tInfo.text) return;
         if (!tInfo.scrolling) {
-            cv.text(tInfo.text, centerX, baselineY, tInfo.size, '#f0f1f2', { font: 'bold', align: 'center' });
+            if (outlineOn) drawTextSubtleBlackOutline(cv, tInfo.text, centerX, baselineY, tInfo.size, '#f0f1f2', { font: 'bold', align: 'center' });
+            else cv.text(tInfo.text, centerX, baselineY, tInfo.size, '#f0f1f2', { font: 'bold', align: 'center' });
             return;
         }
         const stripW = maxW + 8;
@@ -2373,7 +2465,8 @@ class OverlayRenderer {
         const strip = this._marqueeCv;
         strip.clear(COL.clear);
         const stripBaseY = 42;
-        strip.text(tInfo.text, 4 - tInfo.offsetPx, stripBaseY, tInfo.size, '#f0f1f2', { font: 'bold', align: 'left' });
+        if (outlineOn) drawTextSubtleBlackOutline(strip, tInfo.text, 4 - tInfo.offsetPx, stripBaseY, tInfo.size, '#f0f1f2', { font: 'bold', align: 'left' });
+        else strip.text(tInfo.text, 4 - tInfo.offsetPx, stripBaseY, tInfo.size, '#f0f1f2', { font: 'bold', align: 'left' });
 
         // Soft 14px horizontal alpha fade on clipped edges
         const fadeW = 14;
@@ -2433,10 +2526,12 @@ class OverlayRenderer {
         }
     }
 
-    _paintRightMedia(cv, media, titleInfoPre, ox, oy, showBackdropOpt) {
+    _paintRightMedia(cv, media, titleInfoPre, ox, oy, showBackdropOpt, outlineOn) {
         cv.clear(COL.clear);
         const showBackdrop = showBackdropOpt !== false;
-        const drawMediaTxt = (str, x, y, size, color, opts) => cv.text(str, x, y, size, color, opts || {});
+        const drawMediaTxt = (str, x, y, size, color, opts) => outlineOn
+            ? drawTextSubtleBlackOutline(cv, str, x, y, size, color, opts)
+            : cv.text(str, x, y, size, color, opts || {});
         const coverSide = COVER_SIDE; // 176
         const coverX = 132; // world x = 1244 + 132 = 1376
         const coverY = 98;  // world y = 88 + 98 = 186 -> 362 (balanced top/bottom margins inside wing)
@@ -2492,7 +2587,7 @@ class OverlayRenderer {
 
         const tInfo = titleInfoPre || computeTitleMarquee(cv, media.title, 392, [38, 35, 32], 32, 0);
         if (tInfo && tInfo.text) {
-            this._drawMarqueeTitle(cv, tInfo, fgCx, 338, 392);
+            this._drawMarqueeTitle(cv, tInfo, fgCx, 338, 392, outlineOn);
         }
 
         const subRaw = media.artist || media.source || '';
@@ -2538,13 +2633,14 @@ class OverlayRenderer {
             : null;
         this.mediaMarqueeActive = Boolean(titleInfo && titleInfo.scrolling && media.playing !== false);
         const offKey = titleInfo ? (titleInfo.scrolling ? Math.round(titleInfo.offsetPx / 2) : 0) : 0;
-        const rwKey = 'M|' + getLanguage() + '|' + ctx.rwRect.x + ',' + ctx.rwRect.y + '|' + (showMediaBackdrop ? 1 : 0) + '|' + (media
+        const rightWidgetTextOutline = s.rightWidgetTextOutline !== false;
+        const rwKey = 'M|' + getLanguage() + '|' + ctx.rwRect.x + ',' + ctx.rwRect.y + '|' + (showMediaBackdrop ? 1 : 0) + '|' + (rightWidgetTextOutline ? 1 : 0) + '|' + (media
             ? [media.active ? 1 : 0, media.playing ? 1 : 0, media.title, media.artist, media.coverRev,
                 media.cover && media.cover.id ? media.cover.id : '',
                 offKey, remKey, totKey].join('|')
             : 'none');
         if (rwKey === this.lastRightWidgetKey && (!this.cr || lRw.prevBuf)) return false;
-        this._paintRightMedia(lRw.cv, media, titleInfo, ctx.rwRect.x, ctx.rwRect.y, showMediaBackdrop);
+        this._paintRightMedia(lRw.cv, media, titleInfo, ctx.rwRect.x, ctx.rwRect.y, showMediaBackdrop, rightWidgetTextOutline);
         this.lastRightWidgetKey = rwKey;
         this._upload('right_widget');
         return true;
@@ -2553,8 +2649,11 @@ class OverlayRenderer {
     /**
      * Right-Wing trip computer page (odometer + trip distance/time).
      */
-    _paintRightTrip(cv, t, units) {
+    _paintRightTrip(cv, t, units, outlineOn) {
         cv.clear(COL.clear);
+        const draw = (str, x, y, size, color, opts) => outlineOn
+            ? drawTextSubtleBlackOutline(cv, str, x, y, size, color, opts)
+            : cv.text(str, x, y, size, color, opts);
         const midX = 194;
         const leftX = 48;
         const rightX = 340;
@@ -2574,22 +2673,25 @@ class OverlayRenderer {
         const durationText = tripMinutes === null ? '---' : Math.floor(tripMinutes / 60) + ' h ' + String(Math.floor(tripMinutes % 60)).padStart(2, '0') + ' min';
 
         // Keep the complete trip composition vertically centered in the 520px widget.
-        cv.text(tr('TOTAL MILEAGE'), midX, 146, 15, quiet, { font: 'label', align: 'center' });
-        cv.text(odoText, midX, 191, 31, ink, { font: 'num', align: 'center' });
+        draw(tr('TOTAL MILEAGE'), midX, 146, 15, quiet, { font: 'label', align: 'center' });
+        draw(odoText, midX, 191, 31, ink, { font: 'num', align: 'center' });
         cv.fillRect(leftX, 218, rightX - leftX, 1, line);
 
         // BMW's current KombiIF feed exposes the trip distance/time as the resettable
         // since-start values. It does not expose the selected factory/custom BC range mode.
-        cv.text(tr('SINCE START'), midX, 252, 15, quiet, { font: 'label', align: 'center' });
-        cv.text(tripText, midX, 298, 30, ink, { font: 'num', align: 'center' });
+        draw(tr('SINCE START'), midX, 252, 15, quiet, { font: 'label', align: 'center' });
+        draw(tripText, midX, 298, 30, ink, { font: 'num', align: 'center' });
         cv.fillRect(leftX, 332, rightX - leftX, 1, line);
-        cv.text(tr('DRIVING TIME'), leftX, 386, 14, quiet, { font: 'label', align: 'left' });
-        cv.text(durationText, rightX, 386, 17, secondary, { font: 'num', align: 'right' });
+        draw(tr('DRIVING TIME'), leftX, 386, 14, quiet, { font: 'label', align: 'left' });
+        draw(durationText, rightX, 386, 17, secondary, { font: 'num', align: 'right' });
     }
 
     /** Separate BC page for average and instantaneous fuel consumption. */
-    _paintRightFuel(cv, t, units, eff) {
+    _paintRightFuel(cv, t, units, eff, outlineOn) {
         cv.clear(COL.clear);
+        const draw = (str, x, y, size, color, opts) => outlineOn
+            ? drawTextSubtleBlackOutline(cv, str, x, y, size, color, opts)
+            : cv.text(str, x, y, size, color, opts);
         const midX = 194;
         const leftX = 48;
         const rightX = 340;
@@ -2603,13 +2705,13 @@ class OverlayRenderer {
         const avgFuel = formatFuelEff(avgL100, false, units);
         const instFuel = formatFuelEff(eff && eff.fuelInstLPer100km, eff && eff.isDfco, units);
 
-        cv.text(tr('AVG. FUEL'), midX, 180, 16, quiet, { font: 'label', align: 'center' });
+        draw(tr('AVG. FUEL'), midX, 180, 16, quiet, { font: 'label', align: 'center' });
         const avgFit = fitTextLine(cv, avgFuel.value + ' ' + avgFuel.unit, rightX - leftX, [30, 28, 26, 24, 22], 'num');
-        cv.text(avgFit.text, midX, 226, avgFit.size, ink, { font: 'num', align: 'center' });
+        draw(avgFit.text, midX, 226, avgFit.size, ink, { font: 'num', align: 'center' });
         cv.fillRect(leftX, 260, rightX - leftX, 1, line);
-        cv.text(tr('INSTANT FUEL'), midX, 304, 16, quiet, { font: 'label', align: 'center' });
+        draw(tr('INSTANT FUEL'), midX, 304, 16, quiet, { font: 'label', align: 'center' });
         const instFit = fitTextLine(cv, instFuel.value + ' ' + instFuel.unit, rightX - leftX, [30, 28, 26, 24, 22], 'num');
-        cv.text(instFit.text, midX, 350, instFit.size, ink, { font: 'num', align: 'center' });
+        draw(instFit.text, midX, 350, instFit.size, ink, { font: 'num', align: 'center' });
     }
 
     /**
@@ -2895,7 +2997,7 @@ class OverlayRenderer {
         }
     }
 
-    _paintHud(cv, lineModes, hero, heroCol, heroUnitCol, subText, subCol, subBolt, gearStr, t, profile, units, fg, brakeLit, brakeHold, alertObj, compactBelowRoad, headwayShown, iceChargeKw) {
+    _paintHud(cv, lineModes, hero, heroCol, heroUnitCol, subText, subCol, subBolt, gearStr, gearFont, gearFontScale, t, profile, units, fg, brakeLit, brakeHold, alertObj, compactBelowRoad, headwayShown, iceChargeKw) {
         cv.clear(COL.clear); // Borderless 3-line black-outlined text (strictly y=100..200 <= 202 ACC)
         const modes = Array.isArray(lineModes) ? lineModes.slice(0, 3) : ['efficiency_gear', 'power', 'brake'];
         // Always use one uniform, non-jumping layout below hud_road (py >= 38) and strictly left of hud_headway
@@ -2941,8 +3043,8 @@ class OverlayRenderer {
                     drawTextOutline(cv, hero.value, valRightX, by, nSize, heroCol, { font: 'num', align: 'right' });
                     drawTextOutline(cv, hero.unit, unitX, by - 1, uSize, heroUnitCol || COL.softBlue, { font: 'bold', align: 'left' });
                     if (m === 'efficiency_gear' && gearStr) {
-                        const gSize = idx === 0 ? 21 : 16;
-                        drawTextOutline(cv, gearStr, gearX, by, gSize, COL.white, { font: 'bold', align: 'left' });
+                        const gSize = Math.round((idx === 0 ? 21 : 16) * (gearFontScale || 1));
+                        drawGearDisplayText(cv, gearStr, gearX, by, gSize, COL.white, { align: 'left' }, gearFont);
                     }
                 }
             } else if (m === 'power_gear') {
@@ -2958,7 +3060,7 @@ class OverlayRenderer {
                     drawTextOutline(cv, sFit.text, 6, by, sFit.size, subCol, { font: 'bold', align: 'left' });
                 }
                 if (gearStr) {
-                    drawTextOutline(cv, gearStr, gx, by, idx === 0 ? 20 : 16, COL.white, { font: 'bold', align: 'left' });
+                    drawGearDisplayText(cv, gearStr, gx, by, Math.round((idx === 0 ? 20 : 16) * (gearFontScale || 1)), COL.white, { align: 'left' }, gearFont);
                 }
             } else if (m === 'power') {
                 const sz = idx === 0 ? 18 : 15;
@@ -2973,8 +3075,8 @@ class OverlayRenderer {
                 }
             } else if (m === 'gear') {
                 if (gearStr) {
-                    const sz = idx === 0 ? 21 : 16;
-                    drawTextOutline(cv, gearStr, 6, by, sz, COL.white, { font: 'bold', align: 'left' });
+                    const sz = Math.round((idx === 0 ? 21 : 16) * (gearFontScale || 1));
+                    drawGearDisplayText(cv, gearStr, 6, by, sz, COL.white, { align: 'left' }, gearFont);
                 }
             } else if (m === 'soc') {
                 const sz = idx === 0 ? 19 : 16;
@@ -3038,13 +3140,16 @@ class OverlayRenderer {
 
     _paintMapLeft(cv, t, units, mode, coldOilC) {
         cv.clear(COL.clear);
-        const oil = formatTemp(t.oilTempC, units);
-        const isColdOil = typeof t.oilTempC === 'number' && t.oilTempC < coldOilC;
-        const isHotOil = typeof t.oilTempC === 'number' && t.oilTempC >= 118;
-        const colOil = isColdOil ? COL.icyBlue : (isHotOil ? COL.amber : COL.white);
-        const oilTag = tr('OIL');
-        const oilTagW = drawTextOutline(cv, oilTag, 4, 27, 18, COL.tagBlue, { font: 'bold', align: 'left' });
-        drawTextOutline(cv, oil.text, Math.max(50, Math.ceil(4 + oilTagW + 6)), 28, 24, colOil, { font: 'bold', align: 'left' });
+        const drawOil = mode === 'oil_cool' || mode === 'oil_gbx';
+        if (drawOil) {
+            const oil = formatTemp(t.oilTempC, units);
+            const isColdOil = typeof t.oilTempC === 'number' && t.oilTempC < coldOilC;
+            const isHotOil = typeof t.oilTempC === 'number' && t.oilTempC >= 118;
+            const colOil = isColdOil ? COL.icyBlue : (isHotOil ? COL.amber : COL.white);
+            const oilTag = tr('OIL');
+            const oilTagW = drawTextOutline(cv, oilTag, 4, 27, 18, COL.tagBlue, { font: 'bold', align: 'left' });
+            drawTextOutline(cv, oil.text, Math.max(50, Math.ceil(4 + oilTagW + 6)), 28, 24, colOil, { font: 'bold', align: 'left' });
+        }
 
         if (mode === 'oil_gbx') {
             const gbx = formatTemp(t.gearboxOilC, units);
@@ -3052,16 +3157,26 @@ class OverlayRenderer {
             const gbxTag = tr('GBX');
             const gbxTagW = drawTextOutline(cv, gbxTag, 4, 58, 18, COL.tagBlue, { font: 'bold', align: 'left' });
             drawTextOutline(cv, gbx.text, Math.max(50, Math.ceil(4 + gbxTagW + 6)), 59, 24, colGbx, { font: 'bold', align: 'left' });
-        } else {
+        } else if (mode === 'oil_cool') {
             const cool = formatTemp(t.coolantTempC, units);
             const colCool = (typeof t.coolantTempC === 'number' && t.coolantTempC >= 108) ? COL.red : COL.white;
             const clTag = tr('CL');
             const clTagW = drawTextOutline(cv, clTag, 4, 58, 18, COL.tagBlue, { font: 'bold', align: 'left' });
             drawTextOutline(cv, cool.text, Math.max(50, Math.ceil(4 + clTagW + 6)), 59, 24, colCool, { font: 'bold', align: 'left' });
+        } else if (mode === 'cool_only' || mode === 'oil_only') {
+            const isOil = mode === 'oil_only';
+            const val = isOil ? formatTemp(t.oilTempC, units) : formatTemp(t.coolantTempC, units);
+            const tag = tr(isOil ? 'OIL' : 'CL');
+            const tagW = drawTextOutline(cv, tag, 4, 58, 18, COL.tagBlue, { font: 'bold', align: 'left' });
+            const hot = isOil ? (typeof t.oilTempC === 'number' && t.oilTempC >= 118)
+                : (typeof t.coolantTempC === 'number' && t.coolantTempC >= 108);
+            const cold = isOil && typeof t.oilTempC === 'number' && t.oilTempC < coldOilC;
+            const col = hot ? (isOil ? COL.amber : COL.red) : (cold ? COL.icyBlue : COL.white);
+            drawTextOutline(cv, val.text, Math.max(50, Math.ceil(4 + tagW + 6)), 59, 24, col, { font: 'bold', align: 'left' });
         }
     }
 
-    _paintMapRight(cv, gearStr, t, units, cornerRightMode, showBrakeRail, showBrakeNum, fg, litCount, absActive, alertObj, iceChargeKw) {
+    _paintMapRight(cv, gearStr, t, units, cornerRightMode, showBrakeRail, showBrakeNum, fg, litCount, absActive, alertObj, iceChargeKw, gearFont, gearFontSize) {
         cv.clear(COL.clear);
 
         const rawMapAlert = alertObj && (alertObj.hudText || alertObj.label);
@@ -3105,7 +3220,7 @@ class OverlayRenderer {
         }
 
         if (gearStr) {
-            drawTextOutline(cv, gearStr, 84, 60, 28, COL.white, { font: 'bold', align: 'right' });
+            drawGearDisplayText(cv, gearStr, 84, 60, gearFontSize || 28, COL.white, { align: 'right' }, gearFont);
         }
 
         if (cornerRightMode !== 'off') {

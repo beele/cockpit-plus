@@ -207,7 +207,7 @@ function formatFuelEff(lPer100km, isDfco, units) {
     const labelMap = {
         mpg_us: 'MPG',
         mpg_uk: 'MPG UK',
-        l_100km: 'L/100km',
+        l_100km: 'l/100 km',
         km_l: 'km/L',
     };
     const unitLabel = labelMap[mode] || 'MPG';

@@ -2265,8 +2265,8 @@ class SignalHub {
         );
         const wantNav = (enabled && ((wantHud && (s.hudNavMode || 'own_nav_minimap') !== 'yield_route') || wantClusterNav)) || forceAll;
 
-        const crMode = s.cornerRightDisplay || 'auto';
-        const clMode = s.cornerLeftDisplay || 'oil_cool';
+        const crMode = s.cornerRightDisplay || 'oil';
+        const clMode = s.cornerLeftDisplay || 'cool_only';
         const smartAlerts = s.smartAlerts !== false;
         const veh = s.vehicle || 'auto';
         const wantIceReason = (enabled && veh !== 'ice' && s.iceChargeBar !== false &&

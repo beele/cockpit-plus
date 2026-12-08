@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 (KOMBI4 + HUD): calibrated KOMBI4 bezel SDF FullView with 340/7 halo & custom fade width, symmetric Center Small Map (0x203), Pure Stock 0x100+0x200 mode, smooth BC card cycling, raised 5AU turn card & ETA pill, and bold HUD navigation",
-  "version": "0.9.26",
+  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.27 defaults cluster and HUD text to Polish, keeps the maneuver card visible throughout navigation, turns optional alerts and widgets off by default, and improves fuel-economy unit formatting.",
+  "version": "0.9.27",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -390,6 +390,7 @@
         "widgetMedia",
         "mediaBackdrop",
         "widgetTrip",
+        "rightWidgetTextOutline",
         "widgetTpms",
         [
           "checkbox",
@@ -400,6 +401,7 @@
         "belowSpeedLine2",
         "belowSpeedPlate",
         "gearDisplay",
+        "gearFontSize",
         "cabinTempDisplay",
         "brakeIndicator",
         "cornerLeftDisplay",
@@ -607,7 +609,8 @@
       "key": "uiLanguage",
       "label": "Język tekstów kokpitu",
       "type": "choice",
-      "default": "en",
+      "default": "pl",
+      "reset": 1,
       "options": [
         [
           "en",
@@ -638,10 +641,16 @@
       "default": true
     },
     {
+      "key": "rightWidgetTextOutline",
+      "label": "Delikatny czarny obrys tekstu prawego widżetu",
+      "type": "bool",
+      "default": true
+    },
+    {
       "key": "widgetTpms",
       "label": "Prawy widżet: ciśnienie opon i alerty",
       "type": "bool",
-      "default": true
+      "default": false
     },
     {
       "key": "hudNavMode",
@@ -835,8 +844,8 @@
       "key": "cornerRightDisplay",
       "label": "Wskaźnik w prawym dolnym rogu",
       "type": "choice",
-      "default": "auto",
-      "reset": 2,
+      "default": "oil",
+      "reset": 3,
       "options": [
         [
           "auto",
@@ -853,6 +862,10 @@
         [
           "gbx",
           "Temp. oleju skrzyni"
+        ],
+        [
+          "oil",
+          "Temp. oleju silnika"
         ],
         [
           "v12",
@@ -874,13 +887,22 @@
     },
     {
       "key": "cornerLeftDisplay",
-      "label": "Temperatury w lewym dolnym rogu",
+      "label": "Wskaźnik w lewym dolnym rogu",
       "type": "choice",
-      "default": "oil_cool",
+      "default": "cool_only",
+      "reset": 1,
       "options": [
+        [
+          "cool_only",
+          "Tylko płyn chłodzący"
+        ],
         [
           "oil_cool",
           "Olej + płyn chłodzący"
+        ],
+        [
+          "oil_only",
+          "Tylko olej silnika"
         ],
         [
           "oil_gbx",
@@ -958,7 +980,7 @@
       "key": "gearDisplay",
       "label": "Bieżący bieg (1-8 w D)",
       "type": "choice",
-      "default": "below_speed",
+      "default": "off",
       "reset": 2,
       "options": [
         [
@@ -976,10 +998,50 @@
       ]
     },
     {
+      "key": "gearFontSize",
+      "label": "Rozmiar czcionki biegu D1–D8",
+      "type": "choice",
+      "default": "2",
+      "options": [
+        [
+          "0.75",
+          "Mały (75%)"
+        ],
+        [
+          "0.9",
+          "Standardowy (90%)"
+        ],
+        [
+          "1",
+          "Duży (100%)"
+        ],
+        [
+          "1.15",
+          "Bardzo duży (115%)"
+        ],
+        [
+          "1.2",
+          "Bardzo duży (120%)"
+        ],
+        [
+          "1.5",
+          "Ogromny (150%)"
+        ],
+        [
+          "2",
+          "Podwójny (200%)"
+        ],
+        [
+          "4",
+          "Maksymalny (400%)"
+        ]
+      ]
+    },
+    {
       "key": "brakeIndicator",
       "label": "Wskaźnik hamulców",
       "type": "choice",
-      "default": "bar_num",
+      "default": "off",
       "options": [
         [
           "bar_num",
@@ -1005,7 +1067,7 @@
       "key": "smartAlerts",
       "label": "Alerty usterek (TPMS / 12 V / skrzynia)",
       "type": "bool",
-      "default": true
+      "default": false
     },
     {
       "key": "unitSystem",
@@ -1095,7 +1157,7 @@
         ],
         [
           "l_100km",
-          "L/100km"
+          "l/100 km"
         ],
         [
           "km_l",
@@ -1340,7 +1402,8 @@
       "key": "turnCardTriggerM",
       "label": "Odległość wyświetlenia karty manewru",
       "type": "choice",
-      "default": "350",
+      "default": "always",
+      "reset": 1,
       "options": [
         [
           "200",

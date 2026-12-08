@@ -355,9 +355,10 @@ function inBox(x, y, box) {
                 enabled: true, gearDisplay: 'next_to_d',
                 belowSpeedLine1: 'efficiency', belowSpeedLine2: 'power',
                 hudLine1: 'efficiency_gear', hudLine2: 'power', hudLine3: 'brake',
+                cornerLeftDisplay: 'oil_cool',
             }, 3000);
 
-            assert.strictEqual(r.lastSummary.cornerRightMode, 'soc12', 'corner_right must auto-select 12V % now that PHEV HV SoC overlays the HV battery gauge');
+            assert.strictEqual(r.lastSummary.cornerRightMode, 'oil', 'corner_right defaults to oil temperature');
             assert.strictEqual(r.layers.hv_soc_gauge.visible, true, 'PHEV must display hv_soc_gauge over the bottom-right HV battery gauge');
             assert.strictEqual(r.layers.cabin_temp.visible, true, 'cabin_temp car-box badge must render left of ambient temp');
             // Verify cabin_temp clears every keepout box (GEAR_WIN, AMBIENT_TEMP, BOTTOM_BRACKET_LINE)
@@ -3610,7 +3611,7 @@ function inBox(x, y, box) {
         assert.strictEqual(r.layers.gear_d.rect.x, 1501);
 
         // 1b. below_speed gear mode supports free X/Y nudging via independent gear_badge layer
-        r.render(phevUsModel, { enabled: true, gearDisplay: 'below_speed', gearNudgeX: 50, gearNudgeY: -40 }, 1150);
+        r.render(phevUsModel, { enabled: true, gearDisplay: 'below_speed', gearFontSize: '1', gearNudgeX: 50, gearNudgeY: -40 }, 1150);
         assert.strictEqual(r.layers.gear_badge.visible, true, 'below_speed nudged gear must render on standalone gear_badge layer');
         assert.strictEqual(r.layers.gear_badge.rect.x, 510);
         assert.strictEqual(r.layers.gear_badge.rect.y, 432);
@@ -3972,7 +3973,7 @@ function inBox(x, y, box) {
         assert.strictEqual(settingDefault('hudLine1'), 'off');
         assert.strictEqual(settingDefault('hudLine2'), 'off');
         assert.strictEqual(settingDefault('hudLine3'), 'off');
-        assert.strictEqual(settingDefault('gearDisplay'), 'below_speed');
+        assert.strictEqual(settingDefault('gearDisplay'), 'off');
 
         const createdLayers = [];
         class ContendCheckCR extends EventEmitter {

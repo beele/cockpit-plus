@@ -257,6 +257,10 @@ function main() {
   const py = findPython();
 
   fs.mkdirSync(DIST_DIR, { recursive: true });
+  const appStageDir = path.join(DIST_DIR, appManifest.id);
+  // build.py creates its staging directories with os.makedirs() (without
+  // exist_ok), so remove a prior local stub/release stage before rebuilding.
+  fs.rmSync(appStageDir, { recursive: true, force: true });
 
   // 1. Build with English as the fallback; all runtime locales, including Polish, are bundled.
   const buildArgs = [...py.args, BUILD_PY, '--app-root', ROOT, '--language', opts.language, '--omit-sdk', appManifest.id];
@@ -265,7 +269,6 @@ function main() {
     throw new Error(`build.py failed:\n${buildRes.stdout || ''}\n${buildRes.stderr || ''}`);
   }
 
-  const appStageDir = path.join(DIST_DIR, appManifest.id);
   const appTgzName = `${appManifest.id}@${appManifest.version}.tgz`;
   const appTgzPath = path.join(DIST_DIR, appTgzName);
   if (!fs.existsSync(appTgzPath)) {
@@ -330,6 +333,10 @@ function main() {
       title: appManifest.title,
       description: appManifest.description,
       texts: {
+        pl: {
+          title: 'Cockpit+',
+          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.27 ustawia polski jako domyślny język tekstów zegarów i HUD, pokazuje kartę manewru przez cały czas nawigacji, domyślnie wyłącza opcjonalne alerty i widżety oraz dodaje delikatny czarny obrys poprawiając czytelność tekstu na kartach TRIP, spalania oraz w MEDIA. Alerty usterek, ciśnienie opon, wskaźnik hamowania i bieg D1–D8 można włączyć w ustawieniach.'
+        },
         'zh-CN': {
           title: 'Cockpit+ 驾驶舱增强',
           description: 'BMW iDrive 7 全开源仪表全屏导航与驾驶舱套件：原生托管 1632x720 CarPlay/高德/百度全屏地图，内置 5AU 顶部车道引导、居中转向卡、底部 ETA 胶囊、运动数字车速、右侧媒体/行程/胎压卡片与 HUD 导航（简/繁体中文与英文界面）'
