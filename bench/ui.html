@@ -177,6 +177,8 @@ let manualState = {
   speed: 62, rpm: 1850, gear: 5, stage: 'D', program: 'D',
   oil: 92, coolant: 90, boost: 0.28, gLong: 0.02, pedalPct: 22,
   driverBraking: false, absActive: false, tyreFlBar: 2.4, navActive: true,
+  mediaSource: 'none', radioStation: 'RMF FM', radioFreqMhz: 96.0, radioText: 'Najlepsza Muzyka',
+  mediaTitle: 'Midnight City', mediaArtist: 'M83',
 };
 
 const PRESETS = [
@@ -188,7 +190,18 @@ const PRESETS = [
   { id: 'hard_brake', label: '重刹 + ABS (0.58g)', mode: 'manual', v: { speed: 78, rpm: 1650, gear: 5, stage: 'D', program: 'D', oil: 94, coolant: 91, boost: 0, gLong: -0.58, pedalPct: 0, driverBraking: true, absActive: true, tyreFlBar: 2.4, navActive: true } },
   { id: 'low_tpms', label: '左前胎压偏低 (1.9 bar)', mode: 'manual', v: { speed: 68, rpm: 1900, gear: 5, stage: 'D', program: 'D', oil: 92, coolant: 90, boost: 0.22, gLong: 0.02, pedalPct: 20, driverBraking: false, absActive: false, tyreFlBar: 1.9, navActive: true } },
   { id: 'park_idle', label: '停车怠速 (P 档)', mode: 'manual', v: { speed: 0, rpm: 740, gear: 0, stage: 'P', program: 'D', oil: 88, coolant: 90, boost: 0, gLong: 0, pedalPct: 0, driverBraking: true, absActive: false, tyreFlBar: 2.4, navActive: false } },
+  { id: 'radio_fm', label: 'Radio FM (RMF FM 96.0)', mode: 'manual', v: { speed: 62, rpm: 1850, gear: 5, stage: 'D', program: 'D', oil: 92, coolant: 90, boost: 0.24, gLong: 0.02, pedalPct: 20, driverBraking: false, absActive: false, tyreFlBar: 2.4, navActive: true, mediaSource: 'radio_fm', radioStation: 'RMF FM', radioFreqMhz: 96.0, radioText: 'Najlepsza Muzyka' } },
 ];
+
+const FM_STATIONS = [
+  { station: 'RMF FM', freq: 96.0, text: 'Najlepsza Muzyka' },
+  { station: 'Radio ZET', freq: 107.5, text: 'Siła Muzyki' },
+  { station: 'Antyradio', freq: 106.8, text: 'Najlepszy Rock na Świecie' },
+  { station: 'Trójka PR3', freq: 98.8, text: 'Program Trzeci Polskiego Radia' },
+  { station: 'Radio ESKA', freq: 105.6, text: 'Hity na Czasie' },
+  { station: 'TOK FM', freq: 97.7, text: 'Pierwsze Radio Informacyjne' },
+];
+let fmStationIdx = 0;
 
 const SLIDERS = [
   { key: 'speed', label: '车速 (km/h)', min: 0, max: 260, step: 1 },
@@ -265,6 +278,68 @@ function buildUiControls() {
   brDiv.querySelector('#chk_absActive').onchange = (ev) => { manualState.absActive = ev.target.checked; pushManual(); };
   brDiv.querySelector('#chk_navActive').onchange = (ev) => { manualState.navActive = ev.target.checked; pushManual(); };
   mBox.appendChild(brDiv);
+
+  const mediaDiv = document.createElement('div');
+  mediaDiv.className = 'ctrl';
+  mediaDiv.style.gridColumn = '1 / -1';
+  mediaDiv.innerHTML =
+    '<span>Źródło Media / Radio FM (TunerFmAmDab)</span>' +
+    '<div class="ctrl-row" style="flex-wrap:wrap;gap:6px;">' +
+      '<select id="sel_mediaSource">' +
+        '<option value="none">Brak (nic nie gra)</option>' +
+        '<option value="radio_fm">Radio FM</option>' +
+        '<option value="android_auto">Android Auto</option>' +
+        '<option value="carplay">CarPlay</option>' +
+        '<option value="bluetooth">Bluetooth</option>' +
+      '</select>' +
+      '<button type="button" id="btn_nextFm">Następna stacja FM ⏭</button>' +
+      '<input type="text" id="inp_station" placeholder="Stacja / Tytuł" style="min-width:110px;background:#0c131e;color:#e2e8f0;border:1px solid #263449;border-radius:6px;padding:4px 6px;">' +
+      '<input type="number" id="inp_freq" step="0.1" min="87.5" max="108.0" placeholder="MHz" style="width:72px;background:#0c131e;color:#e2e8f0;border:1px solid #263449;border-radius:6px;padding:4px 6px;">' +
+      '<input type="text" id="inp_rtext" placeholder="RadioText / Artysta" style="min-width:140px;flex:1;background:#0c131e;color:#e2e8f0;border:1px solid #263449;border-radius:6px;padding:4px 6px;">' +
+    '</div>';
+  const selMs = mediaDiv.querySelector('#sel_mediaSource');
+  const inpSt = mediaDiv.querySelector('#inp_station');
+  const inpFq = mediaDiv.querySelector('#inp_freq');
+  const inpRt = mediaDiv.querySelector('#inp_rtext');
+  const syncMediaInputs = () => {
+    const isFm = manualState.mediaSource === 'radio_fm' || manualState.mediaSource === 'none';
+    inpSt.value = isFm ? (manualState.radioStation || '') : (manualState.mediaTitle || '');
+    inpFq.value = manualState.radioFreqMhz || 96.0;
+    inpFq.disabled = manualState.mediaSource !== 'radio_fm';
+    inpRt.value = isFm ? (manualState.radioText || '') : (manualState.mediaArtist || '');
+  };
+  selMs.onchange = () => {
+    manualState.mediaSource = selMs.value;
+    syncMediaInputs();
+    pushManual();
+  };
+  mediaDiv.querySelector('#btn_nextFm').onclick = () => {
+    fmStationIdx = (fmStationIdx + 1) % FM_STATIONS.length;
+    const st = FM_STATIONS[fmStationIdx];
+    manualState.mediaSource = 'radio_fm';
+    manualState.radioStation = st.station;
+    manualState.radioFreqMhz = st.freq;
+    manualState.radioText = st.text;
+    selMs.value = 'radio_fm';
+    syncMediaInputs();
+    pushManual();
+  };
+  const applyTextInputs = () => {
+    if (manualState.mediaSource === 'radio_fm' || manualState.mediaSource === 'none') {
+      manualState.radioStation = inpSt.value;
+      manualState.radioFreqMhz = parseFloat(inpFq.value) || 96.0;
+      manualState.radioText = inpRt.value;
+    } else {
+      manualState.mediaTitle = inpSt.value;
+      manualState.mediaArtist = inpRt.value;
+    }
+    pushManual();
+  };
+  inpSt.onchange = applyTextInputs;
+  inpFq.onchange = applyTextInputs;
+  inpRt.onchange = applyTextInputs;
+  syncMediaInputs();
+  mBox.appendChild(mediaDiv);
 }
 
 function syncPresetButtons() {
@@ -290,6 +365,15 @@ function syncSliders() {
   if (ab) ab.checked = Boolean(manualState.absActive);
   const nv = document.getElementById('chk_navActive');
   if (nv) nv.checked = manualState.navActive !== false;
+  const selMs = document.getElementById('sel_mediaSource');
+  if (selMs) selMs.value = manualState.mediaSource || 'none';
+  const inpSt = document.getElementById('inp_station');
+  const inpFq = document.getElementById('inp_freq');
+  const inpRt = document.getElementById('inp_rtext');
+  const isFm = !manualState.mediaSource || manualState.mediaSource === 'radio_fm' || manualState.mediaSource === 'none';
+  if (inpSt) inpSt.value = isFm ? (manualState.radioStation || '') : (manualState.mediaTitle || '');
+  if (inpFq) { inpFq.value = manualState.radioFreqMhz || 96.0; inpFq.disabled = manualState.mediaSource !== 'radio_fm'; }
+  if (inpRt) inpRt.value = isFm ? (manualState.radioText || '') : (manualState.mediaArtist || '');
 }
 
 function applyPreset(p) {

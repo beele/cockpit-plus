@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.28 updates the FullView integration for the latest upstream map packages while preserving Cockpit+'s package version stream.",
-  "version": "0.9.28",
+  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.29 adds configurable total mileage font size, dynamic trip mode labels (Since Start / Individual / Refuel / Charge / Ex Factory) from head-unit ResetLogic, flicker-free BC widget switching, and multi-source Media widget support for CarPlay, Android Auto, Bluetooth, USB, and FM/DAB Radio.",
+  "version": "0.9.29",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -172,6 +172,18 @@
       "statusShowTimeDate": "rs",
       "timeDateUTC": "rs"
     },
+    "de.bmw.infotainment.resetlogic.ResetLogic3": {
+      "_optional": "active trip computer reset mode (Since Start / Individual / Refuel / Charge / Long-term)",
+      "bcDataAll": "rs"
+    },
+    "de.bmw.infotainment.resetlogic.ResetLogic2": {
+      "_optional": "fallback active trip computer reset mode (Gen2)",
+      "bcDataAll": "rs"
+    },
+    "de.bmw.infotainment.resetlogic.ResetLogic": {
+      "_optional": "fallback active trip computer reset mode (Gen1)",
+      "bcDataAll": "rs"
+    },
     "com.harman.infotainment.systeminfrastructure.autotime.autotime.AutoTime": {
       "_optional": "head-unit local clock and timezone offset for charging finish time",
       "_instances": "Inst1",
@@ -195,11 +207,24 @@
       "coverArt": "rs"
     },
     "de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer": {
-      "_optional": "CarPlay media play/pause state and metadata fallback",
-      "_instances": "CarPlayMedia",
+      "_optional": "CarPlay, Bluetooth, USB, and Android Auto play/pause state, live metadata/lyrics, cover file path, and playback time",
+      "_instances": "*",
       "currentItemMetadata": "rs",
       "currentItemTime": "rs",
       "playerState": "rs"
+    },
+    "de.bmw.infotainment.sdi.aap.androidautoprojectedmediaplayer.AndroidAutoProjectedMediaPlayer": {
+      "_optional": "Android Auto media playback state, metadata, and album art",
+      "_instances": "AndroidAutoProjectedMediaPlayerInst1",
+      "currentItemMetadata": "rs",
+      "playbackStatus": "rs"
+    },
+    "de.bmw.infotainment.tuner.fmamdab.tunerfmamdab.TunerFmAmDab": {
+      "_optional": "FM/AM/DAB radio station name, frequency, RadioText RDS/DLS, and station artwork",
+      "currentStationFmDab": "rs",
+      "currentStationFmDabAm": "rs",
+      "currentStationAm": "rs",
+      "stateTuner": "rs"
     },
     "de.bmw.body.Light": {
       "_optional": "left steering-column stalk BC button click detection",
@@ -391,6 +416,7 @@
         "mediaBackdrop",
         "widgetTrip",
         "rightWidgetTextOutline",
+        "odoFontSize",
         "widgetTpms",
         [
           "checkbox",
@@ -645,6 +671,34 @@
       "label": "Delikatny czarny obrys tekstu prawego widżetu",
       "type": "bool",
       "default": true
+    },
+    {
+      "key": "odoFontSize",
+      "label": "Rozmiar czcionki przebiegu całkowitego",
+      "type": "choice",
+      "default": "1",
+      "options": [
+        [
+          "1",
+          "Domyślny (100%)"
+        ],
+        [
+          "1.2",
+          "Większy (+20%)"
+        ],
+        [
+          "1.4",
+          "Duży (+40%)"
+        ],
+        [
+          "1.6",
+          "Bardzo duży (+60%)"
+        ],
+        [
+          "2.6",
+          "Ogromny (+160%)"
+        ]
+      ]
     },
     {
       "key": "widgetTpms",

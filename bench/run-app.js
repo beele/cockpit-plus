@@ -114,9 +114,17 @@ let manualState = {
     oil: 92, coolant: 90, boost: 0.28, gLong: 0.02, pedalPct: 22,
     driverBraking: false, absActive: false, torqueNm: 165, massKg: 1580,
     brakeBar: null, tyreFlBar: 2.4, navActive: true,
+    mediaSource: 'none',
+    radioStation: 'RMF FM',
+    radioFreqMhz: 96.0,
+    radioText: 'Najlepsza Muzyka',
+    mediaTitle: 'Midnight City',
+    mediaArtist: 'M83',
 };
 let fuelCounterRaw = 10000;
 let tickStep = 0;
+let lastMediaSig = '';
+let mediaStartedAtMs = Date.now();
 function readNum(key, fallback) {
     const v = manualState[key];
     return typeof v === 'number' && isFinite(v) ? v : fallback;
@@ -223,6 +231,113 @@ function pushManualSignals() {
     } else {
         hu.feed('de.bmw.infotainment.navigation.guiding.Guidance', 'guidanceState', 'INACTIVE');
         hu.feed('de.bmw.infotainment.a4a.carplay.CarPlayManager', 'projectedGuidanceActive', false);
+    }
+
+    const mediaSrc = String(manualState.mediaSource || 'none');
+    const rStation = String(manualState.radioStation || 'RMF FM').trim() || 'RMF FM';
+    const rFreq = (typeof manualState.radioFreqMhz === 'number' && isFinite(manualState.radioFreqMhz))
+        ? manualState.radioFreqMhz : (parseFloat(manualState.radioFreqMhz) || 96.0);
+    const rText = String(manualState.radioText || '').trim();
+    const mTitle = String(manualState.mediaTitle || 'Midnight City').trim() || 'Midnight City';
+    const mArtist = String(manualState.mediaArtist || 'M83').trim();
+    const mediaSig = [mediaSrc, rStation, rFreq.toFixed(1), rText, mTitle, mArtist].join('|');
+    const mediaChanged = mediaSig !== lastMediaSig;
+    if (mediaChanged) {
+        lastMediaSig = mediaSig;
+        mediaStartedAtMs = Date.now();
+    }
+    if (mediaChanged || (tickStep % 10 === 0 && mediaSrc !== 'none')) {
+        if (mediaSrc === 'radio_fm') {
+            if (mediaChanged) {
+                hu.feed('de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer', 'playerState', 'PLAYER_STATE_STOP');
+                hu.feed('de.bmw.infotainment.sdi.aap.androidautoprojectedmediaplayer.AndroidAutoProjectedMediaPlayer', 'playbackStatus', { mediaState: 1 });
+            }
+            const khz = Math.round(rFreq * 1000);
+            hu.feed('de.bmw.infotainment.tuner.fmamdab.tunerfmamdab.TunerFmAmDab', 'stateTuner', {
+                statusPresentSelectionTunerFrequency: khz,
+            });
+            hu.feed('de.bmw.infotainment.tuner.fmamdab.tunerfmamdab.TunerFmAmDab', 'currentStationFmDab', {
+                stationListEntry: {
+                    isCurrentSelectedStation: 1,
+                    waveBand: 'FM',
+                    stationShortName: rStation.slice(0, 8),
+                    stationLongName: rStation,
+                    frequencyKhz: khz,
+                },
+                radioTextName: rText,
+            });
+            hu.feed('de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', 'playerMetadata', {
+                firstLineText: rStation,
+                firstLineType: 3,
+                secondLineText: rText || (rFreq.toFixed(1) + ' MHz'),
+                secondLineType: 1,
+                trackId: 0,
+            });
+            hu.feed('de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', 'mainMenuMetadata', {
+                firstLineText: rStation,
+                secondLineText: rFreq.toFixed(1) + ' MHz',
+                thirdLineText: rText,
+            });
+            hu.feed('de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', 'trackProgress', { hasProgress: false });
+        } else if (mediaSrc === 'android_auto') {
+            if (mediaChanged) {
+                hu.feed('de.bmw.infotainment.tuner.fmamdab.tunerfmamdab.TunerFmAmDab', 'stateTuner', { statusPresentSelectionTunerFrequency: 2147483647 });
+                hu.feed('de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer', 'playerState', 'PLAYER_STATE_STOP');
+            }
+            const elapsedSec = Math.floor(((Date.now() - mediaStartedAtMs) / 1000) % 210);
+            hu.feed('de.bmw.infotainment.sdi.aap.androidautoprojectedmediaplayer.AndroidAutoProjectedMediaPlayer', 'currentItemMetadata', {
+                songName: mTitle,
+                artistName: mArtist,
+                albumName: 'Android Auto',
+                durationInSeconds: 210,
+            });
+            hu.feed('de.bmw.infotainment.sdi.aap.androidautoprojectedmediaplayer.AndroidAutoProjectedMediaPlayer', 'playbackStatus', {
+                mediaState: 2,
+                mediaSource: 'Spotify',
+                playbackSeconds: elapsedSec,
+            });
+            hu.feed('de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', 'playerMetadata', {
+                firstLineText: mTitle, firstLineType: 3,
+                secondLineText: mArtist, secondLineType: 1,
+                trackId: 101,
+            });
+            hu.feed('de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', 'trackProgress', {
+                elapsed: elapsedSec, total: 210, hasProgress: true,
+            });
+        } else if (mediaSrc === 'carplay' || mediaSrc === 'bluetooth') {
+            if (mediaChanged) {
+                hu.feed('de.bmw.infotainment.tuner.fmamdab.tunerfmamdab.TunerFmAmDab', 'stateTuner', { statusPresentSelectionTunerFrequency: 2147483647 });
+                hu.feed('de.bmw.infotainment.sdi.aap.androidautoprojectedmediaplayer.AndroidAutoProjectedMediaPlayer', 'playbackStatus', { mediaState: 1 });
+            }
+            const elapsedSec = Math.floor(((Date.now() - mediaStartedAtMs) / 1000) % 208);
+            if (mediaSrc === 'carplay') {
+                hu.feed('de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer', 'playerState', 'PLAYER_STATE_PLAY');
+                hu.feed('de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer', 'currentItemMetadata', [
+                    { key: 'TITLE', value: mTitle },
+                    { key: 'ARTIST', value: mArtist },
+                ]);
+                hu.feed('de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer', 'currentItemTime', {
+                    elapsed: elapsedSec * 1000, total: 208000,
+                });
+            } else if (mediaChanged) {
+                hu.feed('de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer', 'playerState', 'PLAYER_STATE_STOP');
+            }
+            hu.feed('de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', 'playerMetadata', {
+                firstLineText: mTitle, firstLineType: 3,
+                secondLineText: mArtist, secondLineType: 1,
+                trackId: 102,
+            });
+            hu.feed('de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', 'trackProgress', {
+                elapsed: elapsedSec, total: 208, hasProgress: true,
+            });
+        } else if (mediaChanged) {
+            hu.feed('de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', 'playerMetadata', { firstLineText: '', secondLineText: '', threeRowText: '' });
+            hu.feed('de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', 'mainMenuMetadata', { firstLineText: '', secondLineText: '', thirdLineText: '' });
+            hu.feed('de.bmw.infotainment.hmi.hmimediastate.HmiMediaState', 'trackProgress', { hasProgress: false });
+            hu.feed('de.bmw.infotainment.tuner.fmamdab.tunerfmamdab.TunerFmAmDab', 'stateTuner', { statusPresentSelectionTunerFrequency: 2147483647 });
+            hu.feed('de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer', 'playerState', 'PLAYER_STATE_STOP');
+            hu.feed('de.bmw.infotainment.sdi.aap.androidautoprojectedmediaplayer.AndroidAutoProjectedMediaPlayer', 'playbackStatus', { mediaState: 1 });
+        }
     }
 
     const edrivePath = path.join(ipcDir, 'edrive.json');

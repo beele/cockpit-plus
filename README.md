@@ -7,13 +7,13 @@
 Cockpit+ to otwarte oprogramowanie do nawigacji FullView i dodatkowych wskazań kokpitu. Aplikacja odczytuje telemetrię UDS wyłącznie do odczytu. Interfejs aplikacji jest po polsku, a teksty wyświetlane na zestawie wskaźników i HUD są domyślnie po polsku; można je przełączyć na angielski.
 
 > [!NOTE]
-> Wersja `0.9.28` aktualizuje integrację FullView z najnowszym upstreamem Roberta, zachowując własną numerację paczek Cockpit+ dla bezpiecznej aktualizacji istniejących instalacji. WAŻNE: ta wersja naprawia centrowanie mapy w trybie nawigacji. Karta manewru pozostaje widoczna przez cały czas nawigacji, a polski jest domyślnym językiem tekstów zegarów i HUD. Funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
+> Wersja `0.9.29` wprowadza regulację rozmiaru czcionki przebiegu całkowitego, dynamiczną etykietę trybu podróży z headunitu (`Od początku jazdy`, `Wybrany moment`, `Tankowanie`, `Od ładowania`, `Od fabryki`), przełączanie kart BC prawego widżetu bez migotania oraz obsługę wielu źródeł w widżecie Media (CarPlay, Android Auto, Bluetooth, USB i Radio FM/DAB). Polski pozostaje domyślnym językiem interfejsu, a funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
 
 ## Funkcje
 
 - **Trzy tryby mapy zestawu wskaźników:** FullView z płynnym wygaszaniem krawędzi, mała mapa w fabrycznym polu `0x100` z widżetami Cockpit+ oraz tryb fabryczny z mapą i kartą BC BMW.
 - **Cyfrowy prędkościomierz GPU:** wybór kroju sportowego lub fabrycznego, cztery rozmiary oraz korekta wskazania względem prędkościomierza BMW.
-- **Prawy widżet BC:** multimedia z okładką albumu i tekstem utworu, dane podróży i napędu, ciśnienie oraz temperatura opon, alerty i prognoza końca ładowania hybrydy plug-in.
+- **Prawy widżet BC:** multimedia z wieloma źródłami (CarPlay, Android Auto, Bluetooth, USB, Radio FM/DAB) z okładką albumu/stacji i tekstem, dane podróży (konfigurowalny rozmiar przebiegu całkowitego i dynamiczny tryb podróży) i napędu, ciśnienie oraz temperatura opon, alerty i prognoza końca ładowania hybrydy plug-in.
 - **Karta manewru i ETA:** regulacja rozmiaru, tła, wyrównania, odległości wyświetlenia i położenia.
 - **Studio położenia elementów:** niezależne przesuwanie wskazań zestawu wskaźników i HUD.
 - **HUD:** nawigacja, dane samochodu i odstęp od poprzedzającego pojazdu. Tryb nawigacji może ustąpić fabrycznej mapie skrzyżowania.
@@ -29,7 +29,7 @@ Repozytorium buduje paczki z aktualnych źródeł Roberta Nisipeanu z [`robertni
 | `waze-on-cluster` | Narzędzie | `2.9.7` (upstream `0.15.2`) | FullView `1632x720`, wyśrodkowany obszar CarPlay `560x500+536+110`, projekcja na zestaw wskaźników i HUD |
 | `robertn_waze_cluster` | Aplikacja opcjonalna | `0.6.18` (upstream `0.7.0`) | Panel sterowania i diagnostyki „Maps on cluster” |
 | `cockpit-fullview` | Narzędzie | `1.1.0` | Konfiguracja trybu FullView i naprawa konfliktujących ustawień |
-| `id7_cockpit_plus` | Aplikacja | `0.9.28` | Menu, widżety zestawu wskaźników i HUD |
+| `id7_cockpit_plus` | Aplikacja | `0.9.29` | Menu, widżety zestawu wskaźników i HUD |
 
 ## Instalacja z MGU Store
 

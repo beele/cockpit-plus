@@ -1040,7 +1040,9 @@ function inBox(x, y, box) {
                 const spec = sigs[iname];
                 const wantInst = spec._instances || '1';
                 const availInsts = instMap[iname] || {};
-                assert(wantInst in availInsts, iname + ' instance "' + wantInst + '" missing in G30 catalog: ' + JSON.stringify(availInsts));
+                if (wantInst !== '*') {
+                    assert(wantInst in availInsts, iname + ' instance "' + wantInst + '" missing in G30 catalog: ' + JSON.stringify(availInsts));
+                }
                 const catFields = inf.fields || {};
                 const catMethods = inf.methods || {};
                 const catEvents = inf.events || {};
@@ -3293,7 +3295,7 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.9.28');
+        assert.strictEqual(appSpec.version, '0.9.29');
         assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.10');
         assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.7');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.0');
@@ -4383,6 +4385,302 @@ function inBox(x, y, box) {
         assert.strictEqual(mt6._decodeSeq, seqBefore, 'Rejected orphan/garbage packets must not bump _decodeSeq');
         assert.strictEqual(mt6.cover.id, coverIdBefore, 'Existing cover must remain intact after orphan/garbage packets');
         mt6.stop();
+    });
+
+    /* 37. Next-release UX improvements: odoFontSize, dynamic ResetLogic trip mode label, flicker-free BC switch */
+    await test('odoFontSize scaling, ResetLogic dynamic trip labels, and flicker-free right_widget BC cycling', () => {
+        const { normalizeResetOption, decodeResetLogicTripMode } = require(path.join(APP_DIR, 'signals'));
+        const i18nMod = require(KIT_RT + '/i18n');
+        const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const odoSetting = appJson.settings.find((s) => s.key === 'odoFontSize');
+        assert(odoSetting && odoSetting.default === '1', 'odoFontSize setting must default to "1" (current 31px size)');
+        const optionVals = odoSetting.options.map((o) => o[0]);
+        assert(optionVals.includes('1.2') && optionVals.includes('1.4') && optionVals.includes('2.6'),
+            'odoFontSize options must include +20%, +40%, and +160%');
+
+        // A. odoFontSize scales top odometer band without colliding with TOTAL MILEAGE or divider line (y=218)
+        function inkSpanY(cv, yStart, yEnd) {
+            let minY = 999, maxY = -1, px = 0;
+            for (let y = yStart; y < yEnd; y++) {
+                for (let x = 0; x < cv.w; x++) {
+                    if (cv.d[(y * cv.w + x) * 4 + 3] > 64) {
+                        px++;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            return { px, minY, maxY, h: maxY >= minY ? (maxY - minY + 1) : 0 };
+        }
+
+        const rOdo = new OverlayRenderer({ allowPanel: true });
+        const odoModel = {
+            units: unitsMod.METRIC_PRESET,
+            profile: { vehicleType: 'ice', engineOn: true, mode: 'gas_warm', isEv: false, isCold: false, coldCeilingRpm: null, alert: null },
+            efficiency: { evKmPerKwh: null, fuelLPer100km: 8.2, isDfco: false },
+            telemetry: {
+                speedKmh: 65, rpm: 1900, stage: 'D', program: 'D', gear: 5, frictionG: 0,
+                oilTempC: 92, coolantTempC: 90, odoKm: 285432, tripDistKm: 42.3, tripMinutes: 51,
+                media: { active: false, bcStep: 0 },
+            },
+        };
+        const heights = [];
+        const scanTopByScale = { '1': 152, '1.2': 146, '1.4': 140, '2.6': 120 };
+        for (const scaleKey of ['1', '1.2', '1.4', '2.6']) {
+            rOdo.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true, odoFontSize: scaleKey }, 4000);
+            const span = inkSpanY(rOdo.layers.right_widget.cv, scanTopByScale[scaleKey], 217);
+            heights.push(span.h);
+            assert(span.px > 100 && span.maxY < 218, 'odoFontSize=' + scaleKey + ' digits must render cleanly above divider y=218 (got maxY=' + span.maxY + ')');
+        }
+        assert(heights[0] < heights[1] && heights[1] < heights[2] && heights[2] < heights[3],
+            'odoFontSize scaling must increase odometer height monotonically: ' + JSON.stringify(heights));
+        rOdo.close();
+
+        // B. ResetLogic3 / ResetLogic2 / ResetLogic decoding -> dynamic Trip subtitle in pl & en
+        assert.strictEqual(normalizeResetOption('INDIVIDUAL'), 'individual');
+        assert.strictEqual(normalizeResetOption('REFUEL'), 'refuel');
+        assert.strictEqual(normalizeResetOption('CHARGE'), 'charge');
+        assert.strictEqual(normalizeResetOption('STARTOFDRIVING'), 'start_of_driving');
+        assert.strictEqual(normalizeResetOption('LONGTERM'), 'longterm');
+        assert.strictEqual(decodeResetLogicTripMode({ activeResetLogic: 1 }), 'individual');
+        assert.strictEqual(decodeResetLogicTripMode({ activeResetLogic: 2 }), 'refuel');
+        assert.strictEqual(decodeResetLogicTripMode({ activeResetLogic: 4 }), 'start_of_driving');
+        // Disambiguate when activeResetLogic=0 indexes into bcData3 vs enum, or when index vs enum disagree
+        assert.strictEqual(decodeResetLogicTripMode({
+            activeResetLogic: 0,
+            bcData3: [{ resetOption: 'REFUEL' }, { resetOption: 'INDIVIDUAL' }],
+        }), 'refuel');
+        assert.strictEqual(decodeResetLogicTripMode({
+            activeResetLogic: 2,
+            bcData3: [
+                { resetOption: 'STARTOFDRIVING', dateTimeTrip: { day: 0, hour: 0, minute: 20 } },
+                { resetOption: 'REFUEL', dateTimeTrip: { day: 0, hour: 3, minute: 10 } },
+                { resetOption: 'INDIVIDUAL', dateTimeTrip: { day: 0, hour: 5, minute: 45 } },
+            ],
+        }, { tripMinutes: 345 }), 'individual');
+
+        const watchers = {};
+        const rlHub = new SignalHub({
+            log: { info: () => {}, warn: () => {}, error: () => {} },
+            spec: { config: {} },
+            signals: {
+                watch: (iface, _inst, handlers) => { watchers[iface] = handlers; return null; },
+            },
+        }, { enableUds: false });
+        rlHub.start();
+        assert(watchers['de.bmw.infotainment.resetlogic.ResetLogic3'] && watchers['de.bmw.infotainment.resetlogic.ResetLogic3'].bcDataAll);
+        watchers['de.bmw.infotainment.resetlogic.ResetLogic3'].bcDataAll({ activeResetLogic: 1 });
+        assert.strictEqual(rlHub.snapshot(Date.now()).tripMode, 'individual');
+        watchers['de.bmw.infotainment.resetlogic.ResetLogic3'].bcDataAll({ activeResetLogic: 2 });
+        assert.strictEqual(rlHub.snapshot(Date.now()).tripMode, 'refuel');
+        // Lower-version fallback must not overwrite ResetLogic3 once 3 responded
+        watchers['de.bmw.infotainment.resetlogic.ResetLogic'].bcDataAll({ activeResetLogic: 4 });
+        assert.strictEqual(rlHub.snapshot(Date.now()).tripMode, 'refuel');
+        rlHub.stop();
+
+        i18nMod.setLanguage('pl');
+        assert.strictEqual(i18nMod.t('INDIVIDUAL'), 'WYBRANY MOMENT');
+        assert.strictEqual(i18nMod.t('SINCE REFUEL'), 'TANKOWANIE');
+        assert.strictEqual(i18nMod.t('SINCE CHARGE'), 'OD ŁADOWANIA');
+        i18nMod.setLanguage('en');
+
+        // Verify label region (y=236..260) visually updates when tripMode changes from start_of_driving -> individual -> refuel
+        const rTripMode = new OverlayRenderer({ allowPanel: true });
+        odoModel.telemetry.tripMode = 'start_of_driving';
+        rTripMode.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true }, 5000);
+        const bufStart = Buffer.from(rTripMode.layers.right_widget.cv.d);
+        odoModel.telemetry.tripMode = 'individual';
+        rTripMode.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true }, 5100);
+        const bufInd = Buffer.from(rTripMode.layers.right_widget.cv.d);
+        odoModel.telemetry.tripMode = 'refuel';
+        rTripMode.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true }, 5200);
+        const bufRefuel = Buffer.from(rTripMode.layers.right_widget.cv.d);
+        assert(!bufStart.equals(bufInd), 'Changing tripMode to individual must repaint subtitle');
+        assert(!bufInd.equals(bufRefuel), 'Changing tripMode to refuel must repaint subtitle');
+        rTripMode.close();
+
+        // C. Switching between live BC pages keeps right_widget visible (no blank blink); exiting to 'off' hides & clears cleanly
+        const ops = [];
+        const rVis = new OverlayRenderer({ allowPanel: true });
+        rVis.targets = 'panel hud';
+        rVis.connected = true;
+        rVis.ready = true;
+        let nextRef = 1;
+        rVis.cr = {
+            image: (spec) => { const ref = 'ref_' + (nextRef++); ops.push({ op: 'image', ref, visible: spec.visible }); return ref; },
+            set: (ref, spec) => { if ('visible' in spec) ops.push({ op: 'set', ref, visible: spec.visible }); },
+            pixels: (ref, rects, buf) => {
+                let nonZero = false;
+                for (let i = 3; i < buf.length; i += 4) { if (buf[i] > 0) { nonZero = true; break; } }
+                ops.push({ op: 'pixels', ref, whole: rects === null, nonZero });
+            },
+            close: () => {},
+        };
+        const bcCfg = { enabled: true, widgetMedia: true, widgetTrip: true, widgetTpms: false };
+        const bcModel = {
+            units: unitsMod.METRIC_PRESET,
+            profile: { vehicleType: 'ice', engineOn: true, mode: 'gas_warm', isEv: false, isCold: false, coldCeilingRpm: null, alert: null },
+            efficiency: { evKmPerKwh: null, fuelLPer100km: 7.4, isDfco: false },
+            telemetry: {
+                speedKmh: 50, rpm: 1600, stage: 'D', program: 'D', gear: 4, frictionG: 0,
+                oilTempC: 90, coolantTempC: 88, odoKm: 120000, tripDistKm: 12.5, tripMinutes: 20,
+                media: { active: true, playing: true, title: 'Track', artist: 'Artist', bcStep: 2 },
+            },
+        };
+        // Step 2: 'media' (initial mount from null -> hidden during upload -> shown)
+        rVis.render(bcModel, bcCfg, 6000);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'media');
+        const rwRef = rVis.layers.right_widget.ref;
+        const rwOps = (startIdx) => ops.slice(startIdx).filter((o) => o.ref === rwRef);
+
+        // Live switch: 'media' -> 'trip' (bcStep 2 -> 0) MUST NOT emit visible:false!
+        let mark = ops.length;
+        bcModel.telemetry.media.bcStep = 0;
+        rVis.render(bcModel, bcCfg, 6200);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'trip');
+        assert(!rwOps(mark).some((o) => o.op === 'set' && o.visible === false),
+            'media -> trip must NOT hide right_widget');
+
+        // Live switch: 'trip' -> 'fuel' (bcStep 0 -> 1) MUST NOT emit visible:false!
+        mark = ops.length;
+        bcModel.telemetry.media.bcStep = 1;
+        rVis.render(bcModel, bcCfg, 6400);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'fuel');
+        assert(!rwOps(mark).some((o) => o.op === 'set' && o.visible === false),
+            'trip -> fuel must NOT hide right_widget');
+
+        // Live switch: 'fuel' -> 'media' (bcStep 1 -> 2) MUST NOT emit visible:false!
+        mark = ops.length;
+        bcModel.telemetry.media.bcStep = 2;
+        rVis.render(bcModel, bcCfg, 6600);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'media');
+        assert(!rwOps(mark).some((o) => o.op === 'set' && o.visible === false),
+            'fuel -> media must NOT hide right_widget');
+
+        // Exit to blank ('media' -> 'off', bcStep 2 -> 3): MUST hide AND upload clear zero buffer before settling!
+        mark = ops.length;
+        bcModel.telemetry.media.bcStep = 3;
+        rVis.render(bcModel, bcCfg, 6800);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'off');
+        const offOps = rwOps(mark);
+        assert(offOps.some((o) => o.op === 'set' && o.visible === false), 'exiting media to off must hide right_widget');
+        assert(offOps.some((o) => o.op === 'pixels' && o.whole && !o.nonZero), 'exiting media to off must clear right_widget host buffer to transparent');
+
+        // Opening 'trip' after blank ('off' -> 'trip', bcStep 3 -> 0): must upload trip pixels BEFORE setting visible:true
+        mark = ops.length;
+        bcModel.telemetry.media.bcStep = 0;
+        rVis.render(bcModel, bcCfg, 7000);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'trip');
+        const wakeOps = rwOps(mark);
+        const pxIdx = wakeOps.findIndex((o) => o.op === 'pixels' && o.nonZero);
+        const showIdx = wakeOps.findIndex((o) => o.op === 'set' && o.visible === true);
+        assert(pxIdx >= 0 && showIdx > pxIdx, 'waking from off must upload trip frame before showing right_widget');
+        rVis.close();
+    });
+
+    /* 38. Multi-source MediaPlayer (BT/USB/AA) + Radio FM/DAB (TunerFmAmDab) + empty media fallback */
+    await test('Multi-source MediaPlayer, Android Auto player, FM/DAB Radio display & empty fallback', async () => {
+        const {
+            discoverMediaPlayerInstances, sourceLabelForInstance, formatRadioFrequency, parseTunerStation,
+        } = require(path.join(APP_DIR, 'media_tracker'));
+        const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        assert.strictEqual(appSpec.signals['de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer']._instances, '*');
+        assert(appSpec.signals['de.bmw.infotainment.tuner.fmamdab.tunerfmamdab.TunerFmAmDab'].currentStationFmDab);
+        assert(appSpec.signals['de.bmw.infotainment.sdi.aap.androidautoprojectedmediaplayer.AndroidAutoProjectedMediaPlayer'].playbackStatus);
+
+        // 1. Multi-instance discovery & BT/USB isolation
+        const mockSig = {
+            loadConfig: () => ({
+                instances: { OapGenericOverlay: 42, ExternalDeviceBtA: 4, CarPlayMedia: 10, ExternalDeviceUsbFrontA: 2, AndroidAutoProjected: 41 },
+            }),
+        };
+        const insts = discoverMediaPlayerInstances(mockSig);
+        assert(insts.indexOf('OapGenericOverlay') < 0);
+        assert.strictEqual(insts[0], 'CarPlayMedia');
+        assert.strictEqual(sourceLabelForInstance('ExternalDeviceBtA'), 'Bluetooth');
+        assert.strictEqual(sourceLabelForInstance('ExternalDeviceUsbFrontA'), 'USB');
+        assert.strictEqual(sourceLabelForInstance('AndroidAutoProjected'), 'Android Auto');
+
+        const mtBt = new MediaTracker();
+        mtBt.feedMediaPlayerState('PLAYER_STATE_PLAY', 1000, 'ExternalDeviceBtA');
+        mtBt.feedMediaPlayerMetadata([{ key: 'TITLE', value: 'BT Song' }, { key: 'ARTIST', value: 'BT Artist' }], 1000, 'ExternalDeviceBtA');
+        mtBt.feedMediaPlayerState('PLAYER_STATE_PAUSE', 1500, 'CarPlayMedia');
+        mtBt.feedMediaPlayerMetadata([{ key: 'TITLE', value: 'BT Song Line 2' }, { key: 'ARTIST', value: 'BT Artist' }], 3000, 'ExternalDeviceBtA');
+        const btSnap = mtBt.snapshot(3500, false);
+        assert.strictEqual(btSnap.title, 'BT Song Line 2');
+        assert.strictEqual(btSnap.source, 'Bluetooth');
+        assert.strictEqual(btSnap.playing, true);
+        mtBt.stop();
+
+        // 2. AndroidAutoProjectedMediaPlayer feed
+        const mtAa = new MediaTracker();
+        mtAa.feedAapPlaybackStatus({ mediaState: 2, playbackSeconds: 45 }, 1000);
+        mtAa.feedAapMetadata({ songName: 'AA Track', artistName: 'AA Artist', albumName: 'Road', durationInSeconds: 200 }, 1000);
+        const aaSnap = mtAa.snapshot(3000, false);
+        assert.strictEqual(aaSnap.active, true);
+        assert.strictEqual(aaSnap.title, 'AA Track');
+        assert.strictEqual(aaSnap.artist, 'AA Artist');
+        assert.strictEqual(aaSnap.source, 'Android Auto');
+        assert.strictEqual(aaSnap.playing, true);
+        mtAa.feedAapPlaybackStatus({ mediaState: 1 }, 4000); // STOPPED
+        assert.strictEqual(mtAa.snapshot(4100, false).active, false);
+        mtAa.stop();
+
+        // 3. FM Radio via TunerFmAmDab + priority vs active MediaPlayer + clean empty fallback
+        assert.strictEqual(formatRadioFrequency(96000, 'FM'), '96.0 MHz');
+        assert.strictEqual(formatRadioFrequency(531, 'AM'), '531 kHz');
+        const parsedRmf = parseTunerStation({
+            stationListEntry: { waveBand: 'FM', stationLongName: 'RMF FM', stationShortName: 'RMF', frequencyKhz: 96000 },
+            radioTextName: 'Najlepsza Muzyka',
+        });
+        assert.strictEqual(parsedRmf.title, 'RMF FM');
+        assert.strictEqual(parsedRmf.artist, '96.0 MHz · Najlepsza Muzyka');
+        assert.strictEqual(parsedRmf.source, 'Radio FM');
+
+        const mtRad = new MediaTracker();
+        // When nothing plays -> active=false (renders No Media Playing)
+        assert.strictEqual(mtRad.snapshot(1000, false).active, false);
+
+        // Tune RMF FM -> Radio FM displays cleanly with live audio (no track duration bar)
+        const iconPng = fs.readFileSync(path.join(APP_DIR, 'icon.png'));
+        mtRad.feedTunerStation({
+            stationListEntry: { waveBand: 'FM', stationLongName: 'RMF FM', stationShortName: 'RMF', frequencyKhz: 96000 },
+            radioTextName: 'Najlepsza Muzyka',
+            pictureSlideShow: { data: iconPng },
+        }, 2000, true);
+        const rSnap1 = mtRad.snapshot(2100, false);
+        assert.strictEqual(rSnap1.active, true);
+        assert.strictEqual(rSnap1.source, 'Radio FM');
+        assert.strictEqual(rSnap1.title, 'RMF FM');
+        assert.strictEqual(rSnap1.playing, true);
+        assert.strictEqual(rSnap1.totalSec, null);
+        assert(rSnap1.cover && rSnap1.cover.d, 'Radio station slideshow image must decode when supplied');
+
+        // Start CarPlay music -> CarPlay immediately takes priority over background FM Radio and masks Radio artwork
+        mtRad.feedMediaPlayerState('PLAYER_STATE_PLAY', 3000, 'CarPlayMedia');
+        mtRad.feedMediaPlayerMetadata([{ key: 'TITLE', value: 'CarPlay Song' }, { key: 'ARTIST', value: 'Singer' }], 3000, 'CarPlayMedia');
+        const cpSnap = mtRad.snapshot(3100, false);
+        assert.strictEqual(cpSnap.source, 'CarPlay');
+        assert.strictEqual(cpSnap.title, 'CarPlay Song');
+        assert.strictEqual(cpSnap.cover, null, 'Radio artwork must not leak onto CarPlay track without cover');
+
+        // Stop CarPlay and tune next FM station (Radio ZET) -> immediately switches back to Radio FM
+        mtRad.feedMediaPlayerState('PLAYER_STATE_STOP', 4000, 'CarPlayMedia');
+        mtRad.feedTunerStation({
+            stationListEntry: { waveBand: 'FM', stationLongName: 'Radio ZET', frequencyKhz: 107500 },
+            radioTextName: 'Sila Muzyki',
+        }, 4200, true);
+        const rSnap2 = mtRad.snapshot(4300, false);
+        assert.strictEqual(rSnap2.active, true);
+        assert.strictEqual(rSnap2.source, 'Radio FM');
+        assert.strictEqual(rSnap2.title, 'Radio ZET');
+
+        // Turn off entertainment / tuner inactive -> falls back to active=false ("No Media Playing")
+        mtRad.feedTunerState({ statusPresentSelectionTunerFrequency: 2147483647 });
+        mtRad.feedHmiMetadata({ firstLineText: '', secondLineText: '', threeRowText: '' }, 5000);
+        const offSnap = mtRad.snapshot(5100, false);
+        assert.strictEqual(offSnap.active, false);
+        mtRad.stop();
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

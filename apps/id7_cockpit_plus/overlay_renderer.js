@@ -330,6 +330,19 @@ function gearFontScaleOf(v) {
     return isFinite(n) ? clamp(n, 0.65, 4) : 0.9;
 }
 
+function odoFontScaleOf(v) {
+    const n = Number(v);
+    return (isFinite(n) && n > 0) ? clamp(n, 0.8, 3.0) : 1.0;
+}
+
+function tripModeLabelKey(tripMode) {
+    if (tripMode === 'individual') return 'INDIVIDUAL';
+    if (tripMode === 'refuel') return 'SINCE REFUEL';
+    if (tripMode === 'charge') return 'SINCE CHARGE';
+    if (tripMode === 'longterm') return 'EX FACTORY';
+    return 'SINCE START';
+}
+
 function cabinHvacPalette(hvacMode) {
     if (hvacMode === 'cooling') {
         return { val: '#5bc8ff', unit: '#7fb8e6' };
@@ -1289,6 +1302,7 @@ class OverlayRenderer {
         const gearFontSize = Math.round(38 * gearFontScale);
         const gearFont = s.speedFontStyle === 'oem' || s.speedFontStyle === 'num' ? 'num' : 'sport';
         const rightWidgetTextOutline = s.rightWidgetTextOutline !== false;
+        const odoFontScale = odoFontScaleOf(s.odoFontSize);
         const belowSpeedLine1 = s.belowSpeedLine1 || 'off';
         const belowSpeedLine2 = s.belowSpeedLine2 || 'off';
         const showBsLine1 = belowSpeedLine1 !== 'off';
@@ -1366,11 +1380,14 @@ class OverlayRenderer {
         const activeAlert = (rawAlert && !this._alertDismissed) ? rawAlert : null;
         const rightWidgetPage = (!panelAllowed || isOuterOnlyMode || isPureNativeMode) ? 'off'
             : (activeAlert ? 'tpms' : resolveRightWidgetPage(s, media, isCharging, this._bcBase));
-        const rightWidgetPageChanged = rightWidgetPage !== this._lastRightWidgetPage;
+        const prevRightWidgetPage = this._lastRightWidgetPage;
+        const rightWidgetPageChanged = rightWidgetPage !== prevRightWidgetPage;
         this._lastRightWidgetPage = rightWidgetPage;
-        if (rightWidgetPageChanged) {
-            // Hide the previous BC page before drawing the next one. Otherwise
-            // cluster-render can briefly show the retained MEDIA pixels over TRIP.
+        const shouldBlankHide = rightWidgetPageChanged &&
+            (rightWidgetPage === 'off' || prevRightWidgetPage === 'off' || !prevRightWidgetPage);
+        if (shouldBlankHide) {
+            // Hide when entering or exiting the blank ('off') page so retained MEDIA pixels
+            // cannot flash before clear, without blinking off while cycling live BC pages.
             this._setVisible('right_widget', false);
         }
 
@@ -1898,7 +1915,7 @@ class OverlayRenderer {
                     w: RIGHT_WIDGET_BASE.w,
                     h: RIGHT_WIDGET_BASE.h,
                 };
-                const lRw = this._ensureOrLocal('right_widget', Object.assign({ target: 'panel', visible: !rightWidgetPageChanged, z: 11 }, rwRect));
+                const lRw = this._ensureOrLocal('right_widget', Object.assign({ target: 'panel', visible: !shouldBlankHide, z: 11 }, rwRect));
                 if (rightWidgetPage === 'charging') {
                     const hvVKey = (typeof t.hvVolts === 'number' && isFinite(t.hvVolts)) ? Math.round(t.hvVolts) : -1;
                     const battTKey = (typeof t.battTempC === 'number' && isFinite(t.battTempC)) ? Math.round(t.battTempC) : -99;
@@ -1969,19 +1986,20 @@ class OverlayRenderer {
                         units.distUnit,
                         Math.round(t.erangeKm || -1), Math.round(t.frangeKm || -1),
                         Math.round((t.tripDistKm || -1) * 10), t.tripMinutes || -1,
+                        t.tripMode || '',
                         Math.round((t.odoKm || -1) * 10),
+                        odoFontScale,
                         rightWidgetTextOutline ? 1 : 0,
                     ].join('|');
                     if (rightWidgetPageChanged || rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
                         if (rightWidgetPage === 'fuel') this._paintRightFuel(lRw.cv, t, units, eff, rightWidgetTextOutline);
-                        else this._paintRightTrip(lRw.cv, t, units, rightWidgetTextOutline);
+                        else this._paintRightTrip(lRw.cv, t, units, rightWidgetTextOutline, odoFontScale);
                         this.lastRightWidgetKey = rwKey;
                     }
                 }
-                // Match the working renderer: upload, then show the latest page.
-                // Do not wait on client-internal dirty flags; the bench client may
-                // retain them after the image has already been accepted for upload.
-                this._upload('right_widget');
+                // Upload synchronously (full frame on page switch so old page pixels are replaced
+                // atomically without hiding), then ensure the layer is visible.
+                this._upload('right_widget', rightWidgetPageChanged);
                 this._setVisible('right_widget', true);
             } else {
                 this.mediaMarqueeActive = false;
@@ -2649,7 +2667,7 @@ class OverlayRenderer {
     /**
      * Right-Wing trip computer page (odometer + trip distance/time).
      */
-    _paintRightTrip(cv, t, units, outlineOn) {
+    _paintRightTrip(cv, t, units, outlineOn, odoFontScale) {
         cv.clear(COL.clear);
         const draw = (str, x, y, size, color, opts) => outlineOn
             ? drawTextSubtleBlackOutline(cv, str, x, y, size, color, opts)
@@ -2671,15 +2689,28 @@ class OverlayRenderer {
             ? (t.tripDistKm * dScale).toFixed(1) + dUnit : '---' + dUnit;
         const tripMinutes = typeof t.tripMinutes === 'number' && isFinite(t.tripMinutes) && t.tripMinutes >= 0 ? t.tripMinutes : null;
         const durationText = tripMinutes === null ? '---' : Math.floor(tripMinutes / 60) + ' h ' + String(Math.floor(tripMinutes % 60)).padStart(2, '0') + ' min';
+        const oScale = (typeof odoFontScale === 'number' && isFinite(odoFontScale) && odoFontScale > 0) ? odoFontScale : 1;
+        const odoBaseSize = Math.round(31 * oScale);
+        const odoExtraH = Math.max(0, odoBaseSize - 31);
+        const odoLabelY = oScale <= 1.05 ? 146 : Math.max(108, 146 - Math.round(odoExtraH * 0.72));
+        const odoY = oScale <= 1.05 ? 191 : Math.min(202, 191 + Math.round(odoExtraH * 0.22));
+        const odoFit = oScale <= 1.05
+            ? { text: odoText, size: 31 }
+            : fitTextLine(cv, odoText, 384, [
+                odoBaseSize,
+                Math.round(odoBaseSize * 0.85),
+                Math.round(odoBaseSize * 0.72),
+                Math.round(odoBaseSize * 0.6),
+                54, 48, 42, 36, 31, 24, 18,
+            ], 'num');
 
         // Keep the complete trip composition vertically centered in the 520px widget.
-        draw(tr('TOTAL MILEAGE'), midX, 146, 15, quiet, { font: 'label', align: 'center' });
-        draw(odoText, midX, 191, 31, ink, { font: 'num', align: 'center' });
+        draw(tr('TOTAL MILEAGE'), midX, odoLabelY, 15, quiet, { font: 'label', align: 'center' });
+        draw(odoFit.text, midX, odoY, odoFit.size, ink, { font: 'num', align: 'center' });
         cv.fillRect(leftX, 218, rightX - leftX, 1, line);
 
-        // BMW's current KombiIF feed exposes the trip distance/time as the resettable
-        // since-start values. It does not expose the selected factory/custom BC range mode.
-        draw(tr('SINCE START'), midX, 252, 15, quiet, { font: 'label', align: 'center' });
+        // Updates dynamically with ResetLogic activeResetLogic (Start of journey / Individual / Refuel / Charge / Long-term).
+        draw(tr(tripModeLabelKey(t.tripMode)), midX, 252, 15, quiet, { font: 'label', align: 'center' });
         draw(tripText, midX, 298, 30, ink, { font: 'num', align: 'center' });
         cv.fillRect(leftX, 332, rightX - leftX, 1, line);
         draw(tr('DRIVING TIME'), leftX, 386, 14, quiet, { font: 'label', align: 'left' });

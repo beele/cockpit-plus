@@ -1540,6 +1540,89 @@ function decodeCallState(v) {
     return null;
 }
 
+function normalizeResetOption(opt) {
+    if (typeof opt === 'string') {
+        const u = opt.trim().toUpperCase();
+        if (u === 'INDIVIDUAL') return 'individual';
+        if (u === 'REFUEL') return 'refuel';
+        if (u === 'CHARGE') return 'charge';
+        if (u === 'STARTOFDRIVING' || u === 'START_OF_DRIVING') return 'start_of_driving';
+        if (u === 'LONGTERM' || u === 'LONG_TERM' || u === 'AVERAGE') return 'longterm';
+        return null;
+    }
+    if (typeof opt === 'number' && isFinite(opt)) {
+        const n = Math.round(opt);
+        if (n === 1) return 'individual';
+        if (n === 2) return 'refuel';
+        if (n === 3) return 'charge';
+        if (n === 4) return 'start_of_driving';
+        if (n === 5 || n === 6) return 'longterm';
+    }
+    return null;
+}
+
+function scoreResetEntryMatch(entry, live) {
+    if (!entry || !live) return 0;
+    let score = 0;
+    const dt = entry.dateTimeTrip;
+    if (dt && typeof live.tripMinutes === 'number' && isFinite(live.tripMinutes)) {
+        const em = (dt.day || 0) * 1440 + (dt.hour || 0) * 60 + (dt.minute || 0);
+        if (Math.abs(em - Math.round(live.tripMinutes)) <= 1) score += 2;
+    }
+    if (typeof entry.counterDistance === 'number' && isFinite(entry.counterDistance) &&
+        typeof live.rawWayPassed === 'number' && isFinite(live.rawWayPassed)) {
+        const cd = entry.counterDistance;
+        const wp = live.rawWayPassed;
+        if (Math.abs(cd - wp) <= 1 || Math.abs(cd / 10 - wp) <= 1 || Math.abs(cd / 1000 - wp) <= 1) score += 1;
+    }
+    return score;
+}
+
+function decodeResetLogicTripMode(v, live) {
+    if (!v || typeof v !== 'object') return null;
+    const act = v.activeResetLogic;
+    if (typeof act === 'string') {
+        const directStr = normalizeResetOption(act);
+        if (directStr) return directStr;
+    }
+    const entries = Array.isArray(v.bcData3) ? v.bcData3
+        : (Array.isArray(v.bcData2) ? v.bcData2 : (Array.isArray(v.bcData) ? v.bcData : []));
+    const actNum = (typeof act === 'number' && isFinite(act)) ? Math.round(act) : Number(act);
+    if (!isFinite(actNum)) return null;
+
+    const enumMode = normalizeResetOption(actNum);
+    const idxEntry = (actNum >= 0 && actNum < entries.length) ? entries[actNum] : null;
+    const idxMode = idxEntry ? normalizeResetOption(idxEntry.resetOption) : null;
+
+    if (enumMode && idxMode && enumMode !== idxMode) {
+        let enumEntry = null;
+        for (let i = 0; i < entries.length; i++) {
+            if (normalizeResetOption(entries[i] && entries[i].resetOption) === enumMode) {
+                enumEntry = entries[i];
+                break;
+            }
+        }
+        const idxScore = scoreResetEntryMatch(idxEntry, live);
+        const enumScore = scoreResetEntryMatch(enumEntry, live);
+        if (idxScore > enumScore) return idxMode;
+        return enumMode;
+    }
+    if (enumMode) return enumMode;
+    if (idxMode) return idxMode;
+
+    // Bitmask fallback (e.g. 1 << ResetOption or 1 << entryIndex)
+    if (actNum > 0 && (actNum & (actNum - 1)) === 0) {
+        const bit = Math.round(Math.log(actNum) / Math.LN2);
+        const bitEnum = normalizeResetOption(bit);
+        if (bitEnum) return bitEnum;
+        if (bit >= 0 && bit < entries.length) {
+            const bitIdxMode = normalizeResetOption(entries[bit] && entries[bit].resetOption);
+            if (bitIdxMode) return bitIdxMode;
+        }
+    }
+    return null;
+}
+
 class SignalHub {
     constructor(ctx, opts) {
         this.ctx = ctx;
@@ -2048,6 +2131,10 @@ class SignalHub {
                     typeof v.rideDurationMinutes === 'number' && v.rideDurationMinutes < 60) {
                     this.live.tripMinutes = v.rideDurationHours * 60 + v.rideDurationMinutes;
                 }
+                if (this.live._lastResetLogicRaw) {
+                    const rm = decodeResetLogicTripMode(this.live._lastResetLogicRaw, this.live);
+                    if (rm) this.live.tripMode = rm;
+                }
             },
             statusBordcomputerElectricData: (v) => {
                 if (!v || typeof v !== 'object') return;
@@ -2081,6 +2168,28 @@ class SignalHub {
                     }
                 }
             },
+        });
+
+        const handleResetLogic = (ver, v) => {
+            if (!v || typeof v !== 'object') return;
+            const curVer = this.live._resetLogicVer || 0;
+            if (ver < curVer) return;
+            this.live._resetLogicVer = ver;
+            this.live._lastResetLogicRaw = v;
+            const rm = decodeResetLogicTripMode(v, this.live);
+            if (rm) {
+                this.live.tripMode = rm;
+                markReal();
+            }
+        };
+        watch('de.bmw.infotainment.resetlogic.ResetLogic3', {
+            bcDataAll: (v) => handleResetLogic(3, v),
+        });
+        watch('de.bmw.infotainment.resetlogic.ResetLogic2', {
+            bcDataAll: (v) => handleResetLogic(2, v),
+        });
+        watch('de.bmw.infotainment.resetlogic.ResetLogic', {
+            bcDataAll: (v) => handleResetLogic(1, v),
         });
 
         watchInst('com.harman.infotainment.systeminfrastructure.autotime.autotime.AutoTime', 'Inst1', {
@@ -3295,6 +3404,7 @@ class SignalHub {
             rawWayPassed: l.rawWayPassed !== undefined ? l.rawWayPassed : null,
             odoKm: l.odoKm !== undefined ? l.odoKm : null,
             tripMinutes: l.tripMinutes !== undefined ? l.tripMinutes : null,
+            tripMode: l.tripMode || null,
             bcAvgSpeedKmh: l.bcAvgSpeedKmh !== undefined ? l.bcAvgSpeedKmh : null,
             probeRemainingSec,
             probeSavedPath: this.probe.savedPath,
@@ -3358,6 +3468,7 @@ class SignalHub {
 module.exports = {
     SignalHub, GearGuess, FastKw, DemoGenerator, LeadVehicleTracker,
     decodeStatusBattery2, decodeCabinTemp, decodeCallState,
+    normalizeResetOption, decodeResetLogicTripMode,
     createHvacState, feedHvacClimate2, feedHvacClimateMaster, resolveHvacMode,
     calcCarClockOffsetMin, calcFullLocalDateOffsetMin, calcAutoTimeOffsetMin, calcKombiShowTimeOffsetMin, parseHmiTimeZoneOffsetMin,
     computeFrictionBrake, computeChargingState, computeIceBatteryCharge, decodeIceStartReason,
