@@ -14,13 +14,13 @@
       "id": "id7_cockpit_plus",
       "kind": "app",
       "title": "Cockpit+",
-      "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.27 defaults cluster and HUD text to Polish, keeps the maneuver card visible throughout navigation, turns optional alerts and widgets off by default, and improves fuel-economy unit formatting.",
-      "version": "0.9.27",
+      "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.28 updates the FullView integration for the latest upstream map packages while preserving Cockpit+'s package version stream.",
+      "version": "0.9.28",
       "mguHmi": ["ID7"],
       "path": "apps/id7_cockpit_plus",
       "requires": {
-        "cluster-render": "2.9.9",
-        "waze-on-cluster": "2.9.6",
+        "cluster-render": "2.9.10",
+        "waze-on-cluster": "2.9.7",
         "cockpit-fullview": "1.1.0"
       },
       "icon": "apps/id7_cockpit_plus/icon.png",
@@ -32,7 +32,7 @@
       "texts": {
         "pl": {
           "title": "Cockpit+",
-          "description": "Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.27 ustawia polski jako domyślny język tekstów zegarów i HUD, pokazuje kartę manewru przez cały czas nawigacji, domyślnie wyłącza opcjonalne alerty i widżety oraz dodaje delikatny czarny obrys poprawiając czytelność tekstu na kartach TRIP, spalania oraz w MEDIA. Alerty usterek, ciśnienie opon, wskaźnik hamowania i bieg D1–D8 można włączyć w ustawieniach."
+          "description": "Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.28 aktualizuje integrację FullView do najnowszych paczek upstream, zachowując numerację wydań Cockpit+. WAŻNE: ta wersja naprawia centrowanie mapy w trybie nawigacji."
         }
       }
     }

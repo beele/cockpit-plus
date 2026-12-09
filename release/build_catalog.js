@@ -7,7 +7,7 @@
  * `catalog.json` + `mgu-store.json`.
  *
  * Usage:
- *   node release/build_catalog.js --repo <owner/repo> [--tag v0.9.4] [--extra-catalog a.json,b.json] [--dry-run]
+ *   node release/build_catalog.js --repo <owner/repo> [--tag v0.9.28] [--extra-catalog a.json,b.json] [--dry-run]
  */
 'use strict';
 
@@ -335,7 +335,7 @@ function main() {
       texts: {
         pl: {
           title: 'Cockpit+',
-          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.27 ustawia polski jako domyślny język tekstów zegarów i HUD, pokazuje kartę manewru przez cały czas nawigacji, domyślnie wyłącza opcjonalne alerty i widżety oraz dodaje delikatny czarny obrys poprawiając czytelność tekstu na kartach TRIP, spalania oraz w MEDIA. Alerty usterek, ciśnienie opon, wskaźnik hamowania i bieg D1–D8 można włączyć w ustawieniach.'
+          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.28 aktualizuje integrację FullView do najnowszych paczek upstream, zachowując numerację wydań Cockpit+. WAŻNE: ta wersja naprawia centrowanie mapy w trybie nawigacji.'
         },
         'zh-CN': {
           title: 'Cockpit+ 驾驶舱增强',

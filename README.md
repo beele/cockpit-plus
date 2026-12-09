@@ -7,7 +7,7 @@
 Cockpit+ to otwarte oprogramowanie do nawigacji FullView i dodatkowych wskazań kokpitu. Aplikacja odczytuje telemetrię UDS wyłącznie do odczytu. Interfejs aplikacji jest po polsku, a teksty wyświetlane na zestawie wskaźników i HUD są domyślnie po polsku; można je przełączyć na angielski.
 
 > [!NOTE]
-> Wersja `0.9.27` domyślnie pokazuje kartę manewru przez cały czas nawigacji. Domyślnym językiem tekstów zegarów i HUD jest polski. Alerty usterek, widżet ciśnienia opon, wskaźnik hamowania i wyświetlanie biegu D1–D8 są domyślnie wyłączone. Poprawiono format jednostki spalania na `l/100 km`; opcje można zmienić w ustawieniach. Funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
+> Wersja `0.9.28` aktualizuje integrację FullView z najnowszym upstreamem Roberta, zachowując własną numerację paczek Cockpit+ dla bezpiecznej aktualizacji istniejących instalacji. WAŻNE: ta wersja naprawia centrowanie mapy w trybie nawigacji. Karta manewru pozostaje widoczna przez cały czas nawigacji, a polski jest domyślnym językiem tekstów zegarów i HUD. Funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
 
 ## Funkcje
 
@@ -21,14 +21,15 @@ Cockpit+ to otwarte oprogramowanie do nawigacji FullView i dodatkowych wskazań 
 
 ## Zawartość źródła MGU Store
 
-Repozytorium udostępnia aplikację Cockpit+ i narzędzie `cockpit-fullview`. Pozostałe wymagane narzędzia są dostarczane w katalogu źródła: `cluster-render` `2.9.9` i `waze-on-cluster` `2.9.6`. `robertn_waze_cluster` oraz `mgu-render` są osobnymi komponentami i nie są publikowane przez to repozytorium.
+Repozytorium buduje paczki z aktualnych źródeł Roberta Nisipeanu z [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps), ale zachowuje własną numerację wersji dystrybuowanych przez Cockpit+, tak aby MGU Store rozpoznawał je jako aktualizacje istniejących instalacji.
 
 | Komponent | Rodzaj | Wersja | Zastosowanie |
 | --- | --- | --- | --- |
-| `cluster-render` | Narzędzie | `2.9.9` | Renderowanie warstw zestawu wskaźników i HUD, tekst GPU oraz wygaszanie krawędzi mapy |
-| `waze-on-cluster` | Narzędzie | `2.9.6` | Projekcja CarPlay / Android Auto na zestaw wskaźników i HUD |
+| `cluster-render` | Narzędzie | `2.9.10` (upstream `0.9.4`) | Renderowanie warstw zestawu wskaźników i HUD, tekst GPU oraz wygaszanie krawędzi mapy |
+| `waze-on-cluster` | Narzędzie | `2.9.7` (upstream `0.15.2`) | FullView `1632x720`, wyśrodkowany obszar CarPlay `560x500+536+110`, projekcja na zestaw wskaźników i HUD |
+| `robertn_waze_cluster` | Aplikacja opcjonalna | `0.6.18` (upstream `0.7.0`) | Panel sterowania i diagnostyki „Maps on cluster” |
 | `cockpit-fullview` | Narzędzie | `1.1.0` | Konfiguracja trybu FullView i naprawa konfliktujących ustawień |
-| `id7_cockpit_plus` | Aplikacja | `0.9.27` | Menu, widżety zestawu wskaźników i HUD |
+| `id7_cockpit_plus` | Aplikacja | `0.9.28` | Menu, widżety zestawu wskaźników i HUD |
 
 ## Instalacja z MGU Store
 

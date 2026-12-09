@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.27 defaults cluster and HUD text to Polish, keeps the maneuver card visible throughout navigation, turns optional alerts and widgets off by default, and improves fuel-economy unit formatting.",
-  "version": "0.9.27",
+  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.28 updates the FullView integration for the latest upstream map packages while preserving Cockpit+'s package version stream.",
+  "version": "0.9.28",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -30,8 +30,8 @@
     "ID7"
   ],
   "requires": {
-    "cluster-render": "2.9.9",
-    "waze-on-cluster": "2.9.6",
+    "cluster-render": "2.9.10",
+    "waze-on-cluster": "2.9.7",
     "cockpit-fullview": "1.1.0"
   },
   "signals": {
