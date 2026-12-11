@@ -82,8 +82,20 @@ jobs:
 
           node native/fullview-patch.js --idrive-apps /tmp/up/idrive-apps --mgu-store /tmp/up/mgu-store
 
-          git -C /tmp/up/idrive-apps -c user.name="ci" -c user.email="ci@local" commit -q -am "Apply Cockpit+ FullView 1632x720 patch"
+          git -C /tmp/up/idrive-apps add -A
+          git -C /tmp/up/idrive-apps -c user.name="ci" -c user.email="ci@local" commit -q -m "Apply Cockpit+ FullView 1632x720 patch"
           git -C /tmp/up/mgu-store -c user.name="ci" -c user.email="ci@local" commit -q --allow-empty -am "Prepare mgu-render release"
+
+          for f in \
+            native/waze-on-cluster/src/waze_nav_vision.h \
+            native/waze-on-cluster/src/waze_nav_vision.cpp \
+            native/waze-on-cluster/test/waze_nav_vision_test.cpp
+          do
+            if ! git -C /tmp/up/idrive-apps cat-file -e "HEAD:$f" 2>/dev/null; then
+              echo "::error::Missing committed source: $f"
+              exit 1
+            fi
+          done
 
           # Verify C++ & patch unit tests after applying FullView patches
           make -C /tmp/up/idrive-apps/native/cluster-render test

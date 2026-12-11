@@ -57,9 +57,48 @@ process.on('uncaughtException', (err) => {
 
 const ipcDir = path.join(dataRoot, 'ipc');
 fs.mkdirSync(ipcDir, { recursive: true });
+const wazeNavPath = process.env.WAZE_NAV_PATH || path.join(ipcDir, 'waze_nav.json');
+const wazeStatusPath = process.env.WAZE_STATUS_PATH || path.join(ipcDir, 'waze_status.json');
+let wazeRouteActive = false;
+let wazeKeepaliveSnap = null;
+let wazeKeepaliveTimer = null;
+let someipWasActive = false;
+
+function stopWazeKeepalive() {
+    if (wazeKeepaliveTimer) {
+        clearInterval(wazeKeepaliveTimer);
+        wazeKeepaliveTimer = null;
+    }
+    wazeKeepaliveSnap = null;
+}
+
+function startWazeKeepalive(snapshot) {
+    wazeKeepaliveSnap = Object.assign({}, snapshot);
+    if (wazeKeepaliveTimer) return;
+    wazeKeepaliveTimer = setInterval(() => {
+        if (!wazeKeepaliveSnap) return;
+        try {
+            writeJsonAtomic(wazeNavPath, Object.assign({}, wazeKeepaliveSnap, { ts_ms: Date.now() }));
+        } catch (e) { /* ignore */ }
+    }, 2000);
+    if (typeof wazeKeepaliveTimer.unref === 'function') wazeKeepaliveTimer.unref();
+}
 process.env.CLUSTER_INFO_DIR = ipcDir;
+process.env.WAZE_NAV_PATH = wazeNavPath;
+process.env.WAZE_STATUS_PATH = wazeStatusPath;
 process.env.COCKPIT_PLUS_BENCH = '1';
 process.env.CLUSTER_METRICS_BENCH = '1';
+
+function writeJsonAtomic(filePath, obj) {
+    const tmp = filePath + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(obj));
+    fs.renameSync(tmp, filePath);
+}
+
+try {
+    writeJsonAtomic(wazeStatusPath, { state: 'showing', target: 'panel', hud: 0 });
+    writeJsonAtomic(wazeNavPath, { v: 1, ts_ms: Date.now(), live: false, someip_guided: false, route: false });
+} catch (e) { /* ignore initial ipc setup error */ }
 
 const { headUnit } = require(path.join(VENDOR_TOOLS, 'hu-stub.js'));
 const hu = headUnit(stageDir, { live: true, dataDir: dataRoot, log: benchLogger, image: () => Promise.resolve() });
@@ -194,7 +233,9 @@ function pushManualSignals() {
         targetPressureTyreFLH: 24, targetPressureTyreFRH: 24, targetPressureTyreRLH: 26, targetPressureTyreRRH: 26,
     });
 
-    if (manualState.navActive !== false) {
+    const navSrc = manualState.navActive === false ? 'off' : (manualState.navSource || 'someip');
+    if (navSrc === 'someip') {
+        someipWasActive = true;
         hu.feed('de.bmw.infotainment.navigation.guiding.Guidance', 'guidanceState', 'ACTIVE');
         hu.feed('de.bmw.infotainment.navigation.guiding.Guidance', 'guidingProvider', 'CAR_PLAY');
         hu.feed('de.bmw.infotainment.navigation.guiding.Guidance', 'conclusiveDart', {
@@ -230,7 +271,15 @@ function pushManualSignals() {
         hu.feed('de.bmw.infotainment.a4a.carplay.CarPlayManager', 'projectedGuidanceActive', true);
     } else {
         hu.feed('de.bmw.infotainment.navigation.guiding.Guidance', 'guidanceState', 'INACTIVE');
-        hu.feed('de.bmw.infotainment.a4a.carplay.CarPlayManager', 'projectedGuidanceActive', false);
+        if (someipWasActive) {
+            someipWasActive = false;
+            hu.feed('de.bmw.infotainment.navigation.guiding.Guidance', 'guidingProvider', 'NONE');
+            hu.feed('de.bmw.infotainment.navigation.guiding.Guidance', 'conclusiveDart', null);
+            hu.feed('de.bmw.infotainment.navigation.guiding.Guidance', 'nextIntersection', null);
+            hu.feed('de.bmw.infotainment.navigation.guiding.Guidance', 'finalDestinationInfo', null);
+            hu.feed('de.bmw.infotainment.navigation.projectedmodeguiding.ProjectedModeGuiding', 'currentLaneGuiding', null);
+        }
+        hu.feed('de.bmw.infotainment.a4a.carplay.CarPlayManager', 'projectedGuidanceActive', navSrc === 'waze' && wazeRouteActive);
     }
 
     const mediaSrc = String(manualState.mediaSource || 'none');
@@ -431,6 +480,29 @@ process.on('message', (msg) => {
         feedBcStalk(false);
         feedBcStalk(true);
         setTimeout(() => feedBcStalk(false), 180);
+    } else if (msg.t === 'waze_nav') {
+        try {
+            wazeRouteActive = Boolean(msg.snapshot && msg.snapshot.route);
+            if (msg.snapshot) {
+                writeJsonAtomic(wazeNavPath, Object.assign({}, msg.snapshot, { ts_ms: Date.now() }));
+                if (msg.keepalive) startWazeKeepalive(msg.snapshot);
+                else stopWazeKeepalive();
+            } else {
+                stopWazeKeepalive();
+            }
+            if (simMode === 'manual') pushManualSignals();
+            else hu.feed('de.bmw.infotainment.a4a.carplay.CarPlayManager', 'projectedGuidanceActive', wazeRouteActive);
+        } catch (e) {
+            benchLogger.warn('waze_nav write failed: ' + (e && e.message || e));
+        }
+    } else if (msg.t === 'waze_clear') {
+        try {
+            wazeRouteActive = false;
+            stopWazeKeepalive();
+            writeJsonAtomic(wazeNavPath, { v: 1, ts_ms: Date.now(), live: false, someip_guided: false, route: false });
+            if (simMode === 'manual') pushManualSignals();
+            else hu.feed('de.bmw.infotainment.a4a.carplay.CarPlayManager', 'projectedGuidanceActive', false);
+        } catch (e) { /* ignore */ }
     } else if (msg.t === 'set') {
         applyBenchSetting(msg.key, msg.value);
     }

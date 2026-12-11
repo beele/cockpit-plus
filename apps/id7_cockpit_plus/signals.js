@@ -2348,6 +2348,7 @@ class SignalHub {
      */
     syncDemand(settingsValues, extraOpts) {
         const s = settingsValues || (this.ctx.settings && this.ctx.settings.values) || {};
+        this._lastSettings = s;
         if (extraOpts) this._demandExtra = extraOpts;
         const ex = this._demandExtra || {};
         const forceAll = Boolean(ex.diagVisible || this.probe.untilMs > Date.now());
@@ -2367,7 +2368,7 @@ class SignalHub {
         const wantGapAhead = (enabled && wantHud && ((s.hudHeadway || 'full') !== 'off' || anyHudHeadway)) || forceAll;
         const wantClimate = (enabled && wantPanel && s.cabinTempDisplay !== false) || forceAll;
         const wantMedia = (enabled && wantPanel && (s.widgetMedia !== false || s.widgetTrip !== false)) || forceAll;
-        const wantClusterNav = wantPanel && (
+        const wantClusterNav = (wantPanel || (wantCluster && s.mapHostMode === 'native')) && (
             s.clusterLaneBar !== false ||
             s.clusterTurnCard !== false ||
             s.clusterEtaPill !== false
@@ -3328,7 +3329,10 @@ class SignalHub {
 
         const localClockOffsetMin = (typeof l.carClockOffsetMin === 'number' && isFinite(l.carClockOffsetMin))
             ? l.carClockOffsetMin : null;
-        const hudNav = this.navTracker.snapshot(now, undefined, localClockOffsetMin);
+        const activeSettings = (this.ctx && this.ctx.settings && this.ctx.settings.values) || this._lastSettings || {};
+        const hudNav = this.navTracker.snapshot(now, undefined, localClockOffsetMin, speedKmh, {
+            wazeTurnEta: activeSettings.wazeTurnEta !== false,
+        });
         const navRouteActive = hudNav.routeActive;
         const navHasLanes = hudNav.hasLanes;
         const charging = computeChargingState(this.chargingRaw, {

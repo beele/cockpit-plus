@@ -945,6 +945,18 @@ function inBox(x, y, box) {
             hu.ui.comp('SET_POSSTEP').emit('action', { row: 1 }); // Standard 10 px
             await wait(15);
 
+            // Navigate into COCKPIT_NAV and exercise Waze Turn Card / ETA checkbox (SET_WAZETURNETA)
+            hu.ui.comp('BTN_COCKPIT_NAV').emit('action', {});
+            await wait(20);
+            assert(hu.stack.includes('COCKPIT_NAV'), 'BTN_COCKPIT_NAV must open COCKPIT_NAV page');
+            assert.strictEqual(hu.settings.get('wazeTurnEta'), true);
+            hu.ui.comp('SET_WAZETURNETA').emit('action', {});
+            await wait(15);
+            assert.strictEqual(hu.settings.get('wazeTurnEta'), false);
+            hu.ui.comp('SET_WAZETURNETA').emit('action', {});
+            await wait(15);
+            assert.strictEqual(hu.settings.get('wazeTurnEta'), true);
+
             hu.ui.comp('TAB_HUD').emit('action', {});
             await wait(20);
             assert(hu.stack.includes('HUD'), 'TAB_HUD must open HUD page');
@@ -965,7 +977,7 @@ function inBox(x, y, box) {
             hu.ui.comp('BTN_DIAG').emit('action', {});
             await wait(80);
             assert(hu.stack.includes('DIAG'), 'BTN_DIAG must open native DIAG screen');
-            ['DIAG_RENDER', 'DIAG_NAV', 'DIAG_HEADWAY', 'DIAG_MEDIA', 'DIAG_CHARGING', 'DIAG_BRAKE_ECU', 'DIAG_POWERTRAIN', 'DIAG_BATTERY', 'DIAG_TEMPS', 'DIAG_CHASSIS', 'DIAG_UDS'].forEach((k) => {
+            ['DIAG_RENDER', 'DIAG_NAV', 'DIAG_WAZE', 'DIAG_WAZE_CAPTURE', 'DIAG_HEADWAY', 'DIAG_MEDIA', 'DIAG_CHARGING', 'DIAG_BRAKE_ECU', 'DIAG_POWERTRAIN', 'DIAG_BATTERY', 'DIAG_TEMPS', 'DIAG_CHASSIS', 'DIAG_UDS'].forEach((k) => {
                 assert(cellsUpdated[k] && cellsUpdated[k].Text2ndRow, 'DIAG must populate ' + k);
             });
 
@@ -3295,9 +3307,9 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.9.29');
+        assert.strictEqual(appSpec.version, '0.9.30');
         assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.10');
-        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.7');
+        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.8');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
         assert(fs.existsSync(path.join(APP_DIR, 'jpeg_decoder.js')));
@@ -3445,7 +3457,7 @@ function inBox(x, y, box) {
         r1.connect();
         await wait(50);
 
-        // 1a. Default fullview_dials -> hosts 1632x540 (y=76..616) with mask_mode=1, mask_feather=52, ZERO effect layers, speed ON (auto)
+        // 1a. Default fullview_dials -> hosts 1632x540 (y=76..616) with mask_mode=1, mask_feather=160 (custom 160px), ZERO effect layers, speed ON (auto)
         r1.render(model, { enabled: true }, 1000);
         await wait(50);
 
@@ -3453,7 +3465,7 @@ function inBox(x, y, box) {
         assert(hostOps1.length >= 1, 'fullview_dials must host map on panel');
         const lastHost1 = hostOps1[hostOps1.length - 1];
         assert.deepStrictEqual({ into: lastHost1.into, x: lastHost1.x, y: lastHost1.y, w: lastHost1.w, h: lastHost1.h, mask_mode: lastHost1.mask_mode, mask_feather: lastHost1.mask_feather }, {
-            into: 'panel', x: 144, y: 76, w: 1632, h: 540, mask_mode: 1, mask_feather: 52,
+            into: 'panel', x: 144, y: 76, w: 1632, h: 540, mask_mode: 1, mask_feather: 160,
         });
         assert.strictEqual(env1.ops.some((o) => o.op === 'layer' && o.kind === 'effect'), false, 'must NEVER create separate effect mask layer');
         assert.strictEqual(r1.lastSummary.bezelMaskMode, 'dials');
@@ -3477,13 +3489,18 @@ function inBox(x, y, box) {
         assert.strictEqual(lastHost3.mask_mode, 1);
         assert.strictEqual(lastHost3.mask_feather, 84);
 
-        // 1c2. Custom feather width ('custom' + mapBezelFeatherCustomPx = 44 -> sends mask_feather: 44)
+        // 1c2. Custom feather width ('custom' + mapBezelFeatherCustomPx = 44 -> sends mask_feather: 44) & explicit 'standard' -> 52
         r1.render(model, { enabled: true, mapHostMode: 'fullview_dials', mapBezelFeather: 'custom', mapBezelFeatherCustomPx: 44 }, 2000);
         await wait(50);
         const hostCustom = env1.ops.filter((o) => o.op === 'host').pop();
         assert.strictEqual(hostCustom.mask_mode, 1);
         assert.strictEqual(hostCustom.mask_feather, 44);
         assert.strictEqual(r1.lastSummary.mapFeatherPx, 44);
+
+        r1.render(model, { enabled: true, mapHostMode: 'fullview_dials', mapBezelFeather: 'standard' }, 2050);
+        await wait(50);
+        const hostStd = env1.ops.filter((o) => o.op === 'host').pop();
+        assert.strictEqual(hostStd.mask_feather, 52);
 
         // 1d. Center Small Map ('center_panel' / legacy 'center'):
         // Unhosts map back to native BMW 0x100 slot (preserving OEM cutout + OEM speed box) while keeping
@@ -4681,6 +4698,220 @@ function inBox(x, y, box) {
         const offSnap = mtRad.snapshot(5100, false);
         assert.strictEqual(offSnap.active, false);
         mtRad.stop();
+    });
+
+    /* 39. Waze Turn Cards, ETA pill, speed reckoning, wazeTurnEta checkbox & Google Maps non-interference */
+    await test('Waze Turn Cards, ETA pill, vehicle-speed reckoning, wazeTurnEta checkbox & Google Maps parity', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'waze-nav-test-'));
+        const crFile = path.join(tmpDir, 'cr_status.txt');
+        const wazeStatusFile = path.join(tmpDir, 'status.json');
+        const wazeNavFile = path.join(tmpDir, 'waze_nav.json');
+        fs.writeFileSync(crFile, '');
+        fs.writeFileSync(wazeStatusFile, JSON.stringify({ state: 'showing', target: 'panel', hud: 0 }));
+
+        const navPayload = {
+            v: 1,
+            ts_ms: Date.now(),
+            live: true,
+            someip_guided: false,
+            route: true,
+            card_visible: true,
+            source: 'card',
+            maneuver: 'left',
+            exit: 0,
+            distance: '450 m',
+            dist_m: 450,
+            road: 'Boulevard de la Woluwe',
+            shield: 'E411',
+            eta_text: '07:08',
+            eta_hour: 7,
+            eta_min: 8,
+            remain_sec: 2340,
+            remain_m: 11000,
+            map_arrow: 'left',
+            geo: { found: true, seed_covered: false, passed: false, side: 'left', angle: 78, dist_px: 140, conf: 90 },
+        };
+        fs.writeFileSync(wazeNavFile, JSON.stringify(navPayload));
+
+        const nt = new NavTracker({ crStatusPath: crFile, wazeStatusPath: wazeStatusFile, wazeNavPath: wazeNavFile });
+        let wNow = Date.UTC(2026, 11, 10, 6, 29, 0);
+        let mNow = 10000;
+
+        // A. When CarPlay Waze is on center screen and SOME/IP is idle, Waze supplies Turn Card + ETA Pill
+        let snap1 = nt.snapshot(wNow, mNow, 60, 72, { wazeTurnEta: true });
+        assert.strictEqual(snap1.routeActive, true);
+        assert.strictEqual(snap1.guide, 'WAZE');
+        assert.strictEqual(snap1.turnDistMeters, 450);
+        assert(snap1.show && snap1.show.dir === 'LEFT' && snap1.show.src === 'waze' && snap1.show.road === 'Boulevard de la Woluwe');
+        assert(snap1.show.shields && snap1.show.shields[0] && snap1.show.shields[0].kind === 'eu_green' && snap1.show.shields[0].num === 'E411');
+        assert(snap1.eta && snap1.eta.text === '07:08' && snap1.eta.remainSec === 2340 && snap1.eta.remainMeters === 11000 && snap1.eta.src === 'waze');
+
+        // B. Switch center screen away from CarPlay (card_visible=false): vehicle-speed reckoning counts down distance & ETA!
+        fs.writeFileSync(wazeNavFile, JSON.stringify(Object.assign({}, navPayload, {
+            card_visible: false, maneuver: '', distance: '', dist_m: -1, road: '', source: 'map',
+        })));
+        mNow += 5000; // 5s at 72 km/h (20 m/s) -> 450m - 100m = 350m, ETA remain 11000m - 100m = 10900m
+        let snapReckon = nt.snapshot(wNow + 5000, mNow, 60, 72, { wazeTurnEta: true });
+        assert.strictEqual(snapReckon.guide, 'WAZE');
+        assert.strictEqual(snapReckon.wazeNav.mode, 'reckon');
+        assert.strictEqual(snapReckon.turnDistMeters, 350, 'reckon must integrate 72 km/h over 5s (450m -> 350m)');
+        assert.strictEqual(snapReckon.show.dir, 'LEFT');
+        assert.strictEqual(snapReckon.show.road, 'Boulevard de la Woluwe');
+        assert.strictEqual(snapReckon.eta.remainMeters, 10900);
+        assert.strictEqual(snapReckon.eta.remainSec, 2335);
+
+        // Two consecutive geo.passed reads clear reckoned turn, leaving cluster map_arrow fallback if present
+        fs.writeFileSync(wazeNavFile, JSON.stringify(Object.assign({}, navPayload, {
+            card_visible: false, maneuver: '', distance: '', dist_m: -1, map_arrow: 'right',
+            geo: { found: false, seed_covered: false, passed: true, side: '', angle: 0, dist_px: 0, conf: 0 },
+        })));
+        nt.snapshot(wNow + 5300, mNow + 300, 60, 72, { wazeTurnEta: true });
+        let snapAfterPass = nt.snapshot(wNow + 5600, mNow + 600, 60, 72, { wazeTurnEta: true });
+        assert.strictEqual(snapAfterPass.wazeNav.mode, 'map_arrow', 'geo.passed x2 ends reckon cleanly and falls back to cluster map_arrow');
+        assert.strictEqual(snapAfterPass.show.dir, 'RIGHT');
+
+        // Restore full card payload and verify OverlayRenderer FullView (panel 0x203) + Pure Native (map 0x100) + wazeTurnEta toggle
+        fs.writeFileSync(wazeNavFile, JSON.stringify(navPayload));
+        mNow += 1200;
+        const snapLive = nt.snapshot(wNow + 7000, mNow, 60, 72, { wazeTurnEta: true });
+
+        class TestCR extends require('events').EventEmitter {
+            constructor() { super(); this._n = 1; this.imgs = {}; this.targets = 'map:1632x720,panel:1920x720'; this.hostMask = true; this.hostLayers = true; this.texts = false; }
+            connect() { this.emit('ready'); }
+            close() {}
+            image(o) { const id = this._n++; this.imgs[id] = o; return id; }
+            pixels() { return true; }
+            set() {}
+            host() {}
+            unhost() {}
+        }
+        const r = new OverlayRenderer({ ClusterRender: TestCR, allowPanel: true, crStatusPath: crFile, wazeStatusPath: wazeStatusFile });
+        r.connect();
+        r.cr.emit('host', 'map', { into: 'panel' });
+        r.cr.emit('hosting', 'map', { state: 'live' });
+        const wazeModel = {
+            units: unitsMod.METRIC_PRESET,
+            profile: { vehicleType: 'ice', engineOn: true, mode: 'gas_warm', isEv: false, isCold: false, alert: null },
+            efficiency: { fuelLPer100km: 7.2 },
+            telemetry: { speedKmh: 72, rpm: 1900, stage: 'D', program: 'D', gear: 5, hudNav: snapLive },
+        };
+
+        // 1. Distance trigger (350m hides 450m Waze turn card while ETA pill renders; 'always' shows 450m card immediately!)
+        r.render(wazeModel, { enabled: true, mapHostMode: 'fullview_dials', wazeTurnEta: true, clusterTurnCard: true, clusterEtaPill: true, turnCardTriggerM: '350' }, 1000);
+        assert.strictEqual(r.lastSummary.showClusterTurnCard, false, 'Waze 450m waits cleanly when turnCardTriggerM=350');
+        assert.strictEqual(r.lastSummary.showClusterEtaPill, true, 'Waze ETA pill must still render while turn card awaits 350m trigger');
+
+        r.render(wazeModel, { enabled: true, mapHostMode: 'fullview_dials', wazeTurnEta: true, clusterTurnCard: true, clusterEtaPill: true, turnCardTriggerM: 'always' }, 1300);
+        assert.strictEqual(r.lastSummary.showClusterTurnCard, true);
+        assert.strictEqual(r.lastSummary.showClusterEtaPill, true);
+        assert.strictEqual(r.layers.guidance_turn_card.visible, true);
+        assert.strictEqual(r.layers.eta_pill.visible, true);
+        assert.strictEqual(r.layers.nav_top_scrim.visible, true, 'Waze nav must cover stock KOMBI4 top ///M badge');
+        assert.strictEqual(r.layers.nav_bot_scrim.visible, true, 'Waze nav must cover stock KOMBI4 bottom street bar');
+        assert(r.cr.imgs[r.layers.nav_top_scrim.ref].z < r.cr.imgs[r.layers.guidance_turn_card.ref].z, 'top scrim must sit behind guidance_turn_card');
+        assert(r.cr.imgs[r.layers.nav_bot_scrim.ref].z < r.cr.imgs[r.layers.eta_pill.ref].z, 'bottom scrim must sit behind eta_pill');
+        assert(r.layers.nav_bot_scrim.rect.y <= 660 && r.layers.nav_bot_scrim.rect.y + r.layers.nav_bot_scrim.rect.h >= 716,
+            'bottom scrim must extend behind eta_pill (y<=660) down through y>=716 so OEM street tips do not peek under ETA pill');
+        assert.strictEqual(r.layers.nav_bot_scrim.rect.w, 800, 'default long street mask must use full 800px width');
+        assert(r.layers.nav_bot_scrim.rect.x <= 560 && r.layers.nav_bot_scrim.rect.x + r.layers.nav_bot_scrim.rect.w <= 1380,
+            'default long bottom scrim must cover OEM street bar while staying clear of GEAR_WIN (x>=1380)');
+
+        r.render(wazeModel, { enabled: true, mapHostMode: 'fullview_dials', wazeTurnEta: true, wazeStreetMask: 'short', clusterTurnCard: true, clusterEtaPill: true, turnCardTriggerM: 'always' }, 1320);
+        assert.strictEqual(r.layers.nav_bot_scrim.visible, true, 'short street mask must remain visible');
+        assert(r.layers.nav_bot_scrim.rect.y <= 660 && r.layers.nav_bot_scrim.rect.y + r.layers.nav_bot_scrim.rect.h >= 716,
+            'short bottom scrim must retain vertical coverage behind eta_pill');
+        assert.strictEqual(r.layers.nav_bot_scrim.rect.w, 560, 'short street mask must narrow width to 560px');
+        assert(r.layers.nav_bot_scrim.rect.x + r.layers.nav_bot_scrim.rect.w <= 1220,
+            'short bottom scrim must stay clear of drive-mode indicator (x>=1230) and GEAR_WIN (x>=1380)');
+
+        r.render(wazeModel, { enabled: true, mapHostMode: 'fullview_dials', wazeTurnEta: true, clusterTurnCard: true, clusterEtaPill: true, turnCardTriggerM: 'always' }, 1340);
+        assert.strictEqual(r.layers.nav_bot_scrim.rect.w, 800, 'restoring default long street mask must widen nav_bot_scrim back to 800px');
+
+        // 2. wazeTurnEta=true -> Pure Native (0x100) map_turn_card & map_eta_pill render
+        r.render(wazeModel, { enabled: true, mapHostMode: 'native', wazeTurnEta: true, clusterTurnCard: true, clusterEtaPill: true, turnCardTriggerM: 'always' }, 1600);
+        assert.strictEqual(r.lastSummary.showNativeMapTurnCard, true);
+        assert.strictEqual(r.lastSummary.showNativeMapEtaPill, true);
+        assert.strictEqual(r.layers.map_turn_card.visible, true);
+        assert.strictEqual(r.layers.map_eta_pill.visible, true);
+
+        // 3. wazeTurnEta=false -> Disables Turn Cards & ETA Pill specifically for Waze in BOTH FullView & Native modes
+        r.render(wazeModel, { enabled: true, mapHostMode: 'fullview_dials', wazeTurnEta: false, clusterTurnCard: true, clusterEtaPill: true, turnCardTriggerM: 'always' }, 2200);
+        assert.strictEqual(r.lastSummary.showClusterTurnCard, false, 'wazeTurnEta=false must disable Waze FullView Turn Card');
+        assert.strictEqual(r.lastSummary.showClusterEtaPill, false, 'wazeTurnEta=false must disable Waze FullView ETA Pill');
+        assert.strictEqual(r.layers.guidance_turn_card.visible, false);
+        assert.strictEqual(r.layers.eta_pill.visible, false);
+        assert.strictEqual(r.layers.nav_top_scrim.visible, false, 'wazeTurnEta=false must restore KOMBI4 top area');
+        assert.strictEqual(r.layers.nav_bot_scrim.visible, false, 'wazeTurnEta=false must restore KOMBI4 bottom street area');
+
+        r.render(wazeModel, { enabled: true, mapHostMode: 'native', wazeTurnEta: false, clusterTurnCard: true, clusterEtaPill: true, turnCardTriggerM: 'always' }, 2800);
+        assert.strictEqual(r.lastSummary.showNativeMapTurnCard, false, 'wazeTurnEta=false must disable Waze Native map_turn_card');
+        assert.strictEqual(r.lastSummary.showNativeMapEtaPill, false, 'wazeTurnEta=false must disable Waze Native map_eta_pill');
+
+        assert.strictEqual(nt.snapshot(wNow + 9000, mNow + 2000, 60, 72, { wazeTurnEta: false }).routeActive, false,
+            'NavTracker with wazeTurnEta=false must suppress Waze nav source');
+
+        // 3b. When SOME/IP explicitly reports CarPlay guidance inactive (scrolling CarPlay without active route), block Waze overlays
+        nt.feedField('carplay', 'projectedGuidanceActive', false, mNow + 2200);
+        const idleCarplaySnap = nt.snapshot(wNow + 9200, mNow + 2300, 60, 50, { wazeTurnEta: true });
+        assert.strictEqual(idleCarplaySnap.routeActive, false, 'explicitly inactive CarPlay SOME/IP must block idle Waze card/ETA noise');
+        assert.strictEqual(idleCarplaySnap.wazeDiagnostic.reason, 'carplay_no_active_route');
+
+        nt.feedField('carplay', 'projectedGuidanceActive', true, mNow + 2500);
+        const activeWazeCarplaySnap = nt.snapshot(wNow + 9500, mNow + 2600, 60, 50, { wazeTurnEta: true });
+        assert.strictEqual(activeWazeCarplaySnap.routeActive, true, 'active CarPlay Waze session re-enables Waze Turn Card & ETA Pill');
+        assert.strictEqual(activeWazeCarplaySnap.guide, 'WAZE');
+
+        // 4. Google Maps (SOME/IP CarPlay) priority & invariance when wazeTurnEta=false OR Waze file is present
+        nt.feedField('carplay', 'projectedGuidanceActive', true, mNow + 3000);
+        nt.feedField('phone', 'waypoints', [{
+            estimatedArrivalTime: { time: { hour: 15, minute: 42 } },
+            travelTime: 600,
+            formattedDistance: { rawDistance: 5200 },
+        }], mNow + 3000);
+        nt.feedEvents({
+            GuidanceEventListError: 'NO_ERROR',
+            viewContent: [{ eventsInView: [{ intersection: { direction: 'RIGHT', formattedDistance: { distance: '250', unit: 'METER' }, description: { elements: [{ text: 'Google St' }] } } }] }],
+        }, mNow + 3000, mNow + 3000);
+        const gmapsSnap = nt.snapshot(wNow + 10000, mNow + 3100, 60, 60, { wazeTurnEta: false });
+        assert.strictEqual(gmapsSnap.guide, 'CAR_PLAY', 'Google Maps SOME/IP must always take priority even if wazeTurnEta=false');
+        assert.strictEqual(gmapsSnap.show.dir, 'RIGHT');
+        assert.strictEqual(gmapsSnap.show.road, 'Google St');
+        assert.strictEqual(gmapsSnap.eta.text, '15:42');
+
+        const gmapsModel = Object.assign({}, wazeModel, { telemetry: Object.assign({}, wazeModel.telemetry, { hudNav: gmapsSnap }) });
+        r.render(gmapsModel, { enabled: true, mapHostMode: 'fullview_dials', wazeTurnEta: false, clusterTurnCard: true, clusterEtaPill: true }, 3400);
+        assert.strictEqual(r.lastSummary.showClusterTurnCard, true, 'Google Maps Turn Card MUST stay ON when wazeTurnEta=false');
+        assert.strictEqual(r.lastSummary.showClusterEtaPill, true, 'Google Maps ETA Pill MUST stay ON when wazeTurnEta=false');
+
+        // 5. Verify wazeTurnEta and wazeStreetMask settings exist in built dist/ app schema & toggle cleanly
+        const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const wazeSetting = appSpec.settings.find((x) => x.key === 'wazeTurnEta');
+        const wazeMaskSetting = appSpec.settings.find((x) => x.key === 'wazeStreetMask');
+        const cnavScreen = appSpec.screens.find((sc) => sc.name === 'COCKPIT_NAV');
+        assert(wazeSetting && wazeSetting.type === 'bool' && wazeSetting.default === true, 'app.json must define wazeTurnEta bool setting');
+        assert(cnavScreen && cnavScreen.settings.includes('wazeTurnEta'), 'COCKPIT_NAV menu must expose wazeTurnEta checkbox');
+        assert(wazeMaskSetting && wazeMaskSetting.type === 'choice' && wazeMaskSetting.default === 'long', 'app.json must define wazeStreetMask choice setting defaulting to long');
+        assert(Array.isArray(wazeMaskSetting.options) && wazeMaskSetting.options.some((opt) => opt[0] === 'long') && wazeMaskSetting.options.some((opt) => opt[0] === 'short'),
+            'wazeStreetMask options must include long and short');
+        assert(cnavScreen && cnavScreen.settings.includes('wazeStreetMask'), 'COCKPIT_NAV menu must expose wazeStreetMask setting');
+
+        const distUiDesc = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'rhmiData', 'uiDescriptions', 'ID7', 'uiDescription.json');
+        const distTexts = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'rhmiData', 'variantGroups', 'Common', 'texts', 'en_US.json');
+        if (fs.existsSync(distUiDesc) && fs.existsSync(distTexts)) {
+            const uiDescRaw = fs.readFileSync(distUiDesc, 'utf8');
+            assert(uiDescRaw.indexOf('SET_WAZETURNETA') >= 0, 'built uiDescription.json must include SET_WAZETURNETA');
+            assert(uiDescRaw.indexOf('SET_WAZESTREETMASK') >= 0, 'built uiDescription.json must include SET_WAZESTREETMASK');
+            const strs = JSON.parse(fs.readFileSync(distTexts, 'utf8'));
+            const strVals = Object.values(strs);
+            assert(strVals.includes('Karty manewru i ETA dla Waze'), 'built RHMI string bundle must expose Polish Waze checkbox label');
+            assert(strVals.includes('Przysłanianie ulicy OEM (Waze)'), 'built RHMI string bundle must expose wazeStreetMask label');
+            assert(strVals.includes('Długie (pełne zakrycie)') && strVals.includes('Krótkie (bez trybu jazdy)'),
+                'built RHMI string bundle must expose wazeStreetMask choice options');
+        }
+
+        nt.stop();
+        r.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

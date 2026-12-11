@@ -17,7 +17,7 @@ const path = require('path');
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
   clusterRender: '2.9.10',
-  wazeOnCluster: '2.9.7',
+  wazeOnCluster: '2.9.8',
   robertnWazeApp: '0.6.18'
 };
 
@@ -745,6 +745,171 @@ function patchNativeMapZoom(wocDir) {
   }
 }
 
+function patchWazeNavVision(wocDir) {
+  const visionSrcDir = path.join(__dirname, 'waze_nav');
+  const srcH = path.join(visionSrcDir, 'src', 'waze_nav_vision.h');
+  const srcCpp = path.join(visionSrcDir, 'src', 'waze_nav_vision.cpp');
+  const testCpp = path.join(visionSrcDir, 'test', 'waze_nav_vision_test.cpp');
+  if (!fs.existsSync(srcH) || !fs.existsSync(srcCpp) || !fs.existsSync(testCpp)) {
+    throw new Error('Missing native/waze_nav sources required by patchWazeNavVision');
+  }
+
+  const wocSrcDir = path.join(wocDir, 'src');
+  if (fs.existsSync(wocSrcDir)) {
+    fs.copyFileSync(srcH, path.join(wocSrcDir, 'waze_nav_vision.h'));
+    fs.copyFileSync(srcCpp, path.join(wocSrcDir, 'waze_nav_vision.cpp'));
+  }
+  const wocTestDir = path.join(wocDir, 'test');
+  if (fs.existsSync(wocTestDir)) {
+    fs.copyFileSync(testCpp, path.join(wocTestDir, 'waze_nav_vision_test.cpp'));
+  }
+
+  const mkPath = path.join(wocDir, 'Makefile');
+  const keysPath = path.join(wocSrcDir, 'keys.cpp');
+  const mainPath = path.join(wocSrcDir, 'main.cpp');
+  const confPath = path.join(wocDir, 'waze-on-cluster.conf');
+  if (!fs.existsSync(mkPath) || !fs.existsSync(keysPath) || !fs.existsSync(mainPath)) {
+    return;
+  }
+
+  let mk = fs.readFileSync(mkPath, 'utf8');
+  if (mk.indexOf('waze_nav_vision.cpp') === -1) {
+    mk = replaceExactOrThrow(
+      mk,
+      '          src/route_box.cpp src/guidance_link.cpp \\',
+      '          src/route_box.cpp src/guidance_link.cpp src/waze_nav_vision.cpp \\',
+      'waze-on-cluster/Makefile WOC_SRC'
+    );
+    mk = replaceExactOrThrow(
+      mk,
+      '$(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test \\',
+      '$(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test $(BUILD)/host/waze_nav_vision_test \\',
+      'waze-on-cluster/Makefile CPP_TESTS'
+    );
+    mk = replaceExactOrThrow(
+      mk,
+      '$(BUILD)/host/route_box_test: test/route_box_test.cpp src/route_box.cpp src/route_box.h src/guided_card.h src/turn_card.h\n\tmkdir -p $(@D)\n\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp',
+      [
+        '$(BUILD)/host/route_box_test: test/route_box_test.cpp src/route_box.cpp src/route_box.h src/guided_card.h src/turn_card.h',
+        '\tmkdir -p $(@D)',
+        '\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp',
+        '',
+        '$(BUILD)/host/waze_nav_vision_test: test/waze_nav_vision_test.cpp src/waze_nav_vision.cpp src/waze_nav_vision.h src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp src/card_font.h $(CR)/src/log.cpp',
+        '\tmkdir -p $(@D)',
+        '\t$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/waze_nav_vision_test.cpp src/waze_nav_vision.cpp src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp $(CR)/src/log.cpp -lpthread'
+      ].join('\n'),
+      'waze-on-cluster/Makefile waze_nav_vision_test target'
+    );
+    fs.writeFileSync(mkPath, mk, 'utf8');
+  }
+
+  let keys = fs.readFileSync(keysPath, 'utf8');
+  if (keys.indexOf('"waze_nav"') === -1) {
+    keys = replaceExactOrThrow(
+      keys,
+      '    cfg->define("guidance", "1");',
+      [
+        '    cfg->define("guidance", "1");',
+        '    cfg->define("waze_nav", "1");',
+        '    cfg->define("waze_nav_fps", "4");',
+        '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");'
+      ].join('\n'),
+      'waze-on-cluster/src/keys.cpp define_keys'
+    );
+    fs.writeFileSync(keysPath, keys, 'utf8');
+  }
+
+  if (fs.existsSync(confPath)) {
+    let conf = fs.readFileSync(confPath, 'utf8');
+    if (!/^\s*waze_nav\s*=/m.test(conf)) {
+      conf = conf.trimEnd() + '\n\n# --- Waze visual Turn Card & ETA extraction for Cockpit+ ---\nwaze_nav = 1\nwaze_nav_fps = 4\nwaze_templates_dir = /var/opt/waze-on-cluster/hud-templates\n';
+      fs.writeFileSync(confPath, conf, 'utf8');
+    }
+  }
+
+  let main = fs.readFileSync(mainPath, 'utf8');
+  if (main.indexOf('WazeNavExtractor') === -1) {
+    main = replaceExactOrThrow(
+      main,
+      '#include "turn_card_setting.h"',
+      '#include "turn_card_setting.h"\n#include "waze_nav_vision.h"',
+      'waze-on-cluster/src/main.cpp include'
+    );
+    main = replaceExactOrThrow(
+      main,
+      '    void tick(int64_t now)',
+      '    bool someip_active() const { return choice_.shown().kind != Maneuver::None; }\n\n    void tick(int64_t now)',
+      'waze-on-cluster/src/main.cpp Server::someip_active'
+    );
+    main = replaceExactOrThrow(
+      main,
+      '        {"always_packed", 0, 1}};',
+      '        {"always_packed", 0, 1}, {"waze_nav", 0, 1}, {"waze_nav_fps", 0, 10}};',
+      'waze-on-cluster/src/main.cpp ranges'
+    );
+    main = replaceExactOrThrow(
+      main,
+      '    bool map_aa = false;   /* the map is Android Auto\'s, as far as can be told */',
+      [
+        '    bool map_aa = false;   /* the map is Android Auto\'s, as far as can be told */',
+        '    WazeNavExtractor waze_nav(cfg.num("waze_nav") == 1, (int)cfg.num("waze_nav_fps"), cfg.str("waze_templates_dir"));',
+        '    std::string last_waze_nav_json;',
+        '    int64_t last_waze_nav_write = -1;'
+      ].join('\n'),
+      'waze-on-cluster/src/main.cpp WazeNavExtractor init'
+    );
+    main = replaceExactOrThrow(
+      main,
+      [
+        '        if (producer.take(&frame, &id, &same, &part)) {',
+        '            if (same)',
+        '                feed.repeat(id, now);',
+        '            else if (part.set())',
+        '                feed.offer_part(&frame, id, part, now);',
+        '            else',
+        '                feed.offer(&frame, id, now);',
+        '        }'
+      ].join('\n'),
+      [
+        '        if (producer.take(&frame, &id, &same, &part)) {',
+        '            if (!same) {',
+        '                const uint32_t fw = part.set() ? part.dw : vc.tex_width;',
+        '                const uint32_t fh = part.set() ? part.dh : vc.tex_height;',
+        '                if (fw > 0 && fh > 0 && frame.size() >= (size_t)fw * (fh + fh / 2))',
+        '                    waze_nav.update_cluster_frame(frame.data(), (int)fw, (int)fh, now);',
+        '            }',
+        '            if (same)',
+        '                feed.repeat(id, now);',
+        '            else if (part.set())',
+        '                feed.offer_part(&frame, id, part, now);',
+        '            else',
+        '                feed.offer(&frame, id, now);',
+        '        }'
+      ].join('\n'),
+      'waze-on-cluster/src/main.cpp producer.take'
+    );
+    main = replaceExactOrThrow(
+      main,
+      '        producer.retry_sources(now);',
+      [
+        '        producer.retry_sources(now);',
+        '        const bool someip_guided = guided && server.someip_active();',
+        '        waze_nav.tick(live, someip_guided, now);',
+        '        if (last_waze_nav_write < 0 || now - last_waze_nav_write >= 250) {',
+        '            const std::string wnj = waze_nav.status_json(now);',
+        '            if (last_waze_nav_write < 0 || wnj != last_waze_nav_json || (live && now - last_waze_nav_write >= 1000)) {',
+        '                write_sibling_file(cfg.str("fifo_path"), "waze_nav.json", wnj);',
+        '                last_waze_nav_json = wnj;',
+        '                last_waze_nav_write = now;',
+        '            }',
+        '        }'
+      ].join('\n'),
+      'waze-on-cluster/src/main.cpp waze_nav tick'
+    );
+    fs.writeFileSync(mainPath, main, 'utf8');
+  }
+}
+
 function patchIdriveApps(rootDir) {
   const crDir = path.join(rootDir, 'native', 'cluster-render');
   const wocDir = path.join(rootDir, 'native', 'waze-on-cluster');
@@ -774,6 +939,8 @@ function patchIdriveApps(rootDir) {
   patchNativeMapZoom(wocDir);
   // 3c. Scale CarPlay physical mm proportionally with --res so 1632x720 stays at ~200 PPI (@2x, never @3x)
   patchCarplayPhysicalSize(wocDir);
+  // 3d. Embed Waze Turn Card & ETA Pill center-screen + cluster-map visual extractor (`waze_nav.json`)
+  patchWazeNavVision(wocDir);
 
   // 4. Patch patchd.js so --panel high defaults to 1632x720 when waze-on-cluster.conf sets tex_size = 1632x720
   // (Leaving mock unit tests without that conf expecting 1088x480 passing 100%)

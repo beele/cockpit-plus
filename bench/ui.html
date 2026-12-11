@@ -52,7 +52,18 @@
   canvas#panel { display: block; width: 100%; max-width: 960px; aspect-ratio: 1920 / 720; height: auto; }
   canvas#hud { display: block; width: 100%; max-width: 480px; aspect-ratio: 800 / 480; height: auto; }
   .two-col { display: grid; grid-template-columns: minmax(320px, 480px) 1fr; gap: 12px; align-items: start; }
-  @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+  .waze-grid { display: grid; grid-template-columns: minmax(300px, 480px) 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 900px) { .two-col, .waze-grid { grid-template-columns: 1fr; } }
+  canvas#wazeSrcCanvas { display: block; width: 100%; max-width: 480px; aspect-ratio: 1920 / 720; height: auto; background: #070b12; border-radius: 8px; border: 1px solid #1e2d42; }
+  .waze-diag { margin-top: 8px; padding: 8px 10px; background: #0a1019; border: 1px solid #1e2b3e; border-radius: 8px; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: #b7c8dc; }
+  .waze-diag b { color: var(--cyan); }
+  .waze-section { margin-bottom: 10px; }
+  .waze-section-title { font-size: 11.5px; color: var(--muted); margin-bottom: 5px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .waze-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .waze-file-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .waze-pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; border: 1px solid #2b3c55; background: #131c2b; color: var(--text); }
+  .waze-pill.ok { border-color: #1f8a58; color: var(--green); background: #0c261b; }
+  .waze-pill.warn { border-color: #a36a14; color: var(--amber); background: #261b0b; }
   .controls-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 7px 10px; }
   .ctrl { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); }
   .ctrl-row { display: flex; align-items: center; gap: 6px; }
@@ -129,6 +140,62 @@
 
     <div class="card">
       <div class="card-hd">
+        <strong>Symulator Waze — Turn Card &amp; ETA Pill (C++ Ekstraktor)</strong>
+        <span id="wazeStatusBadge" class="waze-pill">gotowy · brak aktywnej ramki</span>
+      </div>
+      <div class="waze-grid">
+        <div>
+          <canvas id="wazeSrcCanvas" width="1920" height="720"></canvas>
+          <div class="waze-diag" id="wazeDiagBox">Kliknij dowolny zrzut z bazy, włącz filmik/strumień 4 fps albo wgraj własny screenshot lub wideo CarPlay, aby przepuścić klatkę przez prawdziwy ekstraktor C++ (<code>waze_nav_vision.cpp</code>).</div>
+        </div>
+        <div>
+          <div class="waze-section">
+            <div class="waze-section-title">
+              <span>Źródło nawigacji i ustawienie Waze</span>
+              <span id="wazeSettingState" class="waze-pill ok">Waze Turn Card &amp; ETA: WŁĄCZONE</span>
+            </div>
+            <div class="waze-btns">
+              <button type="button" id="btn_wazeSwitchSource">Tryb: Przełącz na Waze (wyłącz SOME/IP)</button>
+              <button type="button" id="btn_gmapsSwitchSource">Kontrola: Google Maps / SOME/IP</button>
+              <button type="button" id="btn_wazeToggleSetting">Przełącz checkbox Waze w ustawieniach</button>
+              <button type="button" id="btn_wazeClear">Wyczyść Waze</button>
+            </div>
+          </div>
+          <div class="waze-section">
+            <div class="waze-section-title">
+              <span>Baza screenshotów CarPlay (odczytywane natywnie przez C++)</span>
+              <span id="wazeDbCount">ładowanie...</span>
+            </div>
+            <div class="waze-btns" id="wazeFixtureBtns"></div>
+          </div>
+          <div class="waze-section">
+            <div class="waze-section-title">
+              <span>Krótkie filmiki / strumień 4 fps (klatka po klatce przez C++)</span>
+              <span id="wazeStreamMeta">bezkładkowe</span>
+            </div>
+            <div class="waze-btns">
+              <button type="button" id="btn_vidApproach">▶ Filmik 1: Dojazd do skrętu (450→200→80→30 m)</button>
+              <button type="button" id="btn_vidBackground">▶ Filmik 2: CarPlay w tle (odliczanie prędkością + YUV)</button>
+              <button type="button" id="btn_vidStop">■ Zatrzymaj strumień</button>
+            </div>
+          </div>
+          <div class="waze-section" style="margin-bottom:0;">
+            <div class="waze-section-title">
+              <span>Własny plik testowy: screenshot (PNG/JPG) lub filmik (MP4/MOV/WebM @ 4 fps)</span>
+            </div>
+            <div class="waze-file-row">
+              <input type="file" id="wazeFileInput" accept="image/*,video/*" style="font-size:12px;color:var(--text);">
+              <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="checkbox" id="wazeDrawRois" checked> Pokazuj ramki ROI (740×265 / 740×165)
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
         <strong>Live App Settings (iDrive UI Schema)</strong>
         <span>instant IPC push</span>
       </div>
@@ -176,7 +243,7 @@ let telemetry = {
 let manualState = {
   speed: 62, rpm: 1850, gear: 5, stage: 'D', program: 'D',
   oil: 92, coolant: 90, boost: 0.28, gLong: 0.02, pedalPct: 22,
-  driverBraking: false, absActive: false, tyreFlBar: 2.4, navActive: true,
+  driverBraking: false, absActive: false, tyreFlBar: 2.4, navActive: true, navSource: 'someip',
   mediaSource: 'none', radioStation: 'RMF FM', radioFreqMhz: 96.0, radioText: 'Najlepsza Muzyka',
   mediaTitle: 'Midnight City', mediaArtist: 'M83',
 };
@@ -273,10 +340,24 @@ function buildUiControls() {
   brDiv.className = 'ctrl';
   brDiv.innerHTML = '<label><input type="checkbox" id="chk_driverBraking"> 刹车踏板</label>' +
     '<label><input type="checkbox" id="chk_absActive"> ABS 介入</label>' +
-    '<label><input type="checkbox" id="chk_navActive" checked> 导航路线 (5AU/转向卡/ETA)</label>';
+    '<div class="ctrl-row" style="margin-top:2px;"><label><input type="checkbox" id="chk_navActive" checked> Nawigacja:</label>' +
+    '<select id="sel_navSource"><option value="someip">CarPlay / Google Maps SOME/IP</option><option value="waze">Waze (C++ Ekstraktor)</option><option value="off">Brak</option></select></div>';
   brDiv.querySelector('#chk_driverBraking').onchange = (ev) => { manualState.driverBraking = ev.target.checked; pushManual(); };
   brDiv.querySelector('#chk_absActive').onchange = (ev) => { manualState.absActive = ev.target.checked; pushManual(); };
-  brDiv.querySelector('#chk_navActive').onchange = (ev) => { manualState.navActive = ev.target.checked; pushManual(); };
+  brDiv.querySelector('#chk_navActive').onchange = (ev) => {
+    manualState.navActive = ev.target.checked;
+    manualState.navSource = ev.target.checked ? (manualState.navSource === 'waze' ? 'waze' : 'someip') : 'off';
+    const sel = document.getElementById('sel_navSource');
+    if (sel) sel.value = manualState.navSource;
+    pushManual();
+  };
+  brDiv.querySelector('#sel_navSource').onchange = (ev) => {
+    manualState.navSource = ev.target.value;
+    manualState.navActive = manualState.navSource !== 'off';
+    const nv = document.getElementById('chk_navActive');
+    if (nv) nv.checked = manualState.navActive;
+    pushManual();
+  };
   mBox.appendChild(brDiv);
 
   const mediaDiv = document.createElement('div');
@@ -364,7 +445,9 @@ function syncSliders() {
   const ab = document.getElementById('chk_absActive');
   if (ab) ab.checked = Boolean(manualState.absActive);
   const nv = document.getElementById('chk_navActive');
-  if (nv) nv.checked = manualState.navActive !== false;
+  if (nv) nv.checked = manualState.navActive !== false && manualState.navSource !== 'off';
+  const sns = document.getElementById('sel_navSource');
+  if (sns) sns.value = manualState.navSource || (manualState.navActive === false ? 'off' : 'someip');
   const selMs = document.getElementById('sel_mediaSource');
   if (selMs) selMs.value = manualState.mediaSource || 'none';
   const inpSt = document.getElementById('inp_station');
@@ -1197,7 +1280,446 @@ document.getElementById('clusterStyle').onchange = (ev) => { clusterStyle = ev.t
 document.getElementById('mapSource').onchange = (ev) => { mapSource = ev.target.value; renderAll(); };
 document.getElementById('bmwSecondSpeed').onchange = (ev) => { bmwSecondSpeed = ev.target.checked; renderAll(); };
 
+// --- Waze Turn Card & ETA Pill interactive bench (real C++ extractor) ---
+const wazeSrcCv = document.getElementById('wazeSrcCanvas');
+const wazeSrcCtx = wazeSrcCv.getContext('2d');
+const wazeWorkCv = document.createElement('canvas');
+wazeWorkCv.width = 1920;
+wazeWorkCv.height = 720;
+const wazeWorkCtx = wazeWorkCv.getContext('2d', { willReadFrequently: true });
+let wazeStreamTimer = null;
+let wazeVideoEl = null;
+let wazeLastDrawRoi = true;
+let activeWazeFixtureId = '';
+
+function updateWazeNavSourceUi(source) {
+  manualState.navSource = source;
+  manualState.navActive = source !== 'off';
+  simMode = 'manual';
+  activePreset = 'custom';
+  syncPresetButtons();
+  syncSliders();
+  pushManual();
+}
+
+function updateWazeSettingPill() {
+  const pill = document.getElementById('wazeSettingState');
+  if (!pill) return;
+  const vals = (latestSettings && latestSettings.values) || {};
+  const enabled = vals.wazeTurnEta !== false;
+  pill.textContent = 'Waze Turn Card & ETA: ' + (enabled ? 'WŁĄCZONE' : 'WYŁĄCZONE');
+  pill.className = 'waze-pill ' + (enabled ? 'ok' : 'warn');
+}
+
+function presentWazeWorkCanvas() {
+  wazeSrcCtx.clearRect(0, 0, 1920, 720);
+  wazeSrcCtx.drawImage(wazeWorkCv, 0, 0, 1920, 720);
+  if (document.getElementById('wazeDrawRois') && document.getElementById('wazeDrawRois').checked) {
+    wazeSrcCtx.save();
+    wazeSrcCtx.strokeStyle = 'rgba(56, 199, 255, 0.78)';
+    wazeSrcCtx.lineWidth = 4;
+    wazeSrcCtx.setLineDash([12, 8]);
+    wazeSrcCtx.strokeRect(2, 2, 738, 263);
+    wazeSrcCtx.strokeStyle = 'rgba(46, 230, 138, 0.78)';
+    wazeSrcCtx.strokeRect(2, 555, 738, 163);
+    wazeSrcCtx.restore();
+  }
+}
+
+function renderWazeDiag(msg, elapsedMs) {
+  const badge = document.getElementById('wazeStatusBadge');
+  const box = document.getElementById('wazeDiagBox');
+  if (!badge || !box) return;
+  if (!msg || msg.cleared) {
+    badge.textContent = 'wyczyszczono';
+    badge.className = 'waze-pill';
+    box.innerHTML = 'Brak aktywnej ramki Waze. Kliknij screenshot z bazy lub włącz filmik 4 fps.';
+    return;
+  }
+  const snap = msg.snapshot || {};
+  const rc = msg.raw_card || {};
+  const re = msg.raw_eta || {};
+  const timing = typeof elapsedMs === 'number' ? (' · ' + Math.round(elapsedMs) + ' ms C++') : '';
+  if (rc.valid || snap.route) {
+    badge.textContent = 'C++ OK · src=' + (snap.source || (rc.valid ? 'raw' : 'geo')) + timing;
+    badge.className = 'waze-pill ok';
+  } else {
+    badge.textContent = 'odrzucono (brak karty Waze)' + timing;
+    badge.className = 'waze-pill warn';
+  }
+  const geo = snap.geo || {};
+  const lines = [
+    '<b>Źródło:</b> ' + (msg.source || '—') + ' | <b>Tryb snap:</b> source="' + (snap.source || '') + '" route=' + Boolean(snap.route) + ' card_visible=' + Boolean(snap.card_visible),
+    '<b>Turn Card (OCR):</b> valid=' + Boolean(rc.valid) + ' | manewr=<b>' + (snap.maneuver || rc.maneuver || '—') + '</b>' + (rc.exit ? (' (zjazd ' + rc.exit + ')') : '') + ' | dystans=<b>' + (snap.distance || rc.distance || '—') + '</b> (' + (typeof snap.dist_m === 'number' ? snap.dist_m : rc.dist_m) + ' m) | tarcza=' + (snap.shield || rc.shield || '—') + ' | ulica=' + (snap.road || rc.road || '—'),
+    '<b>ETA Pill (OCR):</b> eta=<b>' + (snap.eta_text || re.eta_text || '—') + '</b> | remain_sec=' + (typeof snap.remain_sec === 'number' ? snap.remain_sec : re.remain_sec) + ' s | remain_m=' + (typeof snap.remain_m === 'number' ? snap.remain_m : re.remain_m) + ' m',
+    '<b>Cluster YUV Geo:</b> map_arrow=' + (snap.map_arrow || '—') + ' | found=' + Boolean(geo.found) + ' passed=' + Boolean(geo.passed) + ' side=' + (geo.side || '—') + ' angle=' + (geo.angle || 0) + '° dist_px=' + (geo.dist_px || 0),
+  ];
+  box.innerHTML = lines.join('<br>');
+}
+
+function stopWazeStream() {
+  if (wazeStreamTimer) {
+    clearInterval(wazeStreamTimer);
+    wazeStreamTimer = null;
+  }
+  if (wazeVideoEl) {
+    try { wazeVideoEl.pause(); } catch (e) {}
+    if (wazeVideoEl._objUrl) URL.revokeObjectURL(wazeVideoEl._objUrl);
+    wazeVideoEl = null;
+  }
+  const meta = document.getElementById('wazeStreamMeta');
+  if (meta) meta.textContent = 'zatrzymany';
+  document.getElementById('btn_vidApproach').className = '';
+  document.getElementById('btn_vidBackground').className = '';
+}
+
+async function sendWorkCanvasFrame(opts) {
+  const o = opts || {};
+  presentWazeWorkCanvas();
+  const topData = wazeWorkCtx.getImageData(0, 0, 740, 265).data;
+  const botData = wazeWorkCtx.getImageData(0, 555, 740, 165).data;
+  const payload = new Uint8Array(topData.length + botData.length);
+  payload.set(topData, 0);
+  payload.set(botData, topData.length);
+  const qs = new URLSearchParams({
+    ts_ms: String(typeof o.ts_ms === 'number' ? o.ts_ms : Date.now()),
+    tw: '740', th: '265', bw: '740', bh: '165',
+    fmt: 'rgba',
+    single_shot: o.single_shot ? '1' : '0',
+    live: '1',
+    someip_guided: (manualState.navSource === 'someip') ? '1' : '0',
+    yuv_mode: o.yuv_mode || 'none',
+    reset: o.reset ? '1' : '0',
+    label: o.label || 'stream',
+  });
+  const t0 = performance.now();
+  const res = await fetch('/waze/frame?' + qs.toString(), {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: payload,
+  });
+  const json = await res.json();
+  renderWazeDiag(json, performance.now() - t0);
+  return json;
+}
+
+function drawCanvasTurnIcon(ctx, maneuver, x0, y0) {
+  ctx.save();
+  ctx.strokeStyle = '#f6f7fa';
+  ctx.fillStyle = '#f6f7fa';
+  ctx.lineWidth = 10;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const cx = x0 + 52, cy = y0 + 50;
+  if (maneuver === 'left') {
+    ctx.beginPath();
+    ctx.moveTo(cx + 18, y0 + 88);
+    ctx.lineTo(cx + 18, y0 + 34);
+    ctx.lineTo(x0 + 28, y0 + 34);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x0 + 8, y0 + 34);
+    ctx.lineTo(x0 + 36, y0 + 14);
+    ctx.lineTo(x0 + 36, y0 + 54);
+    ctx.closePath();
+    ctx.fill();
+  } else if (maneuver === 'right') {
+    ctx.beginPath();
+    ctx.moveTo(cx - 18, y0 + 88);
+    ctx.lineTo(cx - 18, y0 + 34);
+    ctx.lineTo(x0 + 76, y0 + 34);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x0 + 96, y0 + 34);
+    ctx.lineTo(x0 + 68, y0 + 14);
+    ctx.lineTo(x0 + 68, y0 + 54);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawSimCarPlayWazeFrame(spec) {
+  const ctx = wazeWorkCtx;
+  ctx.fillStyle = '#26344b';
+  ctx.fillRect(0, 0, 1920, 720);
+  ctx.fillStyle = '#2e3e58';
+  ctx.fillRect(280, 120, 440, 260);
+  ctx.fillStyle = '#1b3e33';
+  ctx.fillRect(880, 80, 520, 320);
+
+  ctx.strokeStyle = '#405270';
+  ctx.lineWidth = 16;
+  ctx.beginPath();
+  ctx.moveTo(120, 340); ctx.lineTo(1900, 340);
+  ctx.moveTo(780, 10); ctx.lineTo(780, 710);
+  ctx.stroke();
+
+  // Route ribbon moving closer to turn as distM drops
+  const shiftY = typeof spec.carOffset === 'number' ? spec.carOffset : 0;
+  ctx.strokeStyle = '#5337cc';
+  ctx.lineWidth = 28;
+  ctx.beginPath();
+  ctx.moveTo(1150, 710); ctx.lineTo(1150, Math.max(120, 340 - shiftY));
+  if (spec.maneuver === 'left') ctx.lineTo(880, Math.max(120, 340 - shiftY));
+  else ctx.lineTo(1420, Math.max(120, 340 - shiftY));
+  ctx.stroke();
+  ctx.strokeStyle = '#8d75ff';
+  ctx.lineWidth = 16;
+  ctx.stroke();
+
+  // Car puck
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(1150, 525, 22, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ff9f1c';
+  ctx.beginPath(); ctx.arc(1150, 525, 17, 0, Math.PI * 2); ctx.fill();
+
+  // Left CarPlay dock
+  ctx.fillStyle = '#111216';
+  ctx.fillRect(0, 0, 112, 720);
+  ctx.fillStyle = '#f0f2f6';
+  ctx.font = 'bold 20px "SF Pro Text", Roboto, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(spec.etaText || '14:32', 56, 44);
+  ctx.fillStyle = spec.bgApp ? '#1db954' : '#33ccff';
+  ctx.beginPath(); ctx.roundRect(22, 160, 68, 68, 18); ctx.fill();
+  ctx.fillStyle = '#1db954';
+  ctx.beginPath(); ctx.roundRect(22, 260, 68, 68, 18); ctx.fill();
+
+  if (spec.bgApp) {
+    // CarPlay switched to Spotify in foreground while Waze stays active in background
+    ctx.fillStyle = '#14171f';
+    ctx.fillRect(112, 0, 1808, 720);
+    ctx.fillStyle = '#1db954';
+    ctx.beginPath(); ctx.roundRect(240, 180, 340, 340, 28); ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 48px "SF Pro Display", Roboto, Arial, sans-serif';
+    ctx.fillText('Spotify — CarPlay w tle', 640, 290);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '32px "SF Pro Display", Roboto, Arial, sans-serif';
+    ctx.fillText('Waze odlicza dystans na KOMBI/HUD prędkością + klastrem YUV', 640, 355);
+    return;
+  }
+
+  if (spec.showCard !== false) {
+    ctx.fillStyle = '#141418';
+    ctx.strokeStyle = '#2c2e36';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(132, 20, 468, 178, 22); ctx.fill(); ctx.stroke();
+    drawCanvasTurnIcon(ctx, spec.maneuver || 'left', 148, 32);
+    ctx.fillStyle = '#f7f8fa';
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 46px "SF Pro Display", Roboto, Arial, sans-serif';
+    ctx.fillText(spec.distance || '200 m', 260, 92);
+    ctx.fillStyle = '#d6dae4';
+    ctx.font = '24px "SF Pro Text", Roboto, Arial, sans-serif';
+    ctx.fillText(spec.road || 'ul. Marszalkowska', 152, 160);
+  }
+
+  if (spec.showEta !== false) {
+    ctx.fillStyle = '#191a20';
+    ctx.strokeStyle = '#30323c';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(132, 576, 420, 118, 22); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#f7f8fa';
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 31px "SF Pro Display", Roboto, Arial, sans-serif';
+    ctx.fillText(spec.etaText || '14:32', 162, 628);
+    ctx.fillStyle = '#cfd4df';
+    ctx.font = '21px "SF Pro Text", Roboto, Arial, sans-serif';
+    ctx.fillText((spec.remainDur || '18 min') + ' · ' + (spec.remainDist || '9.4 km'), 162, 668);
+  }
+}
+
+async function runWazeFixture(item) {
+  stopWazeStream();
+  activeWazeFixtureId = item.id;
+  document.querySelectorAll('#wazeFixtureBtns button').forEach((b) => {
+    b.className = b.dataset.id === item.id ? 'active' : '';
+  });
+  updateWazeNavSourceUi('waze');
+  const img = new Image();
+  img.onload = () => {
+    wazeWorkCtx.clearRect(0, 0, 1920, 720);
+    wazeWorkCtx.drawImage(img, 0, 0, 1920, 720);
+    presentWazeWorkCanvas();
+  };
+  img.src = '/waze/fixture-img/' + encodeURIComponent(item.file);
+  const t0 = performance.now();
+  const res = await fetch('/waze/fixture', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: item.id, someip_guided: false }),
+  });
+  const json = await res.json();
+  renderWazeDiag(json, performance.now() - t0);
+}
+
+function startApproachVideo() {
+  stopWazeStream();
+  updateWazeNavSourceUi('waze');
+  document.getElementById('btn_vidApproach').className = 'active';
+  document.getElementById('wazeStreamMeta').textContent = '4 fps · Filmik 1';
+  const seq = [
+    { d: '450 m', road: 'Aleja Niepodleglosci', dur: '19 min', km: '9.8 km', eta: '14:32', off: 0 },
+    { d: '450 m', road: 'Aleja Niepodleglosci', dur: '19 min', km: '9.8 km', eta: '14:32', off: 0 },
+    { d: '300 m', road: 'Aleja Niepodleglosci', dur: '19 min', km: '9.6 km', eta: '14:32', off: 25 },
+    { d: '300 m', road: 'Aleja Niepodleglosci', dur: '19 min', km: '9.6 km', eta: '14:32', off: 25 },
+    { d: '200 m', road: 'ul. Marszalkowska', dur: '18 min', km: '9.4 km', eta: '14:32', off: 60 },
+    { d: '200 m', road: 'ul. Marszalkowska', dur: '18 min', km: '9.4 km', eta: '14:32', off: 60 },
+    { d: '120 m', road: 'ul. Marszalkowska', dur: '18 min', km: '9.3 km', eta: '14:32', off: 95 },
+    { d: '120 m', road: 'ul. Marszalkowska', dur: '18 min', km: '9.3 km', eta: '14:32', off: 95 },
+    { d: '80 m', road: 'ul. Marszalkowska', dur: '18 min', km: '9.2 km', eta: '14:32', off: 130 },
+    { d: '80 m', road: 'ul. Marszalkowska', dur: '18 min', km: '9.2 km', eta: '14:32', off: 130 },
+    { d: '30 m', road: 'ul. Marszalkowska', dur: '18 min', km: '9.2 km', eta: '14:32', off: 165 },
+    { d: '30 m', road: 'ul. Marszalkowska', dur: '18 min', km: '9.2 km', eta: '14:32', off: 165 },
+  ];
+  let idx = 0;
+  let busy = false;
+  const tick = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const f = seq[idx % seq.length];
+      drawSimCarPlayWazeFrame({
+        maneuver: 'left', distance: f.d, road: f.road,
+        etaText: f.eta, remainDur: f.dur, remainDist: f.km, carOffset: f.off,
+      });
+      await sendWorkCanvasFrame({
+        ts_ms: Date.now(), single_shot: false, yuv_mode: 'none',
+        reset: idx === 0, label: 'video:approach_4fps#' + idx,
+      });
+      idx++;
+    } finally { busy = false; }
+  };
+  tick();
+  wazeStreamTimer = setInterval(tick, 450);
+}
+
+function startBackgroundReckonVideo() {
+  stopWazeStream();
+  updateWazeNavSourceUi('waze');
+  document.getElementById('btn_vidBackground').className = 'active';
+  document.getElementById('wazeStreamMeta').textContent = '4 fps · Filmik 2 (tło)';
+  let step = 0;
+  let busy = false;
+  const tick = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const inBg = step >= 4;
+      const yuvMode = step >= 28 ? 'passed' : (step >= 4 ? 'approach_right' : 'none');
+      drawSimCarPlayWazeFrame({
+        maneuver: 'right', distance: '250 m', road: 'ul. Pulawska',
+        etaText: '15:10', remainDur: '22 min', remainDist: '14 km',
+        bgApp: inBg,
+      });
+      await sendWorkCanvasFrame({
+        ts_ms: Date.now(), single_shot: false, yuv_mode: yuvMode,
+        reset: step === 0, label: 'video:bg_reckon#' + step,
+      });
+      step++;
+      if (step >= 36) step = 0;
+    } finally { busy = false; }
+  };
+  tick();
+  wazeStreamTimer = setInterval(tick, 300);
+}
+
+async function loadWazeFixtures() {
+  try {
+    const res = await fetch('/waze/fixtures');
+    const data = await res.json();
+    const list = data.fixtures || [];
+    document.getElementById('wazeDbCount').textContent = list.length + ' zrzutów w bazie';
+    const wrap = document.getElementById('wazeFixtureBtns');
+    wrap.innerHTML = '';
+    list.forEach((item) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.id = item.id;
+      b.textContent = item.title;
+      b.title = item.description || item.title;
+      b.onclick = () => runWazeFixture(item);
+      wrap.appendChild(b);
+    });
+    if (data.latest) renderWazeDiag(data.latest);
+  } catch (e) {
+    document.getElementById('wazeDbCount').textContent = 'błąd ładowania bazy';
+  }
+}
+
+document.getElementById('btn_wazeSwitchSource').onclick = () => updateWazeNavSourceUi('waze');
+document.getElementById('btn_gmapsSwitchSource').onclick = () => updateWazeNavSourceUi('someip');
+document.getElementById('btn_wazeClear').onclick = async () => {
+  stopWazeStream();
+  wazeWorkCtx.clearRect(0, 0, 1920, 720);
+  presentWazeWorkCanvas();
+  await fetch('/waze/clear', { method: 'POST' });
+};
+document.getElementById('btn_wazeToggleSetting').onclick = () => {
+  const vals = (latestSettings && latestSettings.values) || {};
+  const next = !(vals.wazeTurnEta !== false);
+  fetch('/setting', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: 'wazeTurnEta', value: next }) });
+};
+document.getElementById('btn_vidApproach').onclick = startApproachVideo;
+document.getElementById('btn_vidBackground').onclick = startBackgroundReckonVideo;
+document.getElementById('btn_vidStop').onclick = stopWazeStream;
+document.getElementById('wazeDrawRois').onchange = presentWazeWorkCanvas;
+document.getElementById('wazeFileInput').onchange = (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  stopWazeStream();
+  updateWazeNavSourceUi('waze');
+  const url = URL.createObjectURL(file);
+  if (/^video\//i.test(file.type)) {
+    const vid = document.createElement('video');
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.loop = true;
+    vid.src = url;
+    vid._objUrl = url;
+    wazeVideoEl = vid;
+    document.getElementById('wazeStreamMeta').textContent = '4 fps · ' + file.name;
+    let firstFrame = true;
+    let busy = false;
+    const startVideoLoop = () => {
+      if (wazeStreamTimer) return;
+      vid.play().catch(() => {});
+      wazeStreamTimer = setInterval(async () => {
+        if (busy || vid.readyState < 2) return;
+        busy = true;
+        try {
+          wazeWorkCtx.clearRect(0, 0, 1920, 720);
+          wazeWorkCtx.drawImage(vid, 0, 0, 1920, 720);
+          await sendWorkCanvasFrame({
+            ts_ms: Date.now(), single_shot: false, yuv_mode: 'none',
+            reset: firstFrame, label: 'upload_video:' + file.name,
+          });
+          firstFrame = false;
+        } finally { busy = false; }
+      }, 250);
+    };
+    vid.onloadeddata = startVideoLoop;
+    if (vid.readyState >= 2) startVideoLoop();
+  } else {
+    const img = new Image();
+    img.onload = async () => {
+      wazeWorkCtx.clearRect(0, 0, 1920, 720);
+      wazeWorkCtx.drawImage(img, 0, 0, 1920, 720);
+      await sendWorkCanvasFrame({
+        ts_ms: Date.now(), single_shot: true, yuv_mode: 'none',
+        reset: true, label: 'upload_img:' + file.name,
+      });
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  }
+};
+
 buildUiControls();
+loadWazeFixtures();
 
 const es = new EventSource('/events');
 es.onmessage = (ev) => {
@@ -1221,7 +1743,10 @@ es.onmessage = (ev) => {
     fetchPxPatch(m);
   } else if (m.t === 'settings') {
     renderSettingsUi(m);
+    updateWazeSettingPill();
     renderAll();
+  } else if (m.t === 'waze_vision') {
+    renderWazeDiag(m);
   } else if (m.t === 'status') {
     appendLog('[STATUS] ' + m.s);
   } else if (m.t === 'telemetry') {

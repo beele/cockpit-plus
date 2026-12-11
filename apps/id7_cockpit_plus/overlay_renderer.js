@@ -276,7 +276,7 @@ const MAP_ETA_PILL_BASE = { x: 364, y: 422, w: 360, h: 44 };
 const CLUSTER_LAYER_NAMES = ['below_speed', 'gear_d', 'brake_rail', 'corner_left', 'corner_right'];
 const PANEL_ALL_LAYERS = [
     'below_speed', 'gear_d', 'gear_badge', 'cabin_temp', 'brake_rail', 'corner_left', 'corner_right',
-    'hv_soc_gauge', 'right_widget', 'speed', 'guidance_turn_card', 'eta_pill',
+    'hv_soc_gauge', 'right_widget', 'speed', 'nav_top_scrim', 'nav_bot_scrim', 'guidance_turn_card', 'eta_pill',
 ];
 const MAP_LAYER_NAMES = ['map_speed', 'map_left', 'map_right'];
 const MAP_NAV_LAYER_NAMES = ['map_turn_card', 'map_eta_pill'];
@@ -852,6 +852,8 @@ class OverlayRenderer {
         this._lastRightWidgetPage = null;
         this.lastTurnCardKey = '';
         this.lastEtaPillKey = '';
+        this._lastWazeRenderDiag = '';
+        this._lastWazeRenderDiagAt = 0;
         this.lastSpeedKey = '';
         this._turnCardHold = null;
         this._wasCharging = false;
@@ -951,7 +953,7 @@ class OverlayRenderer {
         const wantsHost = effectiveMode !== 'native';
         const featherPx = featherMode === 'tight' ? 36
             : (featherMode === 'wide' ? 84
-                : (featherMode === 'custom' ? clamp(Math.round(Number(customFeatherPx) || 52), 28, 160) : 52));
+                : (featherMode === 'custom' ? clamp(Math.round(Number(customFeatherPx) || 160), 28, 160) : 52));
         this.mapFeatherPx = featherPx;
         this.bezelMaskMode = maskModeNum === 1 ? 'dials' : (maskModeNum === 2 ? 'center' : (maskModeNum === 3 ? 'standby' : 'off'));
         if (!this.cr) return;
@@ -1255,7 +1257,7 @@ class OverlayRenderer {
             showMapOverlay = !canPanel && s.fallbackMapBar !== false && wazeOn && !phoneCallYield;
         }
         const wantHostMode = (panelAllowed && !isOuterOnlyMode) ? rawMapMode : 'native';
-        this._syncMapHost(wantHostMode, s.mapBezelFeather || 'standard', false, panelAllowed && !isOuterOnlyMode, s.mapBezelFeatherCustomPx);
+        this._syncMapHost(wantHostMode, s.mapBezelFeather || 'custom', false, panelAllowed && !isOuterOnlyMode, s.mapBezelFeatherCustomPx);
         this._syncNativeMapZoom(s.nativeMapZoom);
 
         let hudYieldedToNav = false;
@@ -1273,8 +1275,12 @@ class OverlayRenderer {
             hudYieldedToNav = lanesOn || miniMapOn || fallbackNavOn;
             hudYieldReason = miniMapOn ? (hn.miniMapReason || 'minimap') : (lanesOn ? 'lanes' : (fallbackNavOn ? 'bmw_nav_fallback' : ''));
         }
+        const isWazeNav = Boolean(
+            hn && (hn.guide === 'WAZE' || (hn.show && hn.show.src === 'waze') || (hn.eta && hn.eta.src === 'waze'))
+        );
+        const blockWazeNav = Boolean(isWazeNav && s.wazeTurnEta === false);
         const showHud = wantHud && !hudYieldedToNav;
-        const showOwnHudNav = showHud && !wocHudOn && hudNavMode !== 'yield_route' && hudNavMode !== 'keep' &&
+        const showOwnHudNav = showHud && !wocHudOn && !blockWazeNav && hudNavMode !== 'yield_route' && hudNavMode !== 'keep' &&
             Boolean(hn && hn.show);
         // Full-width top-row street, highway shield & exit badge banner when active maneuver has any road/shield/exit
         const showHudRoad = Boolean(showOwnHudNav && hn && hn.show && (
@@ -1544,7 +1550,7 @@ class OverlayRenderer {
         const allowNativeMapNav = Boolean(!panelAllowed && wantCluster && isPureNativeMode && !phoneCallYield);
         const allowClusterNavCards = Boolean(panelAllowed || allowNativeMapNav);
         let turnCardGuide = null;
-        if (!routeOn || !clusterTurnCardEnabled || !allowClusterNavCards) {
+        if (!routeOn || !clusterTurnCardEnabled || blockWazeNav || !allowClusterNavCards) {
             this._turnCardHold = null;
         } else if (activeGuide && (turnAlwaysOn || (turnDistMeters !== null && turnDistMeters <= turnTriggerM))) {
             this._turnCardHold = { untilMs: now + turnHoldMs, guide: activeGuide };
@@ -1556,13 +1562,35 @@ class OverlayRenderer {
         }
 
         const showClusterSpeed = Boolean(panelAllowed && clusterSpeedEnabled);
-        const showPanelTurnCard = Boolean(panelAllowed && clusterTurnCardEnabled && turnCardGuide);
-        const clusterEtaObj = (routeOn && hn && hn.eta && (hn.eta.text || typeof hn.eta.remainMeters === 'number')) ? hn.eta : null;
-        const showPanelEtaPill = Boolean(panelAllowed && clusterEtaEnabled && clusterEtaObj);
-        const showNativeMapTurnCard = Boolean(allowNativeMapNav && clusterTurnCardEnabled && turnCardGuide);
-        const showNativeMapEtaPill = Boolean(allowNativeMapNav && clusterEtaEnabled && clusterEtaObj);
+        const showPanelTurnCard = Boolean(panelAllowed && clusterTurnCardEnabled && !blockWazeNav && turnCardGuide);
+        const clusterEtaObj = (routeOn && !blockWazeNav && hn && hn.eta && (hn.eta.text || typeof hn.eta.remainMeters === 'number')) ? hn.eta : null;
+        const showPanelEtaPill = Boolean(panelAllowed && clusterEtaEnabled && !blockWazeNav && clusterEtaObj);
+        const showNativeMapTurnCard = Boolean(allowNativeMapNav && clusterTurnCardEnabled && !blockWazeNav && turnCardGuide);
+        const showNativeMapEtaPill = Boolean(allowNativeMapNav && clusterEtaEnabled && !blockWazeNav && clusterEtaObj);
         const showClusterTurnCard = Boolean(showPanelTurnCard || showNativeMapTurnCard);
         const showClusterEtaPill = Boolean(showPanelEtaPill || showNativeMapEtaPill);
+        if (isWazeNav && this.log && typeof this.log.info === 'function') {
+            const diag = {
+                guide: hn.guide || '',
+                routeOn,
+                cardEnabled: clusterTurnCardEnabled,
+                etaEnabled: clusterEtaEnabled,
+                settingEnabled: s.wazeTurnEta !== false,
+                panelAllowed,
+                nativeMapAllowed: allowNativeMapNav,
+                turnAvailable: Boolean(activeGuide),
+                etaAvailable: Boolean(clusterEtaObj),
+                cardShown: showClusterTurnCard,
+                etaShown: showClusterEtaPill,
+                mode: s.clusterMode || '',
+            };
+            const sig = JSON.stringify(diag);
+            if (sig !== this._lastWazeRenderDiag || now - this._lastWazeRenderDiagAt >= 15000) {
+                this.log.info('waze_render_diag: ' + sig);
+                this._lastWazeRenderDiag = sig;
+                this._lastWazeRenderDiagAt = now;
+            }
+        }
         const showHudMain = Boolean(
             showHud && (
                 hudLine1 !== 'off' ||
@@ -1595,7 +1623,7 @@ class OverlayRenderer {
             crRenderState: this.crRenderState,
             bezelMaskMode: this.bezelMaskMode,
             clusterProfile: rawClusterProfile,
-            mapFeatherPx: this.mapFeatherPx || 52,
+            mapFeatherPx: this.mapFeatherPx || 160,
             hostingState: this.hostingState,
             hostingReason: this.hostingReason,
             mapHostedInto: this.mapHostedInto,
@@ -1696,6 +1724,46 @@ class OverlayRenderer {
                 if (this._lastSpeedCtx) this._lastSpeedCtx.show = false;
             }
             this.lastSummary.speedGpuText = Boolean(this._speedGpu && this._speedGpu.visible);
+
+            // 1a2b. Waze KOMBI4 OEM badge/street masks (hides stock top ///M logo & bottom "ulica ..." strip during Waze guidance)
+            const showWazeNavScrims = Boolean(panelAllowed && isWazeNav && routeOn && !blockWazeNav);
+            if (showWazeNavScrims) {
+                const topScrimRect = {
+                    x: clamp(820 + cx, 720, 960),
+                    y: clamp(66 + cy, 0, 120),
+                    w: 280,
+                    h: 68,
+                };
+                const lTs = this._ensureOrLocal('nav_top_scrim', Object.assign({ target: 'panel', visible: true, z: 13 }, topScrimRect));
+                const tsKey = topScrimRect.w + 'x' + topScrimRect.h + '|top';
+                if (tsKey !== lTs._renderedKey || (this.cr && !lTs.prevBuf)) {
+                    this._paintFeatheredScrim(lTs.cv, 20, 0, 16);
+                    lTs._renderedKey = tsKey;
+                }
+                this._setVisible('nav_top_scrim', true);
+                this._upload('nav_top_scrim');
+
+                const botScrimMode = s.wazeStreetMask === 'short' ? 'short' : 'long';
+                const botScrimShort = botScrimMode === 'short';
+                const botScrimSideFade = botScrimShort ? 16 : 20;
+                const botScrimRect = {
+                    x: botScrimShort ? clamp(650 + cx, 580, 655) : clamp(560 + cx, 460, 620),
+                    y: clamp(656 + cy, 644, 670),
+                    w: botScrimShort ? 560 : 800,
+                    h: 62,
+                };
+                const lBs = this._ensureOrLocal('nav_bot_scrim', Object.assign({ target: 'panel', visible: true, z: 13 }, botScrimRect));
+                const bsKey = botScrimRect.w + 'x' + botScrimRect.h + '|bot|' + botScrimMode;
+                if (bsKey !== lBs._renderedKey || (this.cr && !lBs.prevBuf)) {
+                    this._paintFeatheredScrim(lBs.cv, botScrimSideFade, 8, 0);
+                    lBs._renderedKey = bsKey;
+                }
+                this._setVisible('nav_bot_scrim', true);
+                this._upload('nav_bot_scrim');
+            } else {
+                this._setVisible('nav_top_scrim', false);
+                this._setVisible('nav_bot_scrim', false);
+            }
 
             // 1a3. Top-Center 5AU Pocket iOS Turn Card (760..1160, 18..114 by default; scalable & alignable above GEAR_WIN)
             if (showPanelTurnCard) {
@@ -3560,6 +3628,28 @@ class OverlayRenderer {
             drawTxt(cv, rFit.text, rx, roadY, rFit.size, '#dbe7f5', { font: 'bold', align: 'left' });
         }
         return true;
+    }
+
+    _paintFeatheredScrim(cv, sideFade, topFade, botFade) {
+        cv.clear(COL.clear);
+        const d = cv.d;
+        const w = cv.w;
+        const h = cv.h;
+        for (let y = 0; y < h; y++) {
+            let ya = 1;
+            if (topFade > 0 && y < topFade) ya = Math.min(ya, (y + 1) / topFade);
+            if (botFade > 0 && y >= h - botFade) ya = Math.min(ya, Math.max(0, (h - 1 - y) / botFade));
+            for (let x = 0; x < w; x++) {
+                let xa = 1;
+                if (sideFade > 0 && x < sideFade) xa = x / sideFade;
+                else if (sideFade > 0 && x >= w - sideFade) xa = (w - 1 - x) / sideFade;
+                const a = Math.round(255 * xa * ya);
+                if (a > 0) {
+                    const o = (y * w + x) * 4;
+                    d[o] = 0; d[o + 1] = 0; d[o + 2] = 0; d[o + 3] = a;
+                }
+            }
+        }
     }
 
     _paintClusterEtaPill(cv, eta, units, plateOpt, scaleOpt) {

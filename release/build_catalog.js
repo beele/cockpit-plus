@@ -335,7 +335,7 @@ function main() {
       texts: {
         pl: {
           title: 'Cockpit+',
-          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.29 dodaje wybór większej czcionki przebiegu całkowitego, dynamiczną etykietę trybu podróży (Od początku jazdy / Wybrany moment / Tankowanie / Od ładowania / Od fabryki), przełączanie kart BC bez migotania oraz obsługę wielu źródeł w widżecie Media (CarPlay, Android Auto, Bluetooth, USB i Radio FM/DAB).'
+          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.30 dodaje wskazówki dojazdu Waze z kartami manewru i ETA, diagnostykę Waze w samochodzie oraz poprawia priorytet źródeł nawigacji.'
         },
         'zh-CN': {
           title: 'Cockpit+ 驾驶舱增强',

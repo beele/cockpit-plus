@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.29 adds configurable total mileage font size, dynamic trip mode labels (Since Start / Individual / Refuel / Charge / Ex Factory) from head-unit ResetLogic, flicker-free BC widget switching, and multi-source Media widget support for CarPlay, Android Auto, Bluetooth, USB, and FM/DAB Radio.",
-  "version": "0.9.29",
+  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.30 adds Waze maneuver cards and ETA guidance, in-car Waze diagnostics, and improved Waze guidance source priority.",
+  "version": "0.9.30",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -31,7 +31,7 @@
   ],
   "requires": {
     "cluster-render": "2.9.10",
-    "waze-on-cluster": "2.9.7",
+    "waze-on-cluster": "2.9.8",
     "cockpit-fullview": "1.1.0"
   },
   "signals": {
@@ -455,6 +455,8 @@
         "clusterEtaPill",
         "etaPillScale",
         "etaPillPlate",
+        "wazeTurnEta",
+        "wazeStreetMask",
         "clusterSpeedOverlay",
         "speedDisplayOffset",
         "speedFontStyle",
@@ -555,6 +557,16 @@
           "tworow",
           "DIAG_NAV",
           "Nawigacja HUD i wykrywanie mapy"
+        ],
+        [
+          "tworow",
+          "DIAG_WAZE",
+          "Diagnostyka Waze: karty manewru i ETA"
+        ],
+        [
+          "tworow",
+          "DIAG_WAZE_CAPTURE",
+          "Ekstraktor Waze: przechwytywanie i rozpoznawanie"
         ],
         [
           "tworow",
@@ -1402,12 +1414,12 @@
       "key": "mapBezelFeather",
       "label": "Szerokość wygaszania przy tarczy",
       "type": "choice",
-      "default": "standard",
-      "reset": 5,
+      "default": "custom",
+      "reset": 6,
       "options": [
         [
           "standard",
-          "Standardowa 52 px (domyślnie)"
+          "Standardowa 52 px"
         ],
         [
           "tight",
@@ -1419,7 +1431,7 @@
         ],
         [
           "custom",
-          "Własna (ustaw piksele poniżej)"
+          "Własna (ustaw piksele poniżej, domyślnie)"
         ]
       ]
     },
@@ -1428,7 +1440,8 @@
       "label": "Własna szerokość wygaszania mapy",
       "type": "number",
       "unit": "px",
-      "default": 52,
+      "default": 160,
+      "reset": 6,
       "steps": [
         28,
         36,
@@ -1626,6 +1639,28 @@
         [
           "none",
           "Bez ramki i tła"
+        ]
+      ]
+    },
+    {
+      "key": "wazeTurnEta",
+      "label": "Karty manewru i ETA dla Waze",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "wazeStreetMask",
+      "label": "Przysłanianie ulicy OEM (Waze)",
+      "type": "choice",
+      "default": "long",
+      "options": [
+        [
+          "long",
+          "Długie (pełne zakrycie)"
+        ],
+        [
+          "short",
+          "Krótkie (bez trybu jazdy)"
         ]
       ]
     },

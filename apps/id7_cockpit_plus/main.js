@@ -631,9 +631,13 @@ mgu.run({
 
             const hn = t.hudNav || {};
             const navModeLabel = settings.get('hudNavMode') || 'own_nav_minimap';
+            const wazeTag = settings.get('wazeTurnEta') === false
+                ? ' | Waze:Off'
+                : (hn.wazeNav ? (' | Waze:' + (hn.wazeNav.mode || 'on')) : '');
             const cockpitNavNote = (sum.standbyRescue ? ' | Standby:On' : '') +
                 (sum.showClusterTurnCard ? ' | Card:On' : '') +
                 (sum.showClusterEtaPill ? ' | ETA:On' : '') +
+                wazeTag +
                 (typeof sum.turnDistMeters === 'number' ? (' | Turn:' + sum.turnDistMeters + 'm') : '') +
                 (hn.show && hn.show.src ? (' | Src:' + hn.show.src) : '') +
                 (hn.routeActive ? (' | ev=' + (hn.lastEventCount || 0) + '/' + (hn.lastEventRaw || 0) + (hn.lastEventKinds && hn.lastEventKinds.length ? '(' + hn.lastEventKinds.join(',') + ')' : '')) : '');
@@ -645,6 +649,34 @@ mgu.run({
                 'DIAG_NAV',
                 'HUD Navigation & Mini-Map Detector',
                 navDetail
+            );
+
+            const wd = hn.wazeDiagnostic || {};
+            const ageText = typeof wd.ageMs === 'number' ? (Math.round(wd.ageMs / 1000) + 's') : '--';
+            setTwoRow(
+                'DIAG_WAZE',
+                'Waze JSON ' + (wd.readState || 'not_read') + ': ' + (wd.path || 'path unknown'),
+                'age=' + ageText + ' ' + (wd.reason || 'unavailable') +
+                    (wd.readError ? (' err=' + wd.readError) : '') +
+                    ' | picked=' + (wd.selected ? '1' : '0') +
+                    ' someip-prio=' + (wd.someipPriority ? '1' : '0') +
+                    ' turn=' + (wd.maneuver || '--') + ' eta=' + (wd.etaText || '--') +
+                    ' | UI card=' + (sum.showClusterTurnCard ? '1' : '0') +
+                    ' eta=' + (sum.showClusterEtaPill ? '1' : '0')
+            );
+            const grabText = (wd.captureStatus || 'unreported') +
+                (typeof wd.captureFrames === 'number' ? (' frames=' + wd.captureFrames) : '') +
+                (typeof wd.captureAgeMs === 'number' ? (' last=' + Math.round(wd.captureAgeMs) + 'ms') : '');
+            setTwoRow(
+                'DIAG_WAZE_CAPTURE',
+                'Waze extractor: ' + grabText,
+                'live=' + (wd.live === null || wd.live === undefined ? '?' : (wd.live ? '1' : '0')) +
+                    ' someip=' + (wd.someipGuided === null || wd.someipGuided === undefined ? '?' : (wd.someipGuided ? '1' : '0')) +
+                    ' route=' + (wd.route === null || wd.route === undefined ? '?' : (wd.route ? '1' : '0')) +
+                    ' card=' + (wd.cardVisible ? '1' : '0') +
+                    ' turn=' + (wd.maneuver || '--') + ' eta=' + (wd.etaText || '--') +
+                    ' map=' + (wd.mapArrowRecognized ? '1' : '0') +
+                    ' geo=' + (wd.geoRecognized ? '1' : '0')
             );
 
             const lv = t.leadVehicle || {};

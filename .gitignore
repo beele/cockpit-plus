@@ -4,6 +4,7 @@ node_modules/
 oap-sdk/
 *.log
 bench/.data/
+bench/.cache/
 .emu-data/
 preview/emu/
 __pycache__/

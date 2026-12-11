@@ -7,7 +7,7 @@
 Cockpit+ to otwarte oprogramowanie do nawigacji FullView i dodatkowych wskazań kokpitu. Aplikacja odczytuje telemetrię UDS wyłącznie do odczytu. Interfejs aplikacji jest po polsku, a teksty wyświetlane na zestawie wskaźników i HUD są domyślnie po polsku; można je przełączyć na angielski.
 
 > [!NOTE]
-> Wersja `0.9.29` wprowadza regulację rozmiaru czcionki przebiegu całkowitego, dynamiczną etykietę trybu podróży z headunitu (`Od początku jazdy`, `Wybrany moment`, `Tankowanie`, `Od ładowania`, `Od fabryki`), przełączanie kart BC prawego widżetu bez migotania oraz obsługę wielu źródeł w widżecie Media (CarPlay, Android Auto, Bluetooth, USB i Radio FM/DAB). Polski pozostaje domyślnym językiem interfejsu, a funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
+> Wersja `0.9.30` dodaje wskazówki dojazdu dla Waze z kartami manewru i ETA, diagnostykę Waze bezpośrednio w zakładce Telemetria i diagnostyka oraz poprawia priorytet źródeł nawigacji. Polski pozostaje domyślnym językiem interfejsu, a funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
 
 ## Funkcje
 
@@ -26,10 +26,10 @@ Repozytorium buduje paczki z aktualnych źródeł Roberta Nisipeanu z [`robertni
 | Komponent | Rodzaj | Wersja | Zastosowanie |
 | --- | --- | --- | --- |
 | `cluster-render` | Narzędzie | `2.9.10` (upstream `0.9.4`) | Renderowanie warstw zestawu wskaźników i HUD, tekst GPU oraz wygaszanie krawędzi mapy |
-| `waze-on-cluster` | Narzędzie | `2.9.7` (upstream `0.15.2`) | FullView `1632x720`, wyśrodkowany obszar CarPlay `560x500+536+110`, projekcja na zestaw wskaźników i HUD |
+| `waze-on-cluster` | Narzędzie | `2.9.8` (upstream `0.15.2`) | FullView `1632x720`, diagnostyka ekstraktora Waze i projekcja na zestaw wskaźników oraz HUD |
 | `robertn_waze_cluster` | Aplikacja opcjonalna | `0.6.18` (upstream `0.7.0`) | Panel sterowania i diagnostyki „Maps on cluster” |
 | `cockpit-fullview` | Narzędzie | `1.1.0` | Konfiguracja trybu FullView i naprawa konfliktujących ustawień |
-| `id7_cockpit_plus` | Aplikacja | `0.9.29` | Menu, widżety zestawu wskaźników i HUD |
+| `id7_cockpit_plus` | Aplikacja | `0.9.30` | Menu, widżety zestawu wskaźników i HUD |
 
 ## Instalacja z MGU Store
 

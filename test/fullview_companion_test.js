@@ -160,9 +160,9 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.9.29');
+  assert.strictEqual(appJson.version, '0.9.30');
   assert.strictEqual(appJson.requires['cluster-render'], '2.9.10');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.7');
+  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.8');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
 
   const dryRes = childProcess.execFileSync(
@@ -359,6 +359,53 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     ].join('\n'),
     'utf8'
   );
+  fs.mkdirSync(path.join(wocDir, 'test'), { recursive: true });
+  fs.writeFileSync(
+    path.join(wocDir, 'Makefile'),
+    [
+      'WOC_SRC = src/main.cpp \\',
+      '          src/route_box.cpp src/guidance_link.cpp \\',
+      '          src/keys.cpp',
+      'CPP_TESTS = $(BUILD)/host/map_rect_test \\',
+      '\t\t$(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test \\',
+      '\t\t$(BUILD)/host/keys_test',
+      '$(BUILD)/host/route_box_test: test/route_box_test.cpp src/route_box.cpp src/route_box.h src/guided_card.h src/turn_card.h',
+      '\tmkdir -p $(@D)',
+      '\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp'
+    ].join('\n'),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(wocDir, 'src', 'keys.cpp'),
+    'void define_keys(cld::Config *cfg) {\n    cfg->define("guidance", "1");\n}\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(wocDir, 'src', 'main.cpp'),
+    [
+      '#include "turn_card_setting.h"',
+      'class Server {',
+      '    void tick(int64_t now) {}',
+      '};',
+      'int serve(Config cfg) {',
+      '    Range ranges[] = {',
+      '        {"always_packed", 0, 1}};',
+      '    bool map_aa = false;   /* the map is Android Auto\'s, as far as can be told */',
+      '    for (;;) {',
+      '        if (producer.take(&frame, &id, &same, &part)) {',
+      '            if (same)',
+      '                feed.repeat(id, now);',
+      '            else if (part.set())',
+      '                feed.offer_part(&frame, id, part, now);',
+      '            else',
+      '                feed.offer(&frame, id, now);',
+      '        }',
+      '        producer.retry_sources(now);',
+      '    }',
+      '}'
+    ].join('\n'),
+    'utf8'
+  );
   fs.writeFileSync(path.join(wocDir, 'component.json'), JSON.stringify({ id: 'waze-on-cluster', kind: 'tool', version: '0.14.15', requires: { 'cluster-render': '0.5.3' } }), 'utf8');
   fs.writeFileSync(path.join(wocAppDir, 'release.json'), JSON.stringify({ requires: { 'waze-on-cluster': '0.14.2' } }), 'utf8');
   fs.writeFileSync(path.join(wocAppDir, 'package', 'package.json'), JSON.stringify({ name: 'robertn_waze_cluster', version: '0.6.16' }), 'utf8');
@@ -371,7 +418,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
 
   const res = patchIdriveApps(idriveRoot);
   assert.strictEqual(res.clusterRenderVersion, '2.9.10');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.9.7');
+  assert.strictEqual(res.wazeOnClusterVersion, '2.9.8');
   assert.strictEqual(res.robertnWazeAppVersion, '0.6.18');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
@@ -420,6 +467,13 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitFullviewResArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitMigrateKeepArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'carplay_locate.js'), 'utf8').includes("ALT_URL + '/map'"));
+  assert.ok(fs.existsSync(path.join(wocDir, 'src', 'waze_nav_vision.h')));
+  assert.ok(fs.existsSync(path.join(wocDir, 'src', 'waze_nav_vision.cpp')));
+  assert.ok(fs.existsSync(path.join(wocDir, 'test', 'waze_nav_vision_test.cpp')));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'Makefile'), 'utf8').includes('waze_nav_vision_test'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'keys.cpp'), 'utf8').includes('"waze_nav"'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'main.cpp'), 'utf8').includes('WazeNavExtractor'));
+  assert.ok(/^\s*waze_nav\s*=\s*1\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
 
   const mguRoot = path.join(tmp, 'mgu-store');
   fs.mkdirSync(path.join(mguRoot, 'native', 'mgu-render'), { recursive: true });
@@ -482,14 +536,14 @@ function testOverlayRendererFullviewMapHost() {
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials' }, 960);
   assert.strictEqual(r.lastSummary.showClusterSpeed, false, 'cold-boot guard must suppress auto speed before map hosting is live');
 
-  // 1b. Once hosting reports live, default fullview_dials sends cropped 1632x540 (y=76..616) mask_mode: 1 and auto-enables speed overlay
+  // 1b. Once hosting reports live, default fullview_dials sends cropped 1632x540 (y=76..616) mask_mode: 1, mask_feather: 160 and auto-enables speed overlay
   r.cr.emit('hosting', 'map', { state: 'live' });
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials' }, 1000);
   assert.ok(calls.hosts.length >= 1);
   const lastHost = calls.hosts[calls.hosts.length - 1];
   assert.strictEqual(lastHost.into, 'panel');
   assert.deepStrictEqual(lastHost.opts, {
-    target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360, shown: 1, mask_mode: 1, mask_feather: 52
+    target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360, shown: 1, mask_mode: 1, mask_feather: 160
   });
   assert.strictEqual(calls.effects.length, 0, 'video-shader cutout must NOT create any separate effect layer');
   assert.strictEqual(r.lastSummary.bezelMaskMode, 'dials');
@@ -506,10 +560,12 @@ function testOverlayRendererFullviewMapHost() {
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_mode, 1);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 84);
 
-  // 2b. Custom feather width ('custom' + mapBezelFeatherCustomPx = 44 -> sends mask_feather: 44)
+  // 2b. Custom feather width ('custom' + mapBezelFeatherCustomPx = 44 -> sends mask_feather: 44) & explicit 'standard' -> 52
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials', mapBezelFeather: 'custom', mapBezelFeatherCustomPx: 44 }, 1090);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_mode, 1);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 44);
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials', mapBezelFeather: 'standard' }, 1095);
+  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 52);
 
   // 3. Center Small Map ('center_panel' / legacy 'center') unhosts map to native 0x100 (authentic OEM trapezoid cutout)
   // while keeping panel 0x203 active (outer vitals + self-drawn BC right_widget) and NOT auto-enabling redrawn speed!
@@ -753,7 +809,251 @@ function testSimplifiedChineseLocaleAndPackage() {
   assert.ok(litPx > 200, 'HUD Chinese road name must produce visible glyphs (got ' + litPx + ' px)');
 }
 
-function main() {
+async function testBenchWazeVisionExtractorAndFixtures() {
+  const wazeProbe = require(path.join(ROOT, 'bench', 'waze_probe_host'));
+  const fixtures = wazeProbe.listFixtures();
+  assert.ok(fixtures.length >= 6, 'Expected Waze screenshot fixture database');
+
+  const worker = new wazeProbe.WazeVisionWorker();
+  try {
+    const byId = Object.create(null);
+    for (const item of fixtures) {
+      const pngPath = path.join(wazeProbe.FIXTURES_DIR, item.file);
+      assert.ok(fs.existsSync(pngPath), 'Missing fixture PNG: ' + item.file);
+      const res = await worker.probePng(pngPath, { ts_ms: 10000, single_shot: true, live: true, reset: true });
+      byId[item.id] = res;
+      if (item.expected) {
+        assert.strictEqual(res.raw_card.valid, Boolean(item.expected.card_valid), item.id + ' card_valid');
+        if (item.expected.maneuver) assert.strictEqual(res.raw_card.maneuver, item.expected.maneuver, item.id + ' maneuver');
+        if (typeof item.expected.dist_m === 'number') assert.strictEqual(res.raw_card.dist_m, item.expected.dist_m, item.id + ' dist_m');
+        if (typeof item.expected.exit === 'number') assert.strictEqual(res.raw_card.exit, item.expected.exit, item.id + ' exit');
+        if (item.expected.shield) assert.strictEqual(res.raw_card.shield, item.expected.shield, item.id + ' shield');
+        if (item.expected.eta_text) assert.strictEqual(res.raw_eta.eta_text, item.expected.eta_text, item.id + ' eta_text');
+        if (item.expected.eta_valid === false) assert.strictEqual(res.raw_eta.valid, false, item.id + ' eta rejected');
+      }
+    }
+
+    assert.strictEqual(byId.waze_left_200m_night.snapshot.card_visible, true);
+    assert.strictEqual(byId.waze_left_200m_night.raw_card.road, 'ul. Marszalkowska');
+    assert.strictEqual(byId.waze_right_450m_a4_day.raw_card.night, false);
+    assert.strictEqual(byId.waze_right_450m_a4_day.raw_card.road, 'Krakow');
+    assert.strictEqual(byId.waze_roundabout_3_120m.raw_card.road, 'Aleje Jerozolimskie');
+    assert.strictEqual(byId.waze_keep_right_600m.raw_card.road, 'S8 Warszawa');
+    assert.strictEqual(byId.waze_uturn_150m.raw_card.road, 'ul. Pulawska');
+    assert.strictEqual(byId.gmaps_green_control.snapshot.card_visible, false);
+
+    // Verify 4 fps stream 2-frame debounce + C++ cluster map YUV geo tracing & geo.passed
+    const f200 = path.join(wazeProbe.FIXTURES_DIR, 'waze_left_200m_night.png');
+    const s1 = await worker.probePng(f200, { ts_ms: 20000, single_shot: false, reset: true });
+    assert.strictEqual(s1.raw_card.valid, true);
+    assert.strictEqual(s1.snapshot.card_visible, false, '1st stream frame must wait for 2-frame agree');
+
+    const s2 = await worker.probePng(f200, { ts_ms: 20250, single_shot: false, reset: false });
+    assert.strictEqual(s2.snapshot.card_visible, true, '2nd stream frame must commit card_visible');
+    assert.strictEqual(s2.snapshot.dist_m, 200);
+    assert.strictEqual(s2.snapshot.eta_text, '14:32');
+
+    const fBg = path.join(wazeProbe.FIXTURES_DIR, 'gmaps_green_control.png');
+    const sBg1 = await worker.probePng(fBg, { ts_ms: 21000, single_shot: false, yuv_mode: 'approach_right', reset: false });
+    assert.strictEqual(sBg1.snapshot.geo.found, true, 'synthetic cluster YUV approach must be detected by C++');
+    assert.strictEqual(sBg1.snapshot.geo.side, 'right');
+    assert.strictEqual(sBg1.snapshot.map_arrow, 'right');
+
+    const sPass = await worker.probePng(fBg, { ts_ms: 24000, single_shot: false, yuv_mode: 'passed', reset: false });
+    assert.strictEqual(sPass.snapshot.geo.passed, true, 'straight-through cluster YUV must emit geo.passed');
+
+    // Verify video stream ETA commitment tolerates Row 2 compression/remaining jitter across consecutive frames
+    const crops200 = wazeProbe.cropCarPlayRgb(wazeProbe.decodePngRgb(f200));
+    await worker.probeFrame({
+      ts_ms: 30000, tw: crops200.tw, th: crops200.th, bw: crops200.bw, bh: crops200.bh,
+      topRgb: crops200.topRgb, botRgb: crops200.botRgb, single_shot: false, reset: true,
+    });
+    const botJit = Buffer.from(crops200.botRgb);
+    for (let y = 96; y < crops200.bh; y++) {
+      for (let x = 132; x < 550; x++) {
+        const o = (y * crops200.bw + x) * 3;
+        botJit[o] = 25; botJit[o + 1] = 26; botJit[o + 2] = 32;
+      }
+    }
+    const sJit = await worker.probeFrame({
+      ts_ms: 30250, tw: crops200.tw, th: crops200.th, bw: crops200.bw, bh: crops200.bh,
+      topRgb: crops200.topRgb, botRgb: botJit, single_shot: false, reset: false,
+    });
+    assert.strictEqual(sJit.snapshot.eta_text, '14:32', '2-frame ETA agreement must commit clock even when Row 2 flickers');
+    assert.strictEqual(sJit.snapshot.remain_m, 9400, 'ETA commit preserves previous valid remain_m across noisy frame');
+  } finally {
+    worker.close();
+  }
+}
+
+async function testBenchRunAppWazeSync() {
+  const wazeProbe = require(path.join(ROOT, 'bench', 'waze_probe_host'));
+  const builtDir = path.join(ROOT, 'dist', 'id7_cockpit_plus');
+  const builtJsDir = path.join(builtDir, 'source', 'javascript');
+  assert.ok(fs.existsSync(path.join(builtJsDir, 'app.js')), 'Expected built dist/id7_cockpit_plus bundle');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-waze-sync-'));
+  let worker = null;
+  try {
+    const { OverlayRenderer } = require(path.join(builtJsDir, 'overlay_renderer.js'));
+    const { NavTracker } = require(path.join(builtJsDir, 'nav_tracker.js'));
+    const wk = new wazeProbe.WazeVisionWorker();
+    let fix;
+    try {
+      fix = await wk.probePng(path.join(wazeProbe.FIXTURES_DIR, 'waze_uturn_150m.png'), {
+        ts_ms: Date.now(), single_shot: true, live: true, someip_guided: false, reset: true,
+      });
+    } finally {
+      wk.close();
+    }
+    assert.strictEqual(fix.snapshot.route, true);
+
+    // 1. In-process OverlayRenderer + NavTracker verification (Turn Card, ETA Pill & KOMBI scrims)
+    class FakeCR extends EventEmitter {
+      constructor() {
+        super();
+        this.targets = 'hud panel map';
+        this.hostLayers = true;
+        this.hostMask = true;
+        this.renderState = true;
+        this.texts = false;
+        this.nextRef = 1;
+      }
+      connect() {
+        setImmediate(() => {
+          this.emit('ready');
+          this.emit('hosting', 'map', { state: 'live' });
+          this.emit('host', 'map', { into: 'panel' });
+          this.emit('target', 'map', 'shown');
+        });
+      }
+      close() {}
+      image() { return this.nextRef++; }
+      effect() { return this.nextRef++; }
+      text() { return this.nextRef++; }
+      asset() { return this.nextRef++; }
+      part() {} geometry() {} animate() {} bind() {} uniform() {} host() {} unhost() {}
+      set() {} pixels() {} drop() {}
+    }
+
+    const orDir = path.join(tmpDir, 'or-check');
+    fs.mkdirSync(orDir, { recursive: true });
+    const wazeNavFile = path.join(orDir, 'waze_nav.json');
+    const wazeStatFile = path.join(orDir, 'waze_status.json');
+    fs.writeFileSync(wazeStatFile, JSON.stringify({ state: 'showing', target: 'panel', hud: 0 }));
+    fs.writeFileSync(wazeNavFile, JSON.stringify(Object.assign({}, fix.snapshot, { ts_ms: Date.now() })));
+    const renderer = new OverlayRenderer({ ClusterRender: FakeCR, allowPanel: true, dataDir: orDir, wazeStatusPath: wazeStatFile });
+    renderer.connect();
+    await new Promise((r) => setTimeout(r, 25));
+    const nt = new NavTracker({ wazeNavPath: wazeNavFile, wazeStatusPath: wazeStatFile });
+    const settings = { enabled: true, displayTarget: 'both', panelMapMode: 'fullview_dials', wazeTurnEta: true, hudNavMode: 'panel', etaPill: true, navTurnCard: true, clusterEtaPill: true };
+    const mkModel = (tNow) => ({
+      telemetry: { speedKmh: 62, rpm: 1850, gear: 5, stage: 'D', program: 'D', hudNav: nt.snapshot(tNow, tNow, 0, 62, settings) },
+      units: { speedUnit: 'km/h', distUnit: 'm', tempUnit: 'C' },
+      profile: { engineOn: true },
+      efficiency: {},
+    });
+    const t0 = Date.now();
+    nt.feedField('guidanceState', 'INACTIVE');
+    nt.feedField('projectedGuidanceActive', true);
+    renderer.render(mkModel(t0), settings, t0);
+    const visOn = Object.keys(renderer.layers).filter((k) => renderer.layers[k].visible);
+    ['guidance_turn_card', 'eta_pill', 'nav_top_scrim', 'nav_bot_scrim'].forEach((k) => {
+      assert.ok(visOn.includes(k), 'Expected visible panel layer: ' + k);
+    });
+    fs.writeFileSync(wazeNavFile, JSON.stringify({ v: 1, ts_ms: t0 + 300, live: false, someip_guided: false, route: false }));
+    nt.feedField('projectedGuidanceActive', false);
+    renderer.render(mkModel(t0 + 300), settings, t0 + 300);
+    const visOff = Object.keys(renderer.layers).filter((k) => renderer.layers[k].visible);
+    assert.ok(!visOff.includes('guidance_turn_card') && !visOff.includes('eta_pill'), 'Waze layers must hide after clear');
+
+    // 2. Real bench/run-app.js child process verification (settings reset migration + SOME/IP -> Waze switch, keepalive, clear, CarPlay idle)
+    const workerDataDir = path.join(tmpDir, 'worker-data');
+    fs.mkdirSync(workerDataDir, { recursive: true });
+    const legacySettingsPath = path.join(workerDataDir, 'settings.json');
+    fs.writeFileSync(legacySettingsPath, JSON.stringify({
+      mapBezelFeather: 'standard',
+      mapBezelFeatherCustomPx: 52,
+      _reset_mapBezelFeather: 5,
+    }));
+    worker = childProcess.fork(path.join(ROOT, 'bench', 'run-app.js'), [builtDir, workerDataDir], {
+      env: Object.assign({}, process.env, { COCKPIT_PLUS_BENCH: '1' }),
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    });
+    let workerReady = false;
+    let latestSettingsValues = null;
+    let outBuf = '';
+    let lastNavDiag = null;
+    let lastRenderDiag = null;
+    const scanLine = (line) => {
+      if (line.indexOf('initialized') >= 0) workerReady = true;
+      const m1 = line.match(/waze_nav_diag:\s*(\{.*\})/);
+      if (m1) { try { lastNavDiag = JSON.parse(m1[1]); } catch (e) {} }
+      const m2 = line.match(/waze_render_diag:\s*(\{.*\})/);
+      if (m2) { try { lastRenderDiag = JSON.parse(m2[1]); } catch (e) {} }
+    };
+    worker.on('message', (m) => {
+      if (m && m.t === 'settings') {
+        workerReady = true;
+        if (m.values) latestSettingsValues = m.values;
+      }
+      if (m && m.t === 'log' && m.s) scanLine(String(m.s));
+    });
+    worker.stdout.on('data', (chunk) => {
+      outBuf += chunk.toString('utf8');
+      let nl;
+      while ((nl = outBuf.indexOf('\n')) >= 0) {
+        const line = outBuf.slice(0, nl);
+        outBuf = outBuf.slice(nl + 1);
+        scanLine(line);
+      }
+    });
+    const waitFor = async (pred, timeoutMs, msg) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (pred()) return;
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      throw new Error(msg + ' (ready=' + workerReady + ', nav=' + JSON.stringify(lastNavDiag) + ', render=' + JSON.stringify(lastRenderDiag) + ')');
+    };
+
+    await waitFor(() => workerReady && Boolean(latestSettingsValues), 8000, 'Expected bench/run-app.js worker initialization');
+    assert.strictEqual(latestSettingsValues.mapBezelFeather, 'custom', 'reset=6 must force mapBezelFeather to custom');
+    assert.strictEqual(latestSettingsValues.mapBezelFeatherCustomPx, 160, 'reset=6 must force mapBezelFeatherCustomPx to 160');
+    const savedSettings = JSON.parse(fs.readFileSync(legacySettingsPath, 'utf8'));
+    assert.strictEqual(savedSettings.mapBezelFeather, 'custom');
+    assert.strictEqual(savedSettings.mapBezelFeatherCustomPx, 160);
+    assert.strictEqual(savedSettings._reset_mapBezelFeather, 6);
+    assert.strictEqual(savedSettings._reset_mapBezelFeatherCustomPx, 6);
+    await new Promise((r) => setTimeout(r, 500));
+    worker.send({ t: 'signals', mode: 'manual', values: { speed: 62, rpm: 1850, gear: 5, stage: 'D', program: 'D', navActive: true, navSource: 'someip' } });
+    await new Promise((r) => setTimeout(r, 300));
+    worker.send({ t: 'waze_nav', snapshot: fix.snapshot, keepalive: true });
+    await waitFor(() => lastNavDiag && lastNavDiag.someipPriority === true && lastNavDiag.selected === false, 3000, 'SOME/IP priority failed');
+
+    worker.send({ t: 'signals', mode: 'manual', values: { speed: 62, rpm: 1850, gear: 5, stage: 'D', program: 'D', navActive: true, navSource: 'waze' } });
+    await waitFor(() => lastNavDiag && lastNavDiag.selected === true && lastNavDiag.outputManeuver === true && lastNavDiag.outputEta === true && lastRenderDiag && lastRenderDiag.cardShown === true && lastRenderDiag.etaShown === true, 3000, 'Switch SOME/IP -> Waze failed in simulator');
+
+    const wazeJsonPath = path.join(workerDataDir, 'ipc', 'waze_nav.json');
+    const ts1 = JSON.parse(fs.readFileSync(wazeJsonPath, 'utf8')).ts_ms;
+    await waitFor(() => {
+      try { return JSON.parse(fs.readFileSync(wazeJsonPath, 'utf8')).ts_ms > ts1; } catch (e) { return false; }
+    }, 3500, 'Single-shot keepalive did not refresh ts_ms');
+
+    worker.send({ t: 'waze_clear' });
+    await waitFor(() => lastNavDiag && lastNavDiag.reason === 'extractor_not_live' && lastNavDiag.selected === false, 2000, 'waze_clear failed');
+
+    worker.send({ t: 'waze_nav', snapshot: { v: 1, ts_ms: Date.now(), live: true, someip_guided: false, route: false, source: '', card_visible: false }, keepalive: false });
+    await waitFor(() => lastNavDiag && lastNavDiag.reason === 'carplay_no_active_route' && lastNavDiag.selected === false, 2000, 'CarPlay idle guard in simulator failed');
+  } finally {
+    if (worker) {
+      try { worker.kill('SIGTERM'); } catch (e) {}
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function main() {
   const tests = [
     testBuildCockpitProfileDisablesPodsOnly,
     testActivateAndDeactivateWithExistingLocalConf,
@@ -763,13 +1063,18 @@ function main() {
     testClusterWidgetPlateToggles,
     testAppRequiresAndSchema2Catalog,
     testFullviewUpstreamPatcherAndExtraCatalog,
-    testSimplifiedChineseLocaleAndPackage
+    testSimplifiedChineseLocaleAndPackage,
+    testBenchWazeVisionExtractorAndFixtures,
+    testBenchRunAppWazeSync
   ];
   for (const fn of tests) {
-    fn();
+    await fn();
     console.log(`PASS ${fn.name}`);
   }
   console.log(`All ${tests.length} fullview companion & Schema 2 catalog tests passed.`);
 }
 
-main();
+main().catch((err) => {
+  console.error(err && err.stack || err);
+  process.exit(1);
+});

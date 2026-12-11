@@ -15,6 +15,7 @@
  */
 
 const fs = require('fs');
+const { WazeNavTracker } = require('./waze_nav');
 const {
     decodeEvent: baseDecodeEvent,
     metres,
@@ -553,9 +554,19 @@ class NavTracker {
         this.lastEventRaw = 0;
         this.lastEventCount = 0;
         this.lastEventKinds = [];
+        this.wazeTracker = new WazeNavTracker(o);
+        this.lastWazeNav = null;
+        this._carplayGuidanceKnown = false;
+        this.log = o.log || null;
+        this._lastWazeDiagSig = '';
+        this._lastWazeDiagLogM = -1;
         this._subs = [];
         this._elTimer = null;
         this._stopped = false;
+    }
+
+    feedWazeRaw(obj, mNow) {
+        if (this.wazeTracker) this.wazeTracker.feedRaw(obj, mNow);
     }
 
     routeSure() {
@@ -720,7 +731,10 @@ class NavTracker {
             this.route.provider = (v === null || v === undefined) ? null : (enumOf('ProjectedModeGuidingProvider', v) || String(v));
         } else if (name === 'projectedGuidanceActive') {
             const act = (isObj(v) && 'projectedGuidanceActive' in v) ? v.projectedGuidanceActive : v;
-            if (typeof act === 'boolean') this.route[src === 'carplay' ? 'carplay' : 'aa'] = act;
+            if (typeof act === 'boolean') {
+                this.route[src === 'carplay' ? 'carplay' : 'aa'] = act;
+                if (src === 'carplay') this._carplayGuidanceKnown = true;
+            }
         } else if (name === 'conclusiveDart') {
             this.dart = decodeDart(v);
             this.dartAt = now;
@@ -938,13 +952,13 @@ class NavTracker {
         }
     }
 
-    snapshot(nowWallMs, nowMonoMs, localClockOffsetMin) {
+    snapshot(nowWallMs, nowMonoMs, localClockOffsetMin, speedKmh, opts) {
         const wall = typeof nowWallMs === 'number' ? nowWallMs : Date.now();
         const mNow = typeof nowMonoMs === 'number' ? nowMonoMs : mono();
         this._pollStatusFiles(wall);
 
-        const routeActive = this.routing() && !this.phonesMismatch();
-        const show = routeActive ? this.currentManeuver(mNow) : null;
+        let routeActive = this.routing() && !this.phonesMismatch();
+        let show = routeActive ? this.currentManeuver(mNow) : null;
         if (show) this.lastValidShowAt = mNow;
         if (this.lanesSwitchedToMiniMap && this.lanesMiniMapSince > 0 && mNow - this.lanesMiniMapSince > LANES_MINIMAP_MAX_MS) {
             this.lanesSwitchedToMiniMap = false;
@@ -954,7 +968,7 @@ class NavTracker {
         const hasLanes = Boolean(lanes && lanes.lanes && lanes.lanes.length > 0);
         const hasStackedLanes = Boolean(hasLanes && lanes.next && lanes.next.lanes && lanes.next.lanes.length > 0);
         const laneAnimating = Boolean(hasLanes && lanes.anim && lanes.anim.t >= 0 && lanes.anim.t < 1);
-        const guide = routeActive ? this.guideSource() : 'NONE';
+        let guide = routeActive ? this.guideSource() : 'NONE';
 
         const showMeters = show ? metres(show) : null;
         const nxFresh = routeActive && this.nextIntMeters !== null && (mNow - this.nextIntMetersAt <= 3000);
@@ -999,21 +1013,96 @@ class NavTracker {
             }
         }
 
+        // A projected CarPlay session can stay marked active while Waze is showing its
+        // route on the center screen. That flag alone is not SOME/IP turn guidance.
+        // Keep real SOME/IP guidance authoritative, but let Waze supply navigation when
+        // CarPlay is active without a maneuver or ETA (the common Waze CarPlay case).
+        let wazeNav = null;
+        const someipGuideSource = guide;
+        const someipHasManeuver = Boolean(show);
+        const someipHasEta = Boolean(eta);
+        const someipTakesPrecedence = Boolean(routeActive && (someipGuideSource !== 'CAR_PLAY' || someipHasManeuver || someipHasEta));
+        const carplayRouteInactive = Boolean(this._carplayGuidanceKnown && !routeActive && this.route.carplay === false);
+        const wazeEnabled = !opts || opts.wazeTurnEta !== false;
+        if (this.wazeTracker && wazeEnabled) this.wazeTracker._pollFile(mNow);
+        let wazeDiag = this.wazeTracker ? this.wazeTracker.diagnostics(mNow) : null;
+        if (someipTakesPrecedence || carplayRouteInactive) {
+            if (this.wazeTracker) this.wazeTracker.reset(true);
+            if (carplayRouteInactive && wazeDiag && wazeDiag.reason === 'ready') {
+                wazeDiag.reason = 'carplay_no_active_route';
+            }
+        } else {
+            const ws = this.wazeTracker ? this.wazeTracker.snapshot(wall, mNow, speedKmh, wazeEnabled) : null;
+            if (ws) {
+                routeActive = ws.routeActive;
+                guide = ws.guide;
+                show = ws.show;
+                turnDistMeters = ws.turnDistMeters;
+                eta = ws.eta;
+                wazeNav = ws.wazeNav;
+            }
+            wazeDiag = this.wazeTracker ? this.wazeTracker.diagnostics(mNow) : wazeDiag;
+        }
+        if (!wazeEnabled && wazeDiag) wazeDiag.reason = 'disabled_by_setting';
+        if (wazeDiag && this.log && typeof this.log.info === 'function') {
+            wazeDiag.selected = Boolean(wazeNav);
+            wazeDiag.someipPriority = someipTakesPrecedence;
+            wazeDiag.someipGuide = someipGuideSource;
+            wazeDiag.someipHasManeuver = someipHasManeuver;
+            wazeDiag.someipHasEta = someipHasEta;
+            wazeDiag.outputManeuver = Boolean(wazeNav && show);
+            wazeDiag.outputEta = Boolean(wazeNav && eta);
+            const signature = JSON.stringify({
+                path: wazeDiag.path,
+                readState: wazeDiag.readState,
+                readError: wazeDiag.readError,
+                reason: wazeDiag.reason,
+                live: wazeDiag.live,
+                someipGuided: wazeDiag.someipGuided,
+                route: wazeDiag.route,
+                cardVisible: wazeDiag.cardVisible,
+                source: wazeDiag.source,
+                maneuver: wazeDiag.maneuver,
+                etaText: wazeDiag.etaText,
+                captureState: wazeDiag.captureState,
+                captureStatus: wazeDiag.captureStatus,
+                maneuverRecognized: wazeDiag.maneuverRecognized,
+                etaRecognized: wazeDiag.etaRecognized,
+                mapArrowRecognized: wazeDiag.mapArrowRecognized,
+                geoRecognized: wazeDiag.geoRecognized,
+                selected: wazeDiag.selected,
+                someipPriority: wazeDiag.someipPriority,
+                someipGuide: wazeDiag.someipGuide,
+                someipHasManeuver: wazeDiag.someipHasManeuver,
+                someipHasEta: wazeDiag.someipHasEta,
+                outputManeuver: wazeDiag.outputManeuver,
+                outputEta: wazeDiag.outputEta,
+            });
+            const logDue = this._lastWazeDiagLogM < 0 || mNow - this._lastWazeDiagLogM >= 15000;
+            if (signature !== this._lastWazeDiagSig || logDue) {
+                this.log.info('waze_nav_diag: ' + JSON.stringify(wazeDiag));
+                this._lastWazeDiagSig = signature;
+                this._lastWazeDiagLogM = mNow;
+            }
+        }
+        this.lastWazeNav = wazeNav;
+        const someipActive = someipTakesPrecedence;
+
         let miniMapActive = false;
         let miniMapReason = '';
-        if (!this.wocHudShowing && routeActive && this.hudRenderedMiniMap) {
+        if (!this.wocHudShowing && someipActive && this.hudRenderedMiniMap) {
             miniMapActive = true;
             miniMapReason = this.hudRenderedReason || 'bmw_minimap';
-        } else if (!this.wocHudShowing && routeActive && this.dcsmMiniMap) {
+        } else if (!this.wocHudShowing && someipActive && this.dcsmMiniMap) {
             miniMapActive = true;
             miniMapReason = 'dcsm_0x1000200';
-        } else if (!this.wocHudShowing && routeActive && guide === 'BMW' && !this.hudViewSeen && this.lanesSwitchedToMiniMap) {
+        } else if (!this.wocHudShowing && someipActive && guide === 'BMW' && !this.hudViewSeen && this.lanesSwitchedToMiniMap) {
             miniMapActive = true;
             miniMapReason = 'lanes_to_minimap';
         }
 
         const noTurnFallback = Boolean(
-            !this.wocHudShowing && routeActive && !show && !miniMapActive &&
+            !this.wocHudShowing && someipActive && !show && !miniMapActive &&
             guide === 'BMW' && this.routeActiveSince > 0 &&
             (mNow - Math.max(this.routeActiveSince, this.lastValidShowAt) >= NO_TURN_FALLBACK_MS)
         );
@@ -1021,6 +1110,10 @@ class NavTracker {
         let summary = 'No active route';
         if (this.wocHudShowing) {
             summary = 'Waze HUD map (overlaying metrics)';
+        } else if (guide === 'WAZE' && wazeNav) {
+            summary = 'Waze (' + wazeNav.mode + '): ' +
+                (show ? (show.kind + ' ' + (show.dir || (show.exit ? 'exit ' + show.exit : '')) + (show.dist ? ' ' + show.dist + (show.unit || '') : '')) : 'active') +
+                (eta && eta.text ? (' | ETA ' + eta.text) : '');
         } else if (routeActive) {
             const laneTag = hasStackedLanes
                 ? (' [' + lanes.lanes.length + '+' + lanes.next.lanes.length + ' lanes]')
@@ -1045,6 +1138,8 @@ class NavTracker {
             laneAnimating,
             turnDistMeters,
             eta,
+            wazeNav,
+            wazeDiagnostic: wazeDiag,
             miniMapActive,
             miniMapReason,
             noTurnFallback,
@@ -1062,6 +1157,7 @@ class NavTracker {
 
     start(ctx, log, wantedFn) {
         this._stopped = false;
+        if (log) this.log = log;
         if (!ctx || !ctx.signals || typeof ctx.signals.watch !== 'function') return;
         const sources = [
             {

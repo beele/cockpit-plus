@@ -17,6 +17,7 @@ const { execFileSync, fork } = require('child_process');
 const ROOT_DIR = path.resolve(__dirname, '..');
 const BUILD_SCRIPT = path.join(ROOT_DIR, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'tools', 'build.py');
 const visible = require(path.join(ROOT_DIR, 'shared', 'visible'));
+const wazeProbe = require(path.join(__dirname, 'waze_probe_host'));
 
 const APP_ID = 'id7_cockpit_plus';
 const HTTP_PORT = Number(process.env.PORT || 8078);
@@ -43,6 +44,8 @@ let latestTelemetry = null;
 let activeHost = null;
 let bezelFeatherPx = 168;
 let rpcErrorCount = 0;
+let latestWazeVision = null;
+const wazeWorker = new wazeProbe.WazeVisionWorker();
 
 function emitLog(level, message) {
     console.log('[bench] ' + (level !== 'info' ? level.toUpperCase() + ' ' : '') + message);
@@ -321,6 +324,35 @@ function parseJsonBody(req) {
     });
 }
 
+function parseRawBody(req) {
+    return new Promise((resolve) => {
+        const parts = [];
+        req.on('data', (d) => parts.push(d));
+        req.on('end', () => resolve(Buffer.concat(parts)));
+    });
+}
+
+function rgbaToRgb(buf, pxCount) {
+    const out = Buffer.allocUnsafe(pxCount * 3);
+    for (let i = 0; i < pxCount; i++) {
+        const si = i * 4;
+        const di = i * 3;
+        out[di] = buf[si];
+        out[di + 1] = buf[si + 1];
+        out[di + 2] = buf[si + 2];
+    }
+    return out;
+}
+
+function publishWazeVision(source, extra, result) {
+    latestWazeVision = Object.assign({ ts: Date.now(), source }, extra || {}, result);
+    if (workerProc && result && result.snapshot) {
+        workerProc.send({ t: 'waze_nav', snapshot: result.snapshot, keepalive: Boolean(extra && extra.keepalive) });
+    }
+    pushSse(Object.assign({ t: 'waze_vision' }, latestWazeVision));
+    return latestWazeVision;
+}
+
 function parseQuery(rawUrl) {
     const q = {};
     const qIdx = rawUrl.indexOf('?');
@@ -351,6 +383,20 @@ const httpServer = http.createServer(async (req, res) => {
         }
         res.writeHead(404);
         return res.end();
+    }
+    if (req.method === 'GET' && route.indexOf('/waze/fixture-img/') === 0) {
+        const fileName = path.basename(route.slice('/waze/fixture-img/'.length));
+        const fullPath = path.join(wazeProbe.FIXTURES_DIR, fileName);
+        if (/^[a-zA-Z0-9_.-]+\.png$/i.test(fileName) && fs.existsSync(fullPath)) {
+            res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=300' });
+            return fs.createReadStream(fullPath).pipe(res);
+        }
+        res.writeHead(404);
+        return res.end();
+    }
+    if (req.method === 'GET' && route === '/waze/fixtures') {
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ fixtures: wazeProbe.listFixtures(), latest: latestWazeVision }));
     }
     if (req.method === 'GET' && route === '/state') {
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -392,7 +438,142 @@ const httpServer = http.createServer(async (req, res) => {
         if (latestSettings) pushSse(latestSettings, res);
         if (latestStatusText) pushSse({ t: 'status', s: latestStatusText }, res);
         if (latestTelemetry) pushSse({ t: 'telemetry', v: latestTelemetry }, res);
+        if (latestWazeVision) pushSse(Object.assign({ t: 'waze_vision' }, latestWazeVision), res);
         return;
+    }
+    if (req.method === 'POST' && route === '/waze/fixture') {
+        try {
+            const body = await parseJsonBody(req);
+            const items = wazeProbe.listFixtures();
+            const item = items.find((f) => f.id === body.id);
+            if (!item) {
+                res.writeHead(404, { 'content-type': 'application/json' });
+                return res.end(JSON.stringify({ ok: false, error: 'Fixture not found' }));
+            }
+            const imgPath = path.join(wazeProbe.FIXTURES_DIR, item.file);
+            const result = await wazeWorker.probePng(imgPath, {
+                ts_ms: Date.now(),
+                single_shot: true,
+                live: true,
+                someip_guided: Boolean(body.someip_guided),
+                yuv_mode: body.yuv_mode || 'none',
+                reset: true,
+            });
+            const payload = publishWazeVision('fixture:' + item.id, { fixture: item, keepalive: true }, result);
+            emitLog('info', 'waze_vision fixture ' + item.id + ': card=' + JSON.stringify(result.raw_card.maneuver + ' ' + result.raw_card.distance) + ' eta=' + JSON.stringify(result.raw_eta.eta_text));
+            res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            return res.end(JSON.stringify(Object.assign({ ok: true }, payload)));
+        } catch (err) {
+            res.writeHead(500, { 'content-type': 'application/json' });
+            return res.end(JSON.stringify({ ok: false, error: String(err && err.message || err) }));
+        }
+    }
+    if (req.method === 'POST' && route === '/waze/frame') {
+        try {
+            const q = parseQuery(req.url);
+            const ctype = String(req.headers['content-type'] || '').toLowerCase();
+            let result;
+            let isSingleShot = false;
+            if (ctype.indexOf('image/png') >= 0) {
+                const rawPng = await parseRawBody(req);
+                isSingleShot = q.single_shot !== '0';
+                result = await wazeWorker.probePng(rawPng, {
+                    ts_ms: q.ts_ms ? Number(q.ts_ms) : Date.now(),
+                    single_shot: isSingleShot,
+                    live: q.live !== '0',
+                    someip_guided: q.someip_guided === '1',
+                    yuv_mode: q.yuv_mode || 'none',
+                    reset: q.reset === '1',
+                });
+            } else if (ctype.indexOf('application/octet-stream') >= 0) {
+                const raw = await parseRawBody(req);
+                const tw = Math.min(1920, Math.max(1, Number(q.tw) || 740));
+                const th = Math.min(720, Math.max(1, Number(q.th) || 265));
+                const bw = Math.min(1920, Math.max(1, Number(q.bw) || 740));
+                const bh = Math.min(720, Math.max(1, Number(q.bh) || 165));
+                const ch = q.fmt === 'rgb' ? 3 : 4;
+                const topBytes = tw * th * ch;
+                const botBytes = bw * bh * ch;
+                if (raw.length < topBytes + botBytes) {
+                    res.writeHead(400, { 'content-type': 'application/json' });
+                    return res.end(JSON.stringify({ ok: false, error: 'Truncated binary crop payload' }));
+                }
+                const topSlice = raw.subarray(0, topBytes);
+                const botSlice = raw.subarray(topBytes, topBytes + botBytes);
+                const topRgb = ch === 4 ? rgbaToRgb(topSlice, tw * th) : topSlice;
+                const botRgb = ch === 4 ? rgbaToRgb(botSlice, bw * bh) : botSlice;
+                isSingleShot = q.single_shot === '1';
+                result = await wazeWorker.probeFrame({
+                    ts_ms: q.ts_ms ? Number(q.ts_ms) : Date.now(),
+                    tw,
+                    th,
+                    bw,
+                    bh,
+                    topRgb,
+                    botRgb,
+                    single_shot: isSingleShot,
+                    live: q.live !== '0',
+                    someip_guided: q.someip_guided === '1',
+                    yuv_mode: q.yuv_mode || 'none',
+                    reset: q.reset === '1',
+                });
+            } else {
+                const body = await parseJsonBody(req);
+                if (body.pngB64) {
+                    const pngBuf = Buffer.from(String(body.pngB64).replace(/^data:image\/\w+;base64,/, ''), 'base64');
+                    isSingleShot = body.single_shot !== false;
+                    result = await wazeWorker.probePng(pngBuf, {
+                        ts_ms: typeof body.ts_ms === 'number' ? body.ts_ms : Date.now(),
+                        single_shot: isSingleShot,
+                        live: body.live !== false,
+                        someip_guided: Boolean(body.someip_guided),
+                        yuv_mode: body.yuv_mode || 'none',
+                        reset: Boolean(body.reset),
+                    });
+                } else if (body.topB64 && body.botB64) {
+                    const tw = Math.min(1920, Math.max(1, Number(body.tw) || 740));
+                    const th = Math.min(720, Math.max(1, Number(body.th) || 265));
+                    const bw = Math.min(1920, Math.max(1, Number(body.bw) || 740));
+                    const bh = Math.min(720, Math.max(1, Number(body.bh) || 165));
+                    const topRaw = Buffer.from(body.topB64, 'base64');
+                    const botRaw = Buffer.from(body.botB64, 'base64');
+                    const isRgba = body.fmt === 'rgba' || topRaw.length === tw * th * 4;
+                    isSingleShot = body.single_shot === true;
+                    result = await wazeWorker.probeFrame({
+                        ts_ms: typeof body.ts_ms === 'number' ? body.ts_ms : Date.now(),
+                        tw,
+                        th,
+                        bw,
+                        bh,
+                        topRgb: isRgba ? rgbaToRgb(topRaw, tw * th) : topRaw,
+                        botRgb: isRgba ? rgbaToRgb(botRaw, bw * bh) : botRaw,
+                        single_shot: isSingleShot,
+                        live: body.live !== false,
+                        someip_guided: Boolean(body.someip_guided),
+                        yuv_mode: body.yuv_mode || 'none',
+                        reset: Boolean(body.reset),
+                    });
+                } else {
+                    res.writeHead(400, { 'content-type': 'application/json' });
+                    return res.end(JSON.stringify({ ok: false, error: 'Provide PNG or top/bot crop payload' }));
+                }
+            }
+            const label = q.label || 'stream';
+            const payload = publishWazeVision(label, { keepalive: isSingleShot }, result);
+            res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            return res.end(JSON.stringify(Object.assign({ ok: true }, payload)));
+        } catch (err) {
+            res.writeHead(500, { 'content-type': 'application/json' });
+            return res.end(JSON.stringify({ ok: false, error: String(err && err.message || err) }));
+        }
+    }
+    if (req.method === 'POST' && route === '/waze/clear') {
+        latestWazeVision = null;
+        try { await wazeWorker.reset(); } catch (e) { /* ignore */ }
+        if (workerProc) workerProc.send({ t: 'waze_clear' });
+        pushSse({ t: 'waze_vision', cleared: true });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true }));
     }
     if (req.method === 'POST' && route === '/signals') {
         const body = await parseJsonBody(req);
@@ -430,6 +611,7 @@ ipcServer.listen(IPC_SOCK, () => {
 });
 
 function cleanupAndExit() {
+    wazeWorker.close();
     if (workerProc) workerProc.kill('SIGTERM');
     cleanupSocketPath();
     process.exit(0);
