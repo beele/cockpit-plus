@@ -25,7 +25,7 @@ const themes = require('./themes');
 const { Display } = require('./display');
 const { HmiText } = require('./hmi-text');
 const { listSheet } = require('./sheet');
-const { t: translate, tm: translateMenu, getLanguage, setLanguage, setSystemLanguage, getSystemLanguage, normalizeLanguage } = require('./i18n');
+const { t: translate, getLanguage, setLanguage, setSystemLanguage, getSystemLanguage, normalizeLanguage } = require('./i18n');
 
 let RHMI_STRINGS = null;
 try { RHMI_STRINGS = JSON.parse(fs.readFileSync(path.join(__dirname, 'rhmi-strings.json'), 'utf8')); } catch (e) { RHMI_STRINGS = null; }
@@ -182,7 +182,8 @@ class Ui {
                 const defWord = translate('(default)');
                 const translateStatic = (val) => {
                     const s = String(val == null ? '' : val);
-                    const out = translateMenu(s);
+                    if (getLanguage() === 'en') return s;
+                    const out = translate(s);
                     return out.replace(/ \(default\)/g, ' ' + defWord);
                 };
                 let chain = Promise.resolve();

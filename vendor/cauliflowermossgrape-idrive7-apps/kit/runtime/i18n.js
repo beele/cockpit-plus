@@ -3,8 +3,6 @@
 const fs = require('fs');
 const path = require('path');
 const defaultLocale = require('./locale.json');
-let polishDict = {};
-try { polishDict = JSON.parse(fs.readFileSync(path.join(__dirname, 'locales', 'pl.json'), 'utf8')); } catch (e) { /* optional in development builds */ }
 let dict = defaultLocale.strings || {};
 const defaultLanguage = defaultLocale.language || 'en';
 let systemLanguage = null;
@@ -137,16 +135,7 @@ function t(value) {
     cache.set(s, out);
     return out;
 }
-const polishPhrases = Object.keys(polishDict).filter((s) => s.length >= 4 && s.indexOf('|') < 0).sort((a, b) => b.length - a.length);
-const polishPattern = polishPhrases.length
-    ? new RegExp('(^|[^A-Za-z0-9_./])(' + polishPhrases.map(escape).join('|') + ')(?=$|[^A-Za-z0-9_./])', 'gi')
-    : /(?!)/;
-function tm(value) {
-    const s = String(value == null ? '' : value);
-    const key = s.trim();
-    if (Object.prototype.hasOwnProperty.call(polishDict, key)) {
-        return s.slice(0, s.indexOf(key)) + polishDict[key] + s.slice(s.indexOf(key) + key.length);
-    }
-    return s.replace(polishPattern, (_, before, word) => before + (polishDict[word] || polishDict[word.toLowerCase()] || word));
-}
+// Menu text (app.json labels and the menu rows apps write) is English and follows the selected
+// display language, the same as the cluster and HUD texts.
+const tm = t;
 module.exports = { t, tm, plural, PLURAL_RULES, dict, getLanguage, setLanguage, normalizeLanguage, setSystemLanguage, getSystemLanguage };

@@ -3307,11 +3307,15 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.9.30');
+        assert.strictEqual(appSpec.version, '0.9.31');
         assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.10');
         assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.8');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
+        const langSetting = appSpec.settings.find((x) => x.key === 'uiLanguage');
+        assert(langSetting && langSetting.default === 'en', 'English must be the default display language');
+        assert(!/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(JSON.stringify([appSpec.repoTitle, appSpec.screens, appSpec.settings])),
+            'app.json menu text must be English; Polish belongs in kit/runtime/locales/pl.json');
         assert(fs.existsSync(path.join(APP_DIR, 'jpeg_decoder.js')));
 
         const iconBuf = fs.readFileSync(path.join(APP_DIR, 'icon.png'));
@@ -4209,9 +4213,10 @@ function inBox(x, y, box) {
         assert.strictEqual(i18nMod.normalizeLanguage('zh_TW'), 'zh-TW');
         assert.strictEqual(i18nMod.normalizeLanguage('pl-PL'), 'pl');
         assert.strictEqual(i18nMod.normalizeLanguage('polish'), 'pl');
+        assert.strictEqual(i18nMod.tm('Display language'), 'Display language', 'menu text must be English while English is selected');
         assert.strictEqual(i18nMod.setLanguage('pl'), 'pl');
         assert.strictEqual(i18nMod.t('EFFICIENCY'), 'SPALANIE');
-        assert.strictEqual(i18nMod.tm('Display language'), 'Język tekstów kokpitu');
+        assert.strictEqual(i18nMod.tm('Display language'), 'Język wyświetlania', 'menu text must follow the selected language');
         assert.strictEqual(i18nMod.setLanguage('auto'), 'en', 'legacy Auto preference should fall back to English');
         i18nMod.setSystemLanguage('zh_CN');
         assert.strictEqual(i18nMod.setLanguage('auto'), 'zh-CN');
@@ -4230,13 +4235,13 @@ function inBox(x, y, box) {
             assert.strictEqual(deStr.SID_APP_LANG_DETECT, 'en');
             assert.strictEqual(cnStr.SID_APP_LANG_DETECT, 'zh-CN');
             assert.strictEqual(twStr.SID_APP_LANG_DETECT, 'zh-TW');
-            assert.strictEqual(enStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Zestaw wskaźników', 'menu title must be Polish in English HMI locale');
-            assert.strictEqual(deStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Zestaw wskaźników', 'menu title must remain Polish in other HMI locales');
-            assert.strictEqual(cnStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Zestaw wskaźników', 'Chinese HMI locale must not change the app menu language');
+            assert.strictEqual(enStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Cluster', 'en_US.json must have English submenu titles');
+            assert.strictEqual(deStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Cluster', 'de_DE.json must fall back to English, not Chinese');
+            assert.notStrictEqual(cnStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Cluster', 'zh_CN.json must have Chinese submenu titles');
             assert(fs.existsSync(path.join(distAppDir, 'source', 'javascript', 'kit', 'rhmi-strings.json')), 'rhmi-strings.json must be emitted for runtime submenu switching');
             const rtSpec = JSON.parse(fs.readFileSync(path.join(distAppDir, 'source', 'javascript', 'kit', 'app-spec.json'), 'utf8'));
             const wmSetting = rtSpec.settings.find((x) => x.key === 'widgetMedia');
-            assert.strictEqual(wmSetting.label, 'Prawy widżet: multimedia', 'runtime setting labels must be Polish');
+            assert.strictEqual(wmSetting.label, 'Right widget: Media playback', 'app-spec.json must retain canonical English keys');
         }
 
         // 4. Smooth Lyrics Marquee + titleSinceMs reset on lyric change (Item 5)
@@ -4903,9 +4908,9 @@ function inBox(x, y, box) {
             assert(uiDescRaw.indexOf('SET_WAZESTREETMASK') >= 0, 'built uiDescription.json must include SET_WAZESTREETMASK');
             const strs = JSON.parse(fs.readFileSync(distTexts, 'utf8'));
             const strVals = Object.values(strs);
-            assert(strVals.includes('Karty manewru i ETA dla Waze'), 'built RHMI string bundle must expose Polish Waze checkbox label');
-            assert(strVals.includes('Przysłanianie ulicy OEM (Waze)'), 'built RHMI string bundle must expose wazeStreetMask label');
-            assert(strVals.includes('Długie (pełne zakrycie)') && strVals.includes('Krótkie (bez trybu jazdy)'),
+            assert(strVals.includes('Waze turn cards & ETA'), 'built RHMI string bundle must expose Waze checkbox label');
+            assert(strVals.includes('Cover OEM street name (Waze)'), 'built RHMI string bundle must expose wazeStreetMask label');
+            assert(strVals.includes('Long (covers everything)') && strVals.includes('Short (drive mode stays visible)'),
                 'built RHMI string bundle must expose wazeStreetMask choice options');
         }
 

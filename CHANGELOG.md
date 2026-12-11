@@ -1,0 +1,116 @@
+# Changelog
+
+## v0.9.31 (English fork)
+
+- **New version number:** 0.9.31, so MGU Store offers it as an update over the Polish 0.9.30 from `bmw-apps/cockpit-plus-pl`. Install it from the `beele/cockpit-plus` source.
+- **The app is in English.** The iDrive menu is English again, as it was up to v0.9.24, and the cluster and HUD texts now default to English. Labels for features added in v0.9.25–v0.9.30 were translated from Polish.
+- **One Display language setting** (General → Display language) now switches the menu and the cluster/HUD texts together. Polish is still available there. Choosing it shows the same Polish menu as v0.9.30.
+- **Existing installs switch to English once** when they update, even if the old Polish default was saved. After that, your choice is kept.
+- The turn card distance setting now marks the real default ("Always show while routing") instead of "350 m before turn".
+- The desktop simulator (`npm run bench`) and its Waze test images are labelled in English.
+
+The entries below are the English translation of the release notes published (in Polish) on [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl/releases). Where a note names something shown in the car, the Polish label is given in parentheses.
+
+## v0.9.30 (2026-12-11)
+
+### New
+
+- **Waze navigation on the instrument cluster and HUD:** added Turn Card maneuver cards and the ETA Pill. They show the next turn, the distance to it, the road name and the estimated arrival time.
+- **Separate Waze settings:** a new option turns maneuver cards and ETA on or off for Waze, without affecting other navigation sources.
+- **Waze diagnostics:** new sections on the Live telemetry & diagnostics screen (Telemetria i diagnostyka na żywo). They let you monitor navigation data extraction, screen capture and guidance recognition.
+- **Covering the stock street name:** new setting for how the original BMW street label is covered while Waze guidance is shown.
+
+### Improvements
+
+- **Navigation source priority:** SOME/IP navigation (Google Maps, Apple Maps and BMW) keeps priority over the additional Waze guidance.
+- **Smoother navigation guidance:** the last maneuver card stays on screen during brief image dropouts, and the distance to the turn is estimated from vehicle speed.
+- **Map edge fading:** the default mode is now custom, with a 160 px fade width.
+
+### Diagnostics and testing
+
+- Added Waze extractor diagnostics, plus status data for screen capture and image recognition.
+- Extended the simulator with sample Waze images, frame-stream tests and checks of the C++ extractor.
+
+Important: Waze guidance only works when Waze is open full-screen on the main CarPlay screen.
+
+## v0.9.29 (2026-12-09)
+
+### New features and improvements
+
+- **Total mileage font size:** a new option in the cluster menu sets the font size: Default 100% (Domyślny), +20%, +40%, +60% or +160%. The previous size remains the default.
+- **Dynamic trip mode label:** the trip card used to show a fixed "SINCE START" label. It now reads the active trip computer mode from the head unit (`ResetLogic3` / `ResetLogic2` / `ResetLogic`) and shows the matching label:
+  - **SINCE START** (OD POCZĄTKU JAZDY)
+  - **INDIVIDUAL** (WYBRANY MOMENT)
+  - **SINCE REFUEL** (TANKOWANIE)
+  - **SINCE CHARGE** (OD ŁADOWANIA)
+  - **EX FACTORY** (OD FABRYKI)
+- **Flicker-free BC card switching:** the widget no longer blanks briefly when you cycle through the active cards (Trip ↔ Fuel ↔ Media ↔ Tires). The layer is still cleared before switching to an empty screen, so stale Media pixels do not appear.
+- **Multi-source Media widget and FM/DAB radio:**
+  - Full support for multiple `MediaPlayer` instances (CarPlay, Bluetooth, USB, Android Auto) and for the dedicated `AndroidAutoProjectedMediaPlayer`. Title, artist, live lyrics, pause state and cover art now display correctly whichever source is active.
+  - Support for **FM / DAB / AM radio** (`TunerFmAmDab`): shows the current station, frequency, RadioText (RDS/DLS) and station artwork. When no source is playing, the card shows a "no media" message.
+
+## v0.9.28 (2026-12-09)
+
+> **Important:** this version fixes map centering (the vehicle arrow) in navigation mode and updates the FullView integration to the latest base packages.
+
+### Main changes
+
+- **Fixed map centering in navigation mode:** an updated `waze-on-cluster` and new safe-area parameters (`--safe 560x500+536+110` in `patchd.js` and `robertn_waze_cluster`) center the car's position on the cluster map correctly again, in all CarPlay apps.
+- **Fixed FullView corner clipping (cluster mask) for `always_packed`:** the `cluster-render` patch (`VideoLayer::set_edge`, `set_mask`, `make_block_quads`) was updated so the corner mask also works when no `atlas_quad_` layer is created. The map once again stays clear of the tachometer and speedometer.
+- **Base component update (upstream `robertnisipeanu/idrive-apps`):**
+  - GPU memory and frame transfer optimizations in `always_packed` mode.
+  - More stable map slot display on iDrive 7, including recovery after KOMBI hides the slot and protection against losing the connection to the display service.
+  - The existing Cockpit+ package version numbering is kept, so MGU Store updates smoothly.
+
+### Package versions in this release
+
+- `id7_cockpit_plus`: **0.9.28**
+- `cluster-render`: **2.9.10**
+- `waze-on-cluster`: **2.9.7**
+- `robertn_waze_cluster`: **0.6.18**
+- `cockpit-fullview`: **1.1.0**
+- `mgu-render`: **0.6.26**
+
+## v0.9.27 (2026-12-08)
+
+### What's new
+
+- Polish is now the default language for texts shown on the cluster and HUD.
+- The maneuver card stays visible during navigation.
+- Fault alerts, the tire pressure widget, the braking indicator and the D1–D8 gear display are now off by default. Each can be turned on in the settings.
+- Fixed the fuel consumption unit format, for example `70.8 l/100 km`.
+- Added a font size setting for the D1–D8 gear display.
+- Added an optional black outline that makes text easier to read on the TRIP and fuel widgets and in MEDIA (title, artist and track timer).
+
+### Settings
+
+Optional alerts and indicators can be turned on in the Cockpit+ settings. The text outline has its own on/off setting.
+
+## v0.9.26 (2026-12-07)
+
+### Improvements
+
+- Centered the content of the mileage and driving time screen.
+- Average and instant fuel consumption are now stacked one above the other, with larger text.
+- Trip distance since start is now shown to 100 m. Whole kilometres still come from KOMBI; only the decimal part is estimated.
+- The technical value `65533 km`, which appears before the engine starts, is now shown as `0 km`.
+- Track titles and artist names keep Polish characters, for example "Miłość".
+- Removed the brief flash of the previous Media screen when switching BC to Trip.
+- Added a **BC · next screen** button to the simulator for cycling through the widget pages.
+
+## v0.9.25 (2026-12-07)
+
+### What's new
+
+- The Cockpit+ app menu is in Polish.
+- Texts shown on the instrument cluster and HUD are in English by default and can be switched to Polish in the Cockpit+ settings. (v0.9.27 changed the default to Polish.)
+- Refreshed the right widget with a more stock look.
+- Trip computer data, fuel consumption and media are now separate screens, cycled with the BC button:
+  1. total mileage, plus distance and time since start;
+  2. average and instant fuel consumption;
+  3. the playing track and media information.
+- Updated the Polish README.
+
+### About trip data
+
+The available vehicle signals do not say whether the head unit is set to show values ex factory, since a chosen point, or since start. The trip screen therefore shows distance and time since start. (v0.9.29 added reading the active trip mode from the head unit.)

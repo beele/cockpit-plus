@@ -23,11 +23,11 @@ function asciiOnly(str) {
     return tm(String(str == null ? '' : str)).replace(/[\x00-\x1f\x7f]/g, '');
 }
 
-// The setting controls cluster/HUD graphics only. The app menus remain Polish.
-// Polish is the default when the setting is absent or contains a legacy value.
+// The setting controls the app menu and the cluster/HUD texts together.
+// English is the default when the setting is absent or contains a legacy value.
 function requestedUiLanguage(value) {
     const language = String(value || '').toLowerCase();
-    return language === 'en' ? 'en' : 'pl';
+    return language === 'pl' ? 'pl' : 'en';
 }
 
 function yieldReasonName(value) {

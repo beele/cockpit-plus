@@ -332,8 +332,8 @@ function main() {
     const specs = [
         {
             id: 'waze_left_200m_night',
-            title: 'Skręt w lewo za 200 m (Noc)',
-            description: 'Klasyczna ciemna karta Waze CarPlay: skręt w lewo za 200 m w ul. Marszalkowska, ETA 14:32.',
+            title: 'Left turn in 200 m (night)',
+            description: 'Classic dark Waze CarPlay card: left turn in 200 m onto ul. Marszalkowska, ETA 14:32.',
             night: true,
             maneuver: 'left',
             distance: '200 m',
@@ -346,8 +346,8 @@ function main() {
         },
         {
             id: 'waze_right_450m_a4_day',
-            title: 'Skręt w prawo za 450 m · A4 (Dzień)',
-            description: 'Tryb dzienny (biała karta): skręt w prawo za 450 m, tarcza autostradowa A4 Krakow.',
+            title: 'Right turn in 450 m · A4 (day)',
+            description: 'Day mode (white card): right turn in 450 m, A4 Krakow motorway shield.',
             night: false,
             maneuver: 'right',
             distance: '450 m',
@@ -360,8 +360,8 @@ function main() {
         },
         {
             id: 'waze_roundabout_3_120m',
-            title: 'Rondo 3. zjazd za 120 m',
-            description: 'Rondo (3. zjazd w lewo) za 120 m w Aleje Jerozolimskie, ETA 11:48.',
+            title: 'Roundabout, 3rd exit in 120 m',
+            description: 'Roundabout (3rd exit, left) in 120 m onto Aleje Jerozolimskie, ETA 11:48.',
             night: true,
             maneuver: 'roundabout_3',
             distance: '120 m',
@@ -374,8 +374,8 @@ function main() {
         },
         {
             id: 'waze_keep_right_600m',
-            title: 'Trzymaj się prawej za 600 m (Rozjazd)',
-            description: 'Węzeł z drugą wyszarzoną odnogą na wprost — ekstraktor wykrywa keep_right.',
+            title: 'Keep right in 600 m (fork)',
+            description: 'Junction with a second greyed-out branch straight ahead — the extractor detects keep_right.',
             night: true,
             maneuver: 'keep_right',
             distance: '600 m',
@@ -388,8 +388,8 @@ function main() {
         },
         {
             id: 'waze_uturn_150m',
-            title: 'Zawracanie w lewo za 150 m',
-            description: 'Zawracanie (uturn_left) za 150 m na ul. Pulawskiej, ETA 09:14.',
+            title: 'U-turn left in 150 m',
+            description: 'U-turn (uturn_left) in 150 m on ul. Pulawska, ETA 09:14.',
             night: true,
             maneuver: 'uturn_left',
             distance: '150 m',
@@ -402,8 +402,8 @@ function main() {
         },
         {
             id: 'gmaps_green_control',
-            title: 'Google Maps zielona karta (kontrola)',
-            description: 'Kontrola negatywna: zielona karta Google Maps (#0f5338 / #188038) zostaje odrzucona przez ekstraktor Waze.',
+            title: 'Google Maps green card (control)',
+            description: 'Negative control: the green Google Maps card (#0f5338 / #188038) is rejected by the Waze extractor.',
             night: true,
             isGmaps: true,
             maneuver: 'left',
@@ -422,8 +422,8 @@ function main() {
         index.push({
             id: 'real_carplay_80m',
             file: 'real_carplay_80m.png',
-            title: 'Prawdziwy zrzut CarPlay BMW MGU (80 m w lewo)',
-            description: 'Autentyczny zrzut 1920x720 CarPlay Waze z repo waze-hud: skręt w lewo za 80 m, ETA 07:08 (39 min, 11 km).',
+            title: 'Real BMW MGU CarPlay screenshot (left in 80 m)',
+            description: 'Real 1920x720 CarPlay Waze screenshot from the waze-hud repo: left turn in 80 m, ETA 07:08 (39 min, 11 km).',
             expected: { card_valid: true, maneuver: 'left', dist_m: 80, eta_text: '07:08' },
         });
     }

@@ -160,7 +160,7 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.9.30');
+  assert.strictEqual(appJson.version, '0.9.31');
   assert.strictEqual(appJson.requires['cluster-render'], '2.9.10');
   assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.8');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
@@ -734,21 +734,22 @@ function testSimplifiedChineseLocaleAndPackage() {
   assert.ok(enBundleEntry && deBundleEntry, 'package must include en_US.json and de_DE.json');
   const enVals = Object.values(JSON.parse(enBundleEntry.toString('utf8')));
   const deVals = Object.values(JSON.parse(deBundleEntry.toString('utf8')));
-  assert.ok(enVals.includes('Ogólne') && enVals.includes('Układ nawigacji i prędkościomierza'), 'en_US RHMI StringBundle must keep the menu in Polish');
-  assert.ok(deVals.includes('Ogólne') && !deVals.includes('通用设置'), 'other RHMI StringBundles must keep the menu in Polish');
+  assert.ok(enVals.includes('General') && enVals.includes('Cluster Nav & Speed Layout'), 'en_US RHMI StringBundle must contain English titles');
+  assert.ok(deVals.includes('General') && !deVals.includes('通用设置'), 'non-Chinese RHMI StringBundles must default to English, not Chinese');
+  assert.ok(!enVals.includes('Ogólne') && !deVals.includes('Ogólne'), 'RHMI StringBundles must not ship a Polish menu');
 
   const zhBundleEntry = entries.get('package/rhmiData/variantGroups/Common/texts/zh_CN.json');
   assert.ok(zhBundleEntry, 'release package must include rhmiData/variantGroups/Common/texts/zh_CN.json');
   const bundleStrings = JSON.parse(zhBundleEntry.toString('utf8'));
   const vals = Object.values(bundleStrings);
-  assert.ok(vals.includes('Ogólne'), 'Chinese HMI locale must not change the app menu language');
+  assert.ok(vals.includes('通用设置') && vals.includes('地图模式与导航卡片设置'), 'RHMI StringBundle must contain Simplified Chinese titles');
   assert.ok(Object.prototype.hasOwnProperty.call(bundleStrings, 'SID_CN_DYNAMIC_0000'), 'SID_CN_DYNAMIC pool must be pre-allocated');
 
   const twBundleEntry = entries.get('package/rhmiData/variantGroups/Common/texts/zh_TW.json');
   assert.ok(twBundleEntry, 'release package must also include rhmiData/variantGroups/Common/texts/zh_TW.json');
   const twBundleStrings = JSON.parse(twBundleEntry.toString('utf8'));
   const twVals = Object.values(twBundleStrings);
-  assert.ok(twVals.includes('Ogólne'), 'Traditional Chinese HMI locale must not change the app menu language');
+  assert.ok(twVals.includes('通用設定') && twVals.includes('地圖模式與導航卡片設定'), 'zh_TW RHMI StringBundle must contain Traditional Chinese titles');
 
   // Verify 100% of app.json UI strings have zh-CN AND zh-TW translations
   const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'locales', 'zh-CN.json'), 'utf8'));
@@ -773,16 +774,18 @@ function testSimplifiedChineseLocaleAndPackage() {
   }
   assert.strictEqual(missing.length, 0, 'Missing CJK glyphs in cjk_gothic.pack: ' + missing.join(','));
 
-  // Verify the selected cluster/HUD language switches dynamically without changing the app menu.
+  // Verify the selected display language switches the menu and the cluster/HUD texts together.
   const builtI18nPath = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'kit', 'i18n.js');
   delete require.cache[require.resolve(builtLocalePath)];
   delete require.cache[require.resolve(builtI18nPath)];
   const builtI18n = require(builtI18nPath);
+  assert.strictEqual(builtI18n.tm('General'), 'General', 'menu text must be English by default');
   builtI18n.setLanguage('pl');
   assert.strictEqual(builtI18n.getLanguage(), 'pl');
   assert.strictEqual(builtI18n.t('EFFICIENCY'), 'SPALANIE');
   assert.strictEqual(builtI18n.tm('General'), 'Ogólne');
   builtI18n.setLanguage('en');
+  assert.strictEqual(builtI18n.tm('General'), 'General');
   assert.strictEqual(builtI18n.getLanguage(), 'en');
   builtI18n.setLanguage('zh-TW');
   assert.strictEqual(builtI18n.getLanguage(), 'zh-TW');

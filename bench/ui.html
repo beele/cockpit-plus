@@ -141,52 +141,52 @@
     <div class="card">
       <div class="card-hd">
         <strong>Symulator Waze — Turn Card &amp; ETA Pill (C++ Ekstraktor)</strong>
-        <span id="wazeStatusBadge" class="waze-pill">gotowy · brak aktywnej ramki</span>
+        <span id="wazeStatusBadge" class="waze-pill">ready · no active frame</span>
       </div>
       <div class="waze-grid">
         <div>
           <canvas id="wazeSrcCanvas" width="1920" height="720"></canvas>
-          <div class="waze-diag" id="wazeDiagBox">Kliknij dowolny zrzut z bazy, włącz filmik/strumień 4 fps albo wgraj własny screenshot lub wideo CarPlay, aby przepuścić klatkę przez prawdziwy ekstraktor C++ (<code>waze_nav_vision.cpp</code>).</div>
+          <div class="waze-diag" id="wazeDiagBox">Click any screenshot from the library, start a 4 fps clip or stream, or upload your own CarPlay screenshot or video to run a frame through the real C++ extractor (<code>waze_nav_vision.cpp</code>).</div>
         </div>
         <div>
           <div class="waze-section">
             <div class="waze-section-title">
-              <span>Źródło nawigacji i ustawienie Waze</span>
-              <span id="wazeSettingState" class="waze-pill ok">Waze Turn Card &amp; ETA: WŁĄCZONE</span>
+              <span>Navigation source and Waze setting</span>
+              <span id="wazeSettingState" class="waze-pill ok">Waze Turn Card &amp; ETA: ON</span>
             </div>
             <div class="waze-btns">
-              <button type="button" id="btn_wazeSwitchSource">Tryb: Przełącz na Waze (wyłącz SOME/IP)</button>
-              <button type="button" id="btn_gmapsSwitchSource">Kontrola: Google Maps / SOME/IP</button>
-              <button type="button" id="btn_wazeToggleSetting">Przełącz checkbox Waze w ustawieniach</button>
-              <button type="button" id="btn_wazeClear">Wyczyść Waze</button>
+              <button type="button" id="btn_wazeSwitchSource">Mode: switch to Waze (turn off SOME/IP)</button>
+              <button type="button" id="btn_gmapsSwitchSource">Control: Google Maps / SOME/IP</button>
+              <button type="button" id="btn_wazeToggleSetting">Toggle the Waze checkbox in settings</button>
+              <button type="button" id="btn_wazeClear">Clear Waze</button>
             </div>
           </div>
           <div class="waze-section">
             <div class="waze-section-title">
-              <span>Baza screenshotów CarPlay (odczytywane natywnie przez C++)</span>
-              <span id="wazeDbCount">ładowanie...</span>
+              <span>CarPlay screenshot library (read natively by C++)</span>
+              <span id="wazeDbCount">loading...</span>
             </div>
             <div class="waze-btns" id="wazeFixtureBtns"></div>
           </div>
           <div class="waze-section">
             <div class="waze-section-title">
-              <span>Krótkie filmiki / strumień 4 fps (klatka po klatce przez C++)</span>
-              <span id="wazeStreamMeta">bezkładkowe</span>
+              <span>Short clips / 4 fps stream (frame by frame through C++)</span>
+              <span id="wazeStreamMeta">idle</span>
             </div>
             <div class="waze-btns">
-              <button type="button" id="btn_vidApproach">▶ Filmik 1: Dojazd do skrętu (450→200→80→30 m)</button>
-              <button type="button" id="btn_vidBackground">▶ Filmik 2: CarPlay w tle (odliczanie prędkością + YUV)</button>
-              <button type="button" id="btn_vidStop">■ Zatrzymaj strumień</button>
+              <button type="button" id="btn_vidApproach">▶ Clip 1: Approaching a turn (450→200→80→30 m)</button>
+              <button type="button" id="btn_vidBackground">▶ Clip 2: CarPlay in the background (speed countdown + YUV)</button>
+              <button type="button" id="btn_vidStop">■ Stop stream</button>
             </div>
           </div>
           <div class="waze-section" style="margin-bottom:0;">
             <div class="waze-section-title">
-              <span>Własny plik testowy: screenshot (PNG/JPG) lub filmik (MP4/MOV/WebM @ 4 fps)</span>
+              <span>Your own test file: screenshot (PNG/JPG) or clip (MP4/MOV/WebM @ 4 fps)</span>
             </div>
             <div class="waze-file-row">
               <input type="file" id="wazeFileInput" accept="image/*,video/*" style="font-size:12px;color:var(--text);">
               <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-                <input type="checkbox" id="wazeDrawRois" checked> Pokazuj ramki ROI (740×265 / 740×165)
+                <input type="checkbox" id="wazeDrawRois" checked> Show ROI boxes (740×265 / 740×165)
               </label>
             </div>
           </div>
@@ -298,7 +298,7 @@ function buildUiControls() {
   mBox.innerHTML = '';
   const bcDiv = document.createElement('div');
   bcDiv.className = 'ctrl bc-control';
-  bcDiv.innerHTML = '<span>Przycisk komputera pokładowego</span><button type="button">BC · następny ekran</button>';
+  bcDiv.innerHTML = '<span>Trip computer button</span><button type="button">BC · next screen</button>';
   const bcButton = bcDiv.querySelector('button');
   bcButton.onclick = () => {
     bcButton.disabled = true;
@@ -341,7 +341,7 @@ function buildUiControls() {
   brDiv.innerHTML = '<label><input type="checkbox" id="chk_driverBraking"> 刹车踏板</label>' +
     '<label><input type="checkbox" id="chk_absActive"> ABS 介入</label>' +
     '<div class="ctrl-row" style="margin-top:2px;"><label><input type="checkbox" id="chk_navActive" checked> Nawigacja:</label>' +
-    '<select id="sel_navSource"><option value="someip">CarPlay / Google Maps SOME/IP</option><option value="waze">Waze (C++ Ekstraktor)</option><option value="off">Brak</option></select></div>';
+    '<select id="sel_navSource"><option value="someip">CarPlay / Google Maps SOME/IP</option><option value="waze">Waze (C++ extractor)</option><option value="off">None</option></select></div>';
   brDiv.querySelector('#chk_driverBraking').onchange = (ev) => { manualState.driverBraking = ev.target.checked; pushManual(); };
   brDiv.querySelector('#chk_absActive').onchange = (ev) => { manualState.absActive = ev.target.checked; pushManual(); };
   brDiv.querySelector('#chk_navActive').onchange = (ev) => {
@@ -364,17 +364,17 @@ function buildUiControls() {
   mediaDiv.className = 'ctrl';
   mediaDiv.style.gridColumn = '1 / -1';
   mediaDiv.innerHTML =
-    '<span>Źródło Media / Radio FM (TunerFmAmDab)</span>' +
+    '<span>Media / FM radio source (TunerFmAmDab)</span>' +
     '<div class="ctrl-row" style="flex-wrap:wrap;gap:6px;">' +
       '<select id="sel_mediaSource">' +
-        '<option value="none">Brak (nic nie gra)</option>' +
+        '<option value="none">None (nothing playing)</option>' +
         '<option value="radio_fm">Radio FM</option>' +
         '<option value="android_auto">Android Auto</option>' +
         '<option value="carplay">CarPlay</option>' +
         '<option value="bluetooth">Bluetooth</option>' +
       '</select>' +
-      '<button type="button" id="btn_nextFm">Następna stacja FM ⏭</button>' +
-      '<input type="text" id="inp_station" placeholder="Stacja / Tytuł" style="min-width:110px;background:#0c131e;color:#e2e8f0;border:1px solid #263449;border-radius:6px;padding:4px 6px;">' +
+      '<button type="button" id="btn_nextFm">Next FM station ⏭</button>' +
+      '<input type="text" id="inp_station" placeholder="Station / Title" style="min-width:110px;background:#0c131e;color:#e2e8f0;border:1px solid #263449;border-radius:6px;padding:4px 6px;">' +
       '<input type="number" id="inp_freq" step="0.1" min="87.5" max="108.0" placeholder="MHz" style="width:72px;background:#0c131e;color:#e2e8f0;border:1px solid #263449;border-radius:6px;padding:4px 6px;">' +
       '<input type="text" id="inp_rtext" placeholder="RadioText / Artysta" style="min-width:140px;flex:1;background:#0c131e;color:#e2e8f0;border:1px solid #263449;border-radius:6px;padding:4px 6px;">' +
     '</div>';
@@ -1307,7 +1307,7 @@ function updateWazeSettingPill() {
   if (!pill) return;
   const vals = (latestSettings && latestSettings.values) || {};
   const enabled = vals.wazeTurnEta !== false;
-  pill.textContent = 'Waze Turn Card & ETA: ' + (enabled ? 'WŁĄCZONE' : 'WYŁĄCZONE');
+  pill.textContent = 'Waze Turn Card & ETA: ' + (enabled ? 'ON' : 'OFF');
   pill.className = 'waze-pill ' + (enabled ? 'ok' : 'warn');
 }
 
@@ -1333,7 +1333,7 @@ function renderWazeDiag(msg, elapsedMs) {
   if (!msg || msg.cleared) {
     badge.textContent = 'wyczyszczono';
     badge.className = 'waze-pill';
-    box.innerHTML = 'Brak aktywnej ramki Waze. Kliknij screenshot z bazy lub włącz filmik 4 fps.';
+    box.innerHTML = 'No active Waze frame. Click a screenshot from the library or start a 4 fps clip.';
     return;
   }
   const snap = msg.snapshot || {};
@@ -1344,13 +1344,13 @@ function renderWazeDiag(msg, elapsedMs) {
     badge.textContent = 'C++ OK · src=' + (snap.source || (rc.valid ? 'raw' : 'geo')) + timing;
     badge.className = 'waze-pill ok';
   } else {
-    badge.textContent = 'odrzucono (brak karty Waze)' + timing;
+    badge.textContent = 'rejected (no Waze card)' + timing;
     badge.className = 'waze-pill warn';
   }
   const geo = snap.geo || {};
   const lines = [
-    '<b>Źródło:</b> ' + (msg.source || '—') + ' | <b>Tryb snap:</b> source="' + (snap.source || '') + '" route=' + Boolean(snap.route) + ' card_visible=' + Boolean(snap.card_visible),
-    '<b>Turn Card (OCR):</b> valid=' + Boolean(rc.valid) + ' | manewr=<b>' + (snap.maneuver || rc.maneuver || '—') + '</b>' + (rc.exit ? (' (zjazd ' + rc.exit + ')') : '') + ' | dystans=<b>' + (snap.distance || rc.distance || '—') + '</b> (' + (typeof snap.dist_m === 'number' ? snap.dist_m : rc.dist_m) + ' m) | tarcza=' + (snap.shield || rc.shield || '—') + ' | ulica=' + (snap.road || rc.road || '—'),
+    '<b>Source:</b> ' + (msg.source || '—') + ' | <b>Snap mode:</b> source="' + (snap.source || '') + '" route=' + Boolean(snap.route) + ' card_visible=' + Boolean(snap.card_visible),
+    '<b>Turn Card (OCR):</b> valid=' + Boolean(rc.valid) + ' | maneuver=<b>' + (snap.maneuver || rc.maneuver || '—') + '</b>' + (rc.exit ? (' (exit ' + rc.exit + ')') : '') + ' | distance=<b>' + (snap.distance || rc.distance || '—') + '</b> (' + (typeof snap.dist_m === 'number' ? snap.dist_m : rc.dist_m) + ' m) | shield=' + (snap.shield || rc.shield || '—') + ' | street=' + (snap.road || rc.road || '—'),
     '<b>ETA Pill (OCR):</b> eta=<b>' + (snap.eta_text || re.eta_text || '—') + '</b> | remain_sec=' + (typeof snap.remain_sec === 'number' ? snap.remain_sec : re.remain_sec) + ' s | remain_m=' + (typeof snap.remain_m === 'number' ? snap.remain_m : re.remain_m) + ' m',
     '<b>Cluster YUV Geo:</b> map_arrow=' + (snap.map_arrow || '—') + ' | found=' + Boolean(geo.found) + ' passed=' + Boolean(geo.passed) + ' side=' + (geo.side || '—') + ' angle=' + (geo.angle || 0) + '° dist_px=' + (geo.dist_px || 0),
   ];
@@ -1498,7 +1498,7 @@ function drawSimCarPlayWazeFrame(spec) {
     ctx.fillText('Spotify — CarPlay w tle', 640, 290);
     ctx.fillStyle = '#94a3b8';
     ctx.font = '32px "SF Pro Display", Roboto, Arial, sans-serif';
-    ctx.fillText('Waze odlicza dystans na KOMBI/HUD prędkością + klastrem YUV', 640, 355);
+    ctx.fillText('Waze counts down distance on KOMBI/HUD from speed + YUV cluster', 640, 355);
     return;
   }
 
@@ -1560,7 +1560,7 @@ function startApproachVideo() {
   stopWazeStream();
   updateWazeNavSourceUi('waze');
   document.getElementById('btn_vidApproach').className = 'active';
-  document.getElementById('wazeStreamMeta').textContent = '4 fps · Filmik 1';
+  document.getElementById('wazeStreamMeta').textContent = '4 fps · Clip 1';
   const seq = [
     { d: '450 m', road: 'Aleja Niepodleglosci', dur: '19 min', km: '9.8 km', eta: '14:32', off: 0 },
     { d: '450 m', road: 'Aleja Niepodleglosci', dur: '19 min', km: '9.8 km', eta: '14:32', off: 0 },
@@ -1601,7 +1601,7 @@ function startBackgroundReckonVideo() {
   stopWazeStream();
   updateWazeNavSourceUi('waze');
   document.getElementById('btn_vidBackground').className = 'active';
-  document.getElementById('wazeStreamMeta').textContent = '4 fps · Filmik 2 (tło)';
+  document.getElementById('wazeStreamMeta').textContent = '4 fps · Clip 2 (background)';
   let step = 0;
   let busy = false;
   const tick = async () => {
@@ -1632,7 +1632,7 @@ async function loadWazeFixtures() {
     const res = await fetch('/waze/fixtures');
     const data = await res.json();
     const list = data.fixtures || [];
-    document.getElementById('wazeDbCount').textContent = list.length + ' zrzutów w bazie';
+    document.getElementById('wazeDbCount').textContent = list.length + ' screenshots in library';
     const wrap = document.getElementById('wazeFixtureBtns');
     wrap.innerHTML = '';
     list.forEach((item) => {
@@ -1646,7 +1646,7 @@ async function loadWazeFixtures() {
     });
     if (data.latest) renderWazeDiag(data.latest);
   } catch (e) {
-    document.getElementById('wazeDbCount').textContent = 'błąd ładowania bazy';
+    document.getElementById('wazeDbCount').textContent = 'failed to load library';
   }
 }
 

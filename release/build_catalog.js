@@ -25,7 +25,7 @@ const DIST_DIR = path.join(ROOT, 'dist');
 
 function parseArgs(argv) {
   const opts = {
-    repo: process.env.GITHUB_REPOSITORY || 'bmw-apps/cockpit-plus-pl',
+    repo: process.env.GITHUB_REPOSITORY || 'beele/cockpit-plus',
     tag: '',
     language: 'en',
     extraCatalogs: [],
@@ -333,10 +333,6 @@ function main() {
       title: appManifest.title,
       description: appManifest.description,
       texts: {
-        pl: {
-          title: 'Cockpit+',
-          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.30 dodaje wskazówki dojazdu Waze z kartami manewru i ETA, diagnostykę Waze w samochodzie oraz poprawia priorytet źródeł nawigacji.'
-        },
         'zh-CN': {
           title: 'Cockpit+ 驾驶舱增强',
           description: 'BMW iDrive 7 全开源仪表全屏导航与驾驶舱套件：原生托管 1632x720 CarPlay/高德/百度全屏地图，内置 5AU 顶部车道引导、居中转向卡、底部 ETA 胶囊、运动数字车速、右侧媒体/行程/胎压卡片与 HUD 导航（简/繁体中文与英文界面）'

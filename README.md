@@ -1,84 +1,83 @@
 <img src="apps/id7_cockpit_plus/icon.png" width="76" align="right" alt="Cockpit+">
 
-# Cockpit+ dla BMW iDrive 7 (`id7_cockpit_plus`)
+# Cockpit+ for BMW iDrive 7 (`id7_cockpit_plus`)
 
-**Rozszerzenie cyfrowego zestawu wskaźników KOMBI4 i wyświetlacza HUD w BMW iDrive 7 (MGU).**
+**An extension for the KOMBI4 digital instrument cluster and the head-up display (HUD) in BMW iDrive 7 (MGU).**
 
-Cockpit+ to otwarte oprogramowanie do nawigacji FullView i dodatkowych wskazań kokpitu. Aplikacja odczytuje telemetrię UDS wyłącznie do odczytu. Interfejs aplikacji jest po polsku, a teksty wyświetlane na zestawie wskaźników i HUD są domyślnie po polsku; można je przełączyć na angielski.
+Cockpit+ is open-source software for FullView navigation and additional cockpit readouts. The app reads UDS telemetry in read-only mode. The app is in English: both the iDrive menu and the texts shown on the instrument cluster and HUD. Polish is available as an option.
+
+This is an English fork of [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl), which in turn builds on the original [`Hyperionism/idrive7-cockpit-plus`](https://github.com/Hyperionism/idrive7-cockpit-plus).
 
 > [!NOTE]
-> Wersja `0.9.30` dodaje wskazówki dojazdu dla Waze z kartami manewru i ETA, diagnostykę Waze bezpośrednio w zakładce Telemetria i diagnostyka oraz poprawia priorytet źródeł nawigacji. Polski pozostaje domyślnym językiem interfejsu, a funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
+> Version `0.9.31` puts the whole app in English, with one **Display language** setting for English or Polish. It includes the Waze turn-by-turn guidance from `0.9.30`, which only works when Waze is open full-screen on the main CarPlay screen. See [CHANGELOG.md](CHANGELOG.md) for all changes and [upstream-diff.md](upstream-diff.md) for how this fork differs from its upstreams. The CarPlay video, map, gauge and HUD features are designed for BMW iDrive 7 with MGU and KOMBI4. Back up your car's settings before installing or configuring. Do not uninstall `mgu-store` or `mgu-deploy`.
 
-## Funkcje
+## Features
 
-- **Trzy tryby mapy zestawu wskaźników:** FullView z płynnym wygaszaniem krawędzi, mała mapa w fabrycznym polu `0x100` z widżetami Cockpit+ oraz tryb fabryczny z mapą i kartą BC BMW.
-- **Cyfrowy prędkościomierz GPU:** wybór kroju sportowego lub fabrycznego, cztery rozmiary oraz korekta wskazania względem prędkościomierza BMW.
-- **Prawy widżet BC:** multimedia z wieloma źródłami (CarPlay, Android Auto, Bluetooth, USB, Radio FM/DAB) z okładką albumu/stacji i tekstem, dane podróży (konfigurowalny rozmiar przebiegu całkowitego i dynamiczny tryb podróży) i napędu, ciśnienie oraz temperatura opon, alerty i prognoza końca ładowania hybrydy plug-in.
-- **Karta manewru i ETA:** regulacja rozmiaru, tła, wyrównania, odległości wyświetlenia i położenia.
-- **Studio położenia elementów:** niezależne przesuwanie wskazań zestawu wskaźników i HUD.
-- **HUD:** nawigacja, dane samochodu i odstęp od poprzedzającego pojazdu. Tryb nawigacji może ustąpić fabrycznej mapie skrzyżowania.
-- **Automatyczne dopasowanie do pojazdu:** obsługa BEV, PHEV i aut spalinowych, danych temperatury, biegu, akumulatorów oraz hamowania i rekuperacji.
+- **Three instrument-cluster map modes:** FullView with smooth edge fading, a small map in the stock `0x100` area with Cockpit+ widgets, and stock mode with the BMW map and BC card.
+- **GPU digital speedometer:** sport or stock typeface, four sizes, and an offset correction relative to the BMW speedometer reading.
+- **Right BC widget:** multi-source media (CarPlay, Android Auto, Bluetooth, USB, FM/DAB radio) with album or station artwork and text. Also trip data (configurable total-mileage font size and dynamic trip mode), powertrain data, tire pressure and temperature, alerts, and a plug-in hybrid charge-completion estimate.
+- **Maneuver card and ETA:** adjustable size, background, alignment, display distance and position.
+- **Element position studio:** move cluster and HUD readouts independently.
+- **HUD:** navigation, vehicle data and distance to the vehicle ahead. Navigation mode can give way to the stock junction map.
+- **Automatic vehicle adaptation:** supports BEV, PHEV and combustion cars, including temperature, gear, battery, braking and regeneration data.
 
-## Zawartość źródła MGU Store
+## MGU Store source contents
 
-Repozytorium buduje paczki z aktualnych źródeł Roberta Nisipeanu z [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps), ale zachowuje własną numerację wersji dystrybuowanych przez Cockpit+, tak aby MGU Store rozpoznawał je jako aktualizacje istniejących instalacji.
+This repository builds packages from Robert Nisipeanu's current sources in [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps). It keeps its own version numbers for the components Cockpit+ distributes, so MGU Store recognizes them as updates to existing installations.
 
-| Komponent | Rodzaj | Wersja | Zastosowanie |
+| Component | Type | Version | Purpose |
 | --- | --- | --- | --- |
-| `cluster-render` | Narzędzie | `2.9.10` (upstream `0.9.4`) | Renderowanie warstw zestawu wskaźników i HUD, tekst GPU oraz wygaszanie krawędzi mapy |
-| `waze-on-cluster` | Narzędzie | `2.9.8` (upstream `0.15.2`) | FullView `1632x720`, diagnostyka ekstraktora Waze i projekcja na zestaw wskaźników oraz HUD |
-| `robertn_waze_cluster` | Aplikacja opcjonalna | `0.6.18` (upstream `0.7.0`) | Panel sterowania i diagnostyki „Maps on cluster” |
-| `cockpit-fullview` | Narzędzie | `1.1.0` | Konfiguracja trybu FullView i naprawa konfliktujących ustawień |
-| `id7_cockpit_plus` | Aplikacja | `0.9.30` | Menu, widżety zestawu wskaźników i HUD |
+| `cluster-render` | Tool | `2.9.10` (upstream `0.9.4`) | Renders the cluster and HUD layers, GPU text and map edge fading |
+| `waze-on-cluster` | Tool | `2.9.8` (upstream `0.15.2`) | FullView `1632x720`, Waze extractor diagnostics, and projection onto the cluster and HUD |
+| `robertn_waze_cluster` | Optional app | `0.6.18` (upstream `0.7.0`) | "Maps on cluster" control and diagnostics panel |
+| `cockpit-fullview` | Tool | `1.1.0` | FullView mode configuration and repair of conflicting settings |
+| `id7_cockpit_plus` | App | `0.9.31` | Menu, cluster widgets and HUD |
 
-## Instalacja z MGU Store
+## Installing from MGU Store
 
-1. Połącz samochód z Wi-Fi lub hotspotem i otwórz **MGU Store → Sources (Źródła)**.
-2. Dodaj źródło typu **Releases**:
+1. Connect the car to Wi-Fi or a hotspot and open **MGU Store → Sources**.
+2. Add a source of type **Releases**:
 
    ```text
-   bmw-apps/cockpit-plus-pl
+   beele/cockpit-plus
    ```
 
-3. Zainstaluj **Cockpit+**. MGU Store powinien rozwiązać zależności `cluster-render`, `waze-on-cluster` i `cockpit-fullview`.
-4. Jeśli używasz aplikacji **Maps on cluster**, instaluj ją osobno z jej źródła.
-5. Uruchom ponownie iDrive, przytrzymując pokrętło głośności przez około 30 sekund.
+3. Install **Cockpit+**. MGU Store should resolve the `cluster-render`, `waze-on-cluster` and `cockpit-fullview` dependencies.
+4. If you use the **Maps on cluster** app, install it separately from its own source.
+5. Restart iDrive by holding the volume knob for about 30 seconds.
 
-Jeśli wcześniej używałeś innego źródła zawierającego `cluster-render` lub `waze-on-cluster`, pozostaw aktywne tylko jedno źródło dostarczające te komponenty na czas aktualizacji. Nie usuwaj `mgu-store` ani `mgu-deploy`.
+If you previously used another source that provides `cluster-render` or `waze-on-cluster`, such as `bmw-apps/cockpit-plus-pl`, keep only one source that provides these components active while you update. Do not remove `mgu-store` or `mgu-deploy`.
 
-## Język kokpitu
+## Display language
 
-Menu Cockpit+ jest po polsku. W menu **Ogólne → Język tekstów kokpitu** wybierz:
+Cockpit+ is in English by default. Under **General → Display language** you can switch to **Polski** (Polish). This changes the iDrive menu and the texts on the cluster and HUD together.
 
-- **Angielski** — ustawienie domyślne;
-- **Polski** — polskie etykiety i komunikaty na zestawie wskaźników oraz HUD.
+If you update from a Polish build, the language switches to English once. After that, Cockpit+ keeps whatever you choose. Units and temperature thresholds are set separately, under **General → Fine-tune units & oil threshold...**.
 
-Zmiana dotyczy tekstów graficznych wyświetlanych w kokpicie. Jednostki i progi temperatury konfiguruje się osobno w ustawieniach.
+## Building and testing
 
-## Budowanie i weryfikacja
-
-Wymagany jest Python 3 oraz Node.js. Do lokalnego pakietu testowego użyj stub-SDK:
+You need Python 3 and Node.js. To build a local test package, use the stub SDK:
 
 ```sh
 python3 vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py --app-root . --language en --stub-sdk id7_cockpit_plus
 ```
 
-Uruchom testy repozytorium i narzędzia FullView:
+Run the repository tests and the FullView tool tests:
 
 ```sh
 REQUIRE_DIST=1 node test/run_tests.js
 node test/fullview_companion_test.js
 ```
 
-Podgląd pulpitu uruchom poleceniem:
+Start the desktop preview with:
 
 ```sh
 npm run bench
 ```
 
-## Licencje i podziękowania
+## Licenses and acknowledgements
 
-- `id7_cockpit_plus`, `waze-on-cluster` i `robertn_waze_cluster`: GPL-3.0-only / GPL-3.0-or-later.
-- Klient i protokół `cluster-render`: MPL-2.0; usługa: GPL-3.0-or-later.
+- `id7_cockpit_plus`, `waze-on-cluster` and `robertn_waze_cluster`: GPL-3.0-only / GPL-3.0-or-later.
+- `cluster-render` client and protocol: MPL-2.0; service: GPL-3.0-or-later.
 - `mgu-render`: GPL-3.0 / MIT.
-- Projekt korzysta z pracy [`chyiz/idrive7-cluster-plus`](https://github.com/chyiz/idrive7-cluster-plus), [`cauliflowermossgrape/idrive7-apps`](https://github.com/cauliflowermossgrape/idrive7-apps), [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps) i [`robertnisipeanu/mgu-store`](https://github.com/robertnisipeanu/mgu-store).
+- The project builds on work from [`Hyperionism/idrive7-cockpit-plus`](https://github.com/Hyperionism/idrive7-cockpit-plus), [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl), [`chyiz/idrive7-cluster-plus`](https://github.com/chyiz/idrive7-cluster-plus), [`cauliflowermossgrape/idrive7-apps`](https://github.com/cauliflowermossgrape/idrive7-apps), [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps) and [`robertnisipeanu/mgu-store`](https://github.com/robertnisipeanu/mgu-store).
