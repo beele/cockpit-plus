@@ -162,7 +162,7 @@ function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
   assert.strictEqual(appJson.version, '0.9.31');
   assert.strictEqual(appJson.requires['cluster-render'], '2.9.10');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.8');
+  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.9');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
 
   const dryRes = childProcess.execFileSync(
@@ -360,18 +360,26 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     'utf8'
   );
   fs.mkdirSync(path.join(wocDir, 'test'), { recursive: true });
+  // Makefile and main.cpp lines as in waze-on-cluster 0.16.x (guidance_hook, cluster_nav_view)
   fs.writeFileSync(
     path.join(wocDir, 'Makefile'),
     [
       'WOC_SRC = src/main.cpp \\',
-      '          src/route_box.cpp src/guidance_link.cpp \\',
+      '          src/route_box.cpp src/guidance_hook.cpp src/guidance_link.cpp \\',
       '          src/keys.cpp',
       'CPP_TESTS = $(BUILD)/host/map_rect_test \\',
-      '\t\t$(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test \\',
+      '\t\t$(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test $(BUILD)/host/guidance_hook_test \\',
+      '\t\t$(BUILD)/host/cluster_nav_view_test \\',
       '\t\t$(BUILD)/host/keys_test',
-      '$(BUILD)/host/route_box_test: test/route_box_test.cpp src/route_box.cpp src/route_box.h src/guided_card.h src/turn_card.h',
+      '$(BUILD)/host/route_box_test: test/route_box_test.cpp test/event_payload.h src/route_box.cpp src/route_box.h src/guided_card.h src/turn_card.h',
       '\tmkdir -p $(@D)',
-      '\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp'
+      '\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp',
+      '',
+      '$(BUILD)/host/guidance_hook_test: test/guidance_hook_test.cpp test/event_payload.h src/guidance_hook.cpp src/guidance_hook.h src/route_box.cpp \\',
+      '\t\tsrc/route_box.h src/turn_card.h',
+      '\tmkdir -p $(@D)',
+      '\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/guidance_hook_test.cpp src/guidance_hook.cpp src/route_box.cpp',
+      ''
     ].join('\n'),
     'utf8'
   );
@@ -390,8 +398,10 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       'int serve(Config cfg) {',
       '    Range ranges[] = {',
       '        {"always_packed", 0, 1}};',
+      '    GuidanceLink guidance;',
       '    bool map_aa = false;   /* the map is Android Auto\'s, as far as can be told */',
       '    for (;;) {',
+      '        status = status_line(fs, card.name(), turn_card_blocked(guided && !guidance.on_hook(), guidance.guiding(), guidance.nav_view()));',
       '        if (producer.take(&frame, &id, &same, &part)) {',
       '            if (same)',
       '                feed.repeat(id, now);',
@@ -418,8 +428,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
 
   const res = patchIdriveApps(idriveRoot);
   assert.strictEqual(res.clusterRenderVersion, '2.9.10');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.9.8');
-  assert.strictEqual(res.robertnWazeAppVersion, '0.6.18');
+  assert.strictEqual(res.wazeOnClusterVersion, '2.9.9');
+  assert.strictEqual(res.robertnWazeAppVersion, '0.6.19');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('kMaskAtlasFragmentShader'));
@@ -444,8 +454,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'server.cpp'), 'utf8').includes('"host_mask"'));
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(crDir, 'component.json'), 'utf8')).uninstallable, true);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocDir, 'component.json'), 'utf8')).uninstallable, true);
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.6.18');
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.6.18');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.6.19');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.6.19');
   assert.ok(fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8').includes("ps.res !== '1632x720'"));
   const patchedWazeControl = fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8');
   assert.ok(patchedWazeControl.includes("ps.res !== '1632x720'"));
@@ -470,9 +480,18 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(fs.existsSync(path.join(wocDir, 'src', 'waze_nav_vision.h')));
   assert.ok(fs.existsSync(path.join(wocDir, 'src', 'waze_nav_vision.cpp')));
   assert.ok(fs.existsSync(path.join(wocDir, 'test', 'waze_nav_vision_test.cpp')));
-  assert.ok(fs.readFileSync(path.join(wocDir, 'Makefile'), 'utf8').includes('waze_nav_vision_test'));
+  const wocMk = fs.readFileSync(path.join(wocDir, 'Makefile'), 'utf8');
+  assert.ok(wocMk.includes('src/guidance_hook.cpp src/guidance_link.cpp src/waze_nav_vision.cpp \\'), 'WOC_SRC must build the Waze extractor');
+  assert.ok(wocMk.includes('$(BUILD)/host/route_box_test $(BUILD)/host/waze_nav_vision_test $(BUILD)/host/guidance_hook_test \\'), 'CPP_TESTS must run the Waze extractor test');
+  assert.ok(/test\/route_box_test\.cpp src\/route_box\.cpp\n\n\$\(BUILD\)\/host\/waze_nav_vision_test: /.test(wocMk), 'waze_nav_vision_test rule must follow route_box_test');
+  assert.ok(/-lpthread\n\n\$\(BUILD\)\/host\/guidance_hook_test: /.test(wocMk), 'guidance_hook_test rule must stay on its own line');
   assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'keys.cpp'), 'utf8').includes('"waze_nav"'));
-  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'main.cpp'), 'utf8').includes('WazeNavExtractor'));
+  const wocMain = fs.readFileSync(path.join(wocDir, 'src', 'main.cpp'), 'utf8');
+  assert.ok(wocMain.includes('WazeNavExtractor'));
+  assert.ok(
+    wocMain.includes('const bool someip_guided = guided && server.someip_active() && !guidance.on_hook();'),
+    'the phone\'s own guidance (0.16 guidance hook) must not stop the Waze extractor'
+  );
   assert.ok(/^\s*waze_nav\s*=\s*1\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
 
   const mguRoot = path.join(tmp, 'mgu-store');

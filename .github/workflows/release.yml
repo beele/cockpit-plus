@@ -150,7 +150,8 @@ jobs:
           CR_VER=$(node -e "console.log(require('./native/fullview-patch.js').COCKPIT_PACKAGE_VERSIONS.clusterRender)")
           WOC_VER=$(node -e "console.log(require('./native/fullview-patch.js').COCKPIT_PACKAGE_VERSIONS.wazeOnCluster)")
           WOC_APP_VER=$(node -e "console.log(require('./native/fullview-patch.js').COCKPIT_PACKAGE_VERSIONS.robertnWazeApp)")
-          NOTES="Cockpit+ v${VER} full open-source FullView 1632x720 suite for BMW iDrive 7 (cluster-render ${CR_VER} + waze-on-cluster ${WOC_VER} + robertn_waze_cluster ${WOC_APP_VER} + mgu-render 0.6.26 + cockpit-fullview 1.1.0 + id7_cockpit_plus ${VER}). Zero paid components required."
+          MR_VER=$(node -e "console.log(require('./native/fullview-patch.js').UPSTREAM_PINS.mguRenderVersion)")
+          NOTES="Cockpit+ v${VER} full open-source FullView 1632x720 suite for BMW iDrive 7 (cluster-render ${CR_VER} + waze-on-cluster ${WOC_VER} + robertn_waze_cluster ${WOC_APP_VER} + mgu-render ${MR_VER} + cockpit-fullview 1.1.0 + id7_cockpit_plus ${VER}). Zero paid components required."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else

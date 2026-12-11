@@ -28,8 +28,8 @@ This repository builds packages from Robert Nisipeanu's current sources in [`rob
 | Component | Type | Version | Purpose |
 | --- | --- | --- | --- |
 | `cluster-render` | Tool | `2.9.10` (upstream `0.9.4`) | Renders the cluster and HUD layers, GPU text and map edge fading |
-| `waze-on-cluster` | Tool | `2.9.8` (upstream `0.15.2`) | FullView `1632x720`, Waze extractor diagnostics, and projection onto the cluster and HUD |
-| `robertn_waze_cluster` | Optional app | `0.6.18` (upstream `0.7.0`) | "Maps on cluster" control and diagnostics panel |
+| `waze-on-cluster` | Tool | `2.9.9` (upstream `0.16.1`) | FullView `1632x720`, Waze extractor diagnostics, and projection onto the cluster and HUD |
+| `robertn_waze_cluster` | Optional app | `0.6.19` (upstream `0.7.1`) | "Maps on cluster" control and diagnostics panel |
 | `cockpit-fullview` | Tool | `1.1.0` | FullView mode configuration and repair of conflicting settings |
 | `id7_cockpit_plus` | App | `0.9.31` | Menu, cluster widgets and HUD |
 

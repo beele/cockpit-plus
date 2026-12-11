@@ -8,6 +8,22 @@
 - **Existing installs switch to English once** when they update, even if the old Polish default was saved. After that, your choice is kept.
 - The turn card distance setting now marks the real default ("Always show while routing") instead of "350 m before turn".
 - The desktop simulator (`npm run bench`) and its Waze test images are labelled in English.
+- **Native components updated** to the latest sources from `robertnisipeanu/idrive-apps` and `robertnisipeanu/mgu-store`:
+  - `waze-on-cluster` 2.9.9 (upstream 0.16.1): the Maps on cluster turn card can show the phone's own next manoeuvre from CarPlay or Android Auto, even when the cluster's central display area is set to Off or Assisted Driving View. Reading CarPlay's guidance cannot crash CarPlay.
+  - `robertn_waze_cluster` 0.6.19 (upstream 0.7.1): Maps on cluster names the cluster setting to change when its turn card gets no manoeuvres.
+  - `mgu-render` 0.6.33 (optional): more apps can be connected at once, and apps not on screen use less memory.
+  - `cluster-render` stays at 2.9.10: upstream has not changed it.
+- **Waze guidance still works with the phone's own guidance.** As before, Cockpit+'s Waze turn cards and ETA give way only to the car's navigation over SOME/IP (Google Maps, Apple Maps, BMW), not to the phone guidance that `waze-on-cluster` now reads.
+- If you now see a second turn card on the cluster map, it is the one from Maps on cluster. Set its **Turn card** option to Off.
+
+### Package versions in v0.9.31
+
+- `id7_cockpit_plus`: **0.9.31**
+- `cluster-render`: **2.9.10**
+- `waze-on-cluster`: **2.9.9**
+- `robertn_waze_cluster`: **0.6.19**
+- `cockpit-fullview`: **1.1.0**
+- `mgu-render`: **0.6.33**
 
 The entries below are the English translation of the release notes published (in Polish) on [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl/releases). Where a note names something shown in the car, the Polish label is given in parentheses.
 

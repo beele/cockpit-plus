@@ -16,17 +16,17 @@ const path = require('path');
 // Published package versions stay in Cockpit+'s own upgrade stream. The source
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
-  clusterRender: '2.9.10',
-  wazeOnCluster: '2.9.8',
-  robertnWazeApp: '0.6.18'
+  clusterRender: '2.9.10',   // upstream cluster-render 0.9.4
+  wazeOnCluster: '2.9.9',    // upstream waze-on-cluster 0.16.1
+  robertnWazeApp: '0.6.19'   // upstream robertn_waze_cluster 0.7.1
 };
 
 const UPSTREAM_PINS = {
   idriveAppsRepo: 'robertnisipeanu/idrive-apps',
-  idriveAppsCommit: '53923db9848ac16345c410f91a8cb46e08c05d36',
+  idriveAppsCommit: '1ab584a8c139e0892157c1b7d87d00e2a42be6ae',   // release: waze-on-cluster@0.16.1
   mguStoreRepo: 'robertnisipeanu/mgu-store',
-  mguStoreCommit: '37702a880f1ed5fd346f4c944127fb276920be9c',
-  mguRenderVersion: '0.6.26'
+  mguStoreCommit: '272ab8fb3ce88af24b8a75ea8ffe2f1ce9a3a04d',     // mgu-render 0.6.33
+  mguRenderVersion: '0.6.33'
 };
 
 function replaceExactOrThrow(text, target, replacement, label) {
@@ -772,31 +772,33 @@ function patchWazeNavVision(wocDir) {
     return;
   }
 
+  // The anchors are the parts of these lines that both waze-on-cluster 0.15.x
+  // and 0.16.x have (0.16.0 added src/guidance_hook.cpp, guidance_hook_test and
+  // a header to route_box_test's prerequisites around them).
   let mk = fs.readFileSync(mkPath, 'utf8');
   if (mk.indexOf('waze_nav_vision.cpp') === -1) {
     mk = replaceExactOrThrow(
       mk,
-      '          src/route_box.cpp src/guidance_link.cpp \\',
-      '          src/route_box.cpp src/guidance_link.cpp src/waze_nav_vision.cpp \\',
+      'src/guidance_link.cpp \\',
+      'src/guidance_link.cpp src/waze_nav_vision.cpp \\',
       'waze-on-cluster/Makefile WOC_SRC'
     );
     mk = replaceExactOrThrow(
       mk,
-      '$(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test \\',
-      '$(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test $(BUILD)/host/waze_nav_vision_test \\',
+      '$(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test',
+      '$(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test $(BUILD)/host/waze_nav_vision_test',
       'waze-on-cluster/Makefile CPP_TESTS'
     );
     mk = replaceExactOrThrow(
       mk,
-      '$(BUILD)/host/route_box_test: test/route_box_test.cpp src/route_box.cpp src/route_box.h src/guided_card.h src/turn_card.h\n\tmkdir -p $(@D)\n\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp',
+      '\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp\n',
       [
-        '$(BUILD)/host/route_box_test: test/route_box_test.cpp src/route_box.cpp src/route_box.h src/guided_card.h src/turn_card.h',
-        '\tmkdir -p $(@D)',
         '\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp',
         '',
         '$(BUILD)/host/waze_nav_vision_test: test/waze_nav_vision_test.cpp src/waze_nav_vision.cpp src/waze_nav_vision.h src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp src/card_font.h $(CR)/src/log.cpp',
         '\tmkdir -p $(@D)',
-        '\t$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/waze_nav_vision_test.cpp src/waze_nav_vision.cpp src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp $(CR)/src/log.cpp -lpthread'
+        '\t$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/waze_nav_vision_test.cpp src/waze_nav_vision.cpp src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp $(CR)/src/log.cpp -lpthread',
+        ''
       ].join('\n'),
       'waze-on-cluster/Makefile waze_nav_vision_test target'
     );
@@ -888,12 +890,19 @@ function patchWazeNavVision(wocDir) {
       ].join('\n'),
       'waze-on-cluster/src/main.cpp producer.take'
     );
+    // From waze-on-cluster 0.16.0 the card's manoeuvre can be the phone's own
+    // (libwocpatch's guidance hook in carplay/aapd), not the SOME/IP route box.
+    // The extractor must stand down only for route-box guidance: Waze on
+    // CarPlay with an empty route box is the case Cockpit+ reads Waze for.
+    const someipGuidedExpr = main.includes('guidance.on_hook()')
+      ? 'guided && server.someip_active() && !guidance.on_hook()'
+      : 'guided && server.someip_active()';
     main = replaceExactOrThrow(
       main,
       '        producer.retry_sources(now);',
       [
         '        producer.retry_sources(now);',
-        '        const bool someip_guided = guided && server.someip_active();',
+        '        const bool someip_guided = ' + someipGuidedExpr + ';',
         '        waze_nav.tick(live, someip_guided, now);',
         '        if (last_waze_nav_write < 0 || now - last_waze_nav_write >= 250) {',
         '            const std::string wnj = waze_nav.status_json(now);',

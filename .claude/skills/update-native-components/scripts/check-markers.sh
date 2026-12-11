@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# check-markers.sh: checks that every edit of native/fullview-patch.js landed
+# in a patched idrive-apps tree. Several patch steps return quietly when a
+# file is missing or upstream already does what they want, so a patch run
+# that succeeds does not prove each edit is in.
+#
+#   check-markers.sh <idrive-apps dir>
+#
+# Keep the list in step with fullview-patch.js when a step is added or changed.
+set -euo pipefail
+ROOT=${1:?usage: check-markers.sh <idrive-apps dir>}
+CR=native/cluster-render
+WOC=native/waze-on-cluster
+APP=apps/robertn_waze_cluster
+S='[[:space:]]*'
+
+# file<TAB>extended regex<TAB>what it shows
+MARKERS=$(cat <<EOF
+$CR/kit/map_geometry.h	kMaxMapTexWidth = 1632	map texture limit raised to 1632x720
+$CR/kit/map_geometry.cpp	kMaxMapTexHeight	map texture check uses the new limit
+$CR/src/video_layer.h	masked_quads_	bezel/dial mask state in VideoLayer
+$CR/src/video_layer.cpp	if \(ma <= 0\.002\) discard;	mask shaders in the video layer
+$CR/src/compositor.cpp	Compositor::mask_effects\(\)	compositor builds the mask effects
+$CR/src/server.cpp	"host_mask"	host_mask capability reported to clients
+$CR/component.json	"uninstallable": true	cluster-render uninstallable
+$WOC/waze-on-cluster.conf	^${S}tex_size${S}=${S}1632x720	conf: 1632x720 texture
+$WOC/waze-on-cluster.conf	^${S}waze_nav${S}=${S}1	conf: Waze extractor on
+$WOC/src/keys.cpp	"waze_nav"	waze_nav config keys defined
+$WOC/src/main.cpp	WazeNavExtractor	Waze extractor wired into main.cpp
+$WOC/src/main.cpp	const bool someip_guided = 	extractor priority (someip_guided)
+$WOC/src/map_feed.cpp	COCKPIT_NATIVE_MAP_ZOOM	native map zoom
+$WOC/Makefile	src/waze_nav_vision\.cpp	extractor in WOC_SRC
+$WOC/Makefile	host/waze_nav_vision_test:	extractor test rule
+$WOC/src/waze_nav_vision.cpp	WazeNavExtractor	extractor source copied in
+$WOC/test/waze_nav_vision_test.cpp	.	extractor test copied in
+$WOC/patch/patchd.js	COCKPIT_FULLVIEW_RES	patchd: FullView --res/--safe
+$WOC/patch/carplay_patch.js	COCKPIT_PROPORTIONAL_MM	CarPlay screen size in mm
+$WOC/patch/carplay_locate.js	COCKPIT_MAP_ONLY_SHOWUI|var SHOWUI_URL = MAP_URL;	map-only ShowUI (ours, or upstream's own)
+$WOC/component.json	"uninstallable": true	waze-on-cluster uninstallable
+$APP/src/waze_cluster_control.js	'1632x720'	Maps on cluster accepts the FullView geometry
+EOF
+)
+
+missing=0
+while IFS=$'\t' read -r file re what; do
+  if [ -f "$ROOT/$file" ] && grep -Eq -- "$re" "$ROOT/$file"; then
+    printf 'ok    %-44s %s\n' "$file" "$what"
+  else
+    printf 'MISS  %-44s %s (no /%s/)\n' "$file" "$what" "$re"
+    missing=1
+  fi
+done <<< "$MARKERS"
+
+# From waze-on-cluster 0.16.0 the turn card can follow the phone's own
+# guidance (guidance.on_hook()); the extractor must still stand down only for
+# the SOME/IP route box.
+if grep -q 'set_hook_socket' "$ROOT/$WOC/src/main.cpp" 2>/dev/null; then
+  if grep -q 'someip_guided = guided && server.someip_active() && !guidance.on_hook()' "$ROOT/$WOC/src/main.cpp"; then
+    printf 'ok    %-44s %s\n' "$WOC/src/main.cpp" "extractor ignores the phone's own guidance (on_hook)"
+  else
+    printf 'MISS  %-44s %s\n' "$WOC/src/main.cpp" "someip_guided must exclude guidance.on_hook()"
+    missing=1
+  fi
+fi
+exit $missing

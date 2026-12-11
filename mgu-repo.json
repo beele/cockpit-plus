@@ -20,7 +20,7 @@
       "path": "apps/id7_cockpit_plus",
       "requires": {
         "cluster-render": "2.9.10",
-        "waze-on-cluster": "2.9.8",
+        "waze-on-cluster": "2.9.9",
         "cockpit-fullview": "1.1.0"
       },
       "icon": "apps/id7_cockpit_plus/icon.png",
