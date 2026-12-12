@@ -16,14 +16,14 @@ const path = require('path');
 // Published package versions stay in Cockpit+'s own upgrade stream. The source
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
-  clusterRender: '2.9.10',   // upstream cluster-render 0.9.4
-  wazeOnCluster: '2.9.10',   // upstream waze-on-cluster 0.16.2
+  clusterRender: '2.9.11',   // upstream cluster-render 0.9.5
+  wazeOnCluster: '2.9.11',   // upstream waze-on-cluster 0.16.5
   robertnWazeApp: '0.6.19'   // upstream robertn_waze_cluster 0.7.1
 };
 
 const UPSTREAM_PINS = {
   idriveAppsRepo: 'robertnisipeanu/idrive-apps',
-  idriveAppsCommit: '585571d2f82a2f506a591adfec221afe9f42cc07',   // release: waze-on-cluster@0.16.2
+  idriveAppsCommit: '8890f56e1c1513e7dfe7133f4407b6f8469b5cd2',   // release: cluster-render@0.9.5, waze-on-cluster@0.16.5
   mguStoreRepo: 'robertnisipeanu/mgu-store',
   mguStoreCommit: '272ab8fb3ce88af24b8a75ea8ffe2f1ce9a3a04d',     // mgu-render 0.6.33
   mguRenderVersion: '0.6.33'

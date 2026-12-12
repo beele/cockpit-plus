@@ -1,21 +1,21 @@
 # Differences from upstream
 
-This repository (`beele/cockpit-plus`, v0.9.32) is a fork of a fork:
+This repository (`beele/cockpit-plus`, v0.9.33) is a fork of a fork:
 
 ```text
 Hyperionism/idrive7-cockpit-plus   v0.9.24 (366ab0f) ──► v0.9.26 (acdd9e6)
                                         │
 bmw-apps/cockpit-plus-pl                └─► v0.9.25 … v0.9.30 (5608b5d)
                                                          │
-beele/cockpit-plus (this repo)                           └─► v0.9.31, v0.9.32
+beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.33
 ```
 
 | Repository | Role | Compared at |
 | --- | --- | --- |
 | [`Hyperionism/idrive7-cockpit-plus`](https://github.com/Hyperionism/idrive7-cockpit-plus) | The original project, in English and Chinese | `acdd9e6`, v0.9.26 (2026-12-08) |
 | [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl) | Polish fork, the direct parent (git remote `upstream`) | `5608b5d`, v0.9.30 (2026-12-11) |
-| [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps) | Source of the native components `cluster-render`, `waze-on-cluster` and `robertn_waze_cluster`, built during each release (see [Native components](#native-components)) | `585571d`, pinned, the latest (2026-12-12) |
-| [`robertnisipeanu/mgu-store`](https://github.com/robertnisipeanu/mgu-store) | Source of the optional `mgu-render`, built during each release | `272ab8f`, pinned (2026-12-11). The newer commits, up to `ba8d61d`, change only other tools |
+| [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps) | Source of the native components `cluster-render`, `waze-on-cluster` and `robertn_waze_cluster`, built during each release (see [Native components](#native-components)) | `8890f56`, pinned, the latest (2026-12-12) |
+| [`robertnisipeanu/mgu-store`](https://github.com/robertnisipeanu/mgu-store) | Source of the optional `mgu-render`, built during each release | `272ab8f`, pinned (2026-12-11). The newer commits, up to `9af2c49`, change only other tools |
 
 Comparison made on 2026-12-11. The native components and bmw-apps were checked again on 2026-12-12. The commands at the end show how to redo it.
 
@@ -55,7 +55,7 @@ New in v0.9.32. bmw-apps and Hyperionism both have this bug.
 
 ### Release and other changes
 
-- Version 0.9.31 and up (now 0.9.32) in `app.json`, `package.json` and `mgu-repo.json`, so MGU Store sees an update over bmw-apps 0.9.30.
+- Version 0.9.31 and up (now 0.9.33) in `app.json`, `package.json` and `mgu-repo.json`, so MGU Store sees an update over bmw-apps 0.9.30.
 - The repository link (`repoLink` in `app.json`, the default repo in `release/build_catalog.js`, the README install source) points to `beele/cockpit-plus`.
 - The turn card distance setting marks its real default ("Always show while routing") instead of "350 m before turn". bmw-apps has the same wrong marker.
 - **Tests:**
@@ -68,10 +68,10 @@ bmw-apps v0.9.30 builds from older upstream commits. This fork moved to the late
 
 | | bmw-apps v0.9.30 | Here |
 | --- | --- | --- |
-| `idrive-apps` pin | `53923db` | `585571d` |
+| `idrive-apps` pin | `53923db` | `8890f56` |
 | `mgu-store` pin | `37702a8` | `272ab8f` |
-| `cluster-render` | 2.9.10 (upstream 0.9.4) | 2.9.10 (upstream 0.9.4, unchanged) |
-| `waze-on-cluster` | 2.9.8 (upstream 0.15.2) | 2.9.10 (upstream 0.16.2) |
+| `cluster-render` | 2.9.10 (upstream 0.9.4) | 2.9.11 (upstream 0.9.5) |
+| `waze-on-cluster` | 2.9.8 (upstream 0.15.2) | 2.9.11 (upstream 0.16.5) |
 | `robertn_waze_cluster` | 0.6.18 (upstream 0.7.0) | 0.6.19 (upstream 0.7.1) |
 | `mgu-render` | 0.6.26 | 0.6.33 |
 
@@ -86,7 +86,7 @@ The release workflow also takes the `mgu-render` version in its release notes fr
 
 - **Polish labels:** new or changed labels in `app.json` arrive in Polish, and the test suite fails on them. Translate each one to English and add the Polish text to `pl.json` under the English key.
 - **Store texts:** bmw-apps adds a `texts.pl` block to `mgu-repo.json` and `release/build_catalog.js` each release. Drop it and update the English `description` instead.
-- **Version numbers:** a bmw-apps 0.9.31 or 0.9.32 would collide with ours. Always release a version higher than both.
+- **Version numbers:** a bmw-apps 0.9.31 to 0.9.33 would collide with ours. Always release a version higher than both.
 - **Docs:** the README and release notes arrive in Polish. Translate them into `README.md` and `CHANGELOG.md`.
 - **Native components:** if bmw-apps changes `UPSTREAM_PINS` or `COCKPIT_PACKAGE_VERSIONS`, keep the newer pin and, for each component, a version higher than both. Keep the two changes to `fullview-patch.js` listed above.
 
@@ -105,7 +105,7 @@ The two repositories share history up to v0.9.24 (`366ab0f`). After that, Hyperi
 
 ### Added since v0.9.24
 
-Details are in `CHANGELOG.md` (v0.9.25–v0.9.32).
+Details are in `CHANGELOG.md` (v0.9.25–v0.9.33).
 
 - **Waze guidance:**
   - Turn cards and ETA from Waze, read off the CarPlay screen by a C++ extractor. The sources are `apps/id7_cockpit_plus/waze_nav.js` and `native/waze_nav/`; the extractor is built into `waze-on-cluster`.
@@ -123,8 +123,8 @@ Details are in `CHANGELOG.md` (v0.9.25–v0.9.32).
   - New options for the corner indicators: engine oil temp, coolant only, engine oil only.
   - Fixed map centering, and fixed corner clipping in `always_packed` mode (`cluster-render` patch).
 - **Native components:**
-  - Rebuilt from a newer `robertnisipeanu/idrive-apps` commit: `585571d` here, `9da968c` in Hyperionism.
-  - Published as `cluster-render` 2.9.10, `waze-on-cluster` 2.9.10 and `robertn_waze_cluster` 0.6.19. Hyperionism has 2.9.9, 2.9.7 and 0.6.17.
+  - Rebuilt from a newer `robertnisipeanu/idrive-apps` commit: `8890f56` here, `9da968c` in Hyperionism.
+  - Published as `cluster-render` 2.9.11, `waze-on-cluster` 2.9.11 and `robertn_waze_cluster` 0.6.19. Hyperionism has 2.9.9, 2.9.7 and 0.6.17.
   - These numbers now live in `COCKPIT_PACKAGE_VERSIONS` in `native/fullview-patch.js`.
   - How these components are built and how to port upstream changes: see [Native components](#native-components).
 - **Release workflow:**
@@ -166,7 +166,7 @@ Details are in `CHANGELOG.md` (v0.9.25–v0.9.32).
 
 The "Fetch, patch & build" step in `.github/workflows/release.yml`:
 
-1. Clones `idrive-apps` at `UPSTREAM_PINS.idriveAppsCommit` in `native/fullview-patch.js`, now `585571d`. It also clones `robertnisipeanu/mgu-store` at `mguStoreCommit`, now `272ab8f`, for `mgu-render`.
+1. Clones `idrive-apps` at `UPSTREAM_PINS.idriveAppsCommit` in `native/fullview-patch.js`, now `8890f56`. It also clones `robertnisipeanu/mgu-store` at `mguStoreCommit`, now `272ab8f`, for `mgu-render`.
 2. Runs `node native/fullview-patch.js --idrive-apps <dir> --mgu-store <dir>`. The script edits upstream files by exact search and replace, and stops with an error if a snippet it looks for is missing:
    - **cluster-render:** raises the map texture limit to 1632x720 and adds the bezel and dial mask to the video shaders.
    - **waze-on-cluster:**
@@ -182,8 +182,8 @@ Each component is published with a version from `COCKPIT_PACKAGE_VERSIONS` in `n
 
 | Component | Upstream version at the pin | Published as |
 | --- | --- | --- |
-| `cluster-render` | 0.9.4 | 2.9.10 |
-| `waze-on-cluster` | 0.16.2 | 2.9.10 |
+| `cluster-render` | 0.9.5 | 2.9.11 |
+| `waze-on-cluster` | 0.16.5 | 2.9.11 |
 | `robertn_waze_cluster` | 0.7.1 | 0.6.19 |
 | `mgu-render` (from `mgu-store`) | 0.6.33 | 0.6.33, its upstream number |
 
@@ -193,7 +193,7 @@ Each component is published with a version from `COCKPIT_PACKAGE_VERSIONS` in `n
 - **waze-on-cluster:** only through files. `nav_tracker.js` and `overlay_renderer.js` read `/run/waze-on-cluster/status.json`. `waze_nav.js` reads `/run/waze-on-cluster/waze_nav.json`, which the patched-in Waze extractor writes.
 - **robertn_waze_cluster:** the app does not use it. It is the optional "Maps on cluster" app.
 - **cockpit-fullview** (`tools/cockpit-fullview`): edits the `.local.conf` files of `cluster-render` and `waze-on-cluster`, and restores them when it is deactivated.
-- `requires` in `app.json` and `mgu-repo.json` names `cluster-render` 2.9.10 and `waze-on-cluster` 2.9.10.
+- `requires` in `app.json` and `mgu-repo.json` names `cluster-render` 2.9.11 and `waze-on-cluster` 2.9.11.
 
 ### Porting changes from idrive-apps
 
@@ -217,35 +217,40 @@ Changes that bmw-apps makes to these components arrive with a normal merge of `u
 
 ### Last port (2026-12-12)
 
-- **`idrive-apps`:** from `1ab584a` to `585571d` (`release: waze-on-cluster@0.16.2`), 3 commits. Only `waze-on-cluster` changed, from upstream 0.16.1 to 0.16.2. It is published as 2.9.10 (was 2.9.9). `cluster-render` and `robertn_waze_cluster` are unchanged.
-- **`mgu-store`:** stays at `272ab8f`. Its 8 newer commits, up to `ba8d61d`, change mgu-updater, mgu-uplink and mgu-deploy, but nothing in `native/mgu-render` or `release/`. `mgu-render` stays at 0.6.33.
+- **`idrive-apps`:** from `585571d` to `8890f56` (`release: cluster-render@0.9.5, waze-on-cluster@0.16.5`), 6 commits. `waze-on-cluster` went from upstream 0.16.2 to 0.16.5 and is published as 2.9.11 (was 2.9.10). `cluster-render` went from upstream 0.9.4 to 0.9.5 and is published as 2.9.11 (was 2.9.10). `robertn_waze_cluster` is unchanged.
+- **`mgu-store`:** stays at `272ab8f`. Its 19 newer commits, up to `9af2c49`, change other tools, but nothing in `native/mgu-render` or `release/`. `mgu-render` stays at 0.6.33.
 
 What changed upstream:
 
-- **30 frames a second (#379).** CarPlay and Android Auto ask the phone for at most 30 cluster frames a second instead of 60. For CarPlay this is a seventh binary edit, `fps`, in `carplay_patch.js` and `carplay_locate.js`. For Android Auto it goes through `aapd.conf` (`aapd_conf.js`). A build without the site gets the other edits.
-- **Patch report (#380).** About 10 s after it starts, `patchd.js` reads both patchers' status at the lowest priority. It leaves each build's patch state on tmpfs (`patch_report.js`) for MGU Store's anonymous usage statistics.
+- **Shutdown checks (#382, 0.16.3).** `shutdown_mark.sh` checks CarPlay and Android Auto together and waits at most half a second for each service's status.
+- **Android Auto receive buffer (#375, 0.16.4).** On iDrive 7, the in-memory patch (`preload/wocpatch.c`) now also wraps `setsockopt`, so Android Auto's phone connection keeps TCP receive autotuning. It takes effect the next time Android Auto starts.
+- **Save logs for audio glitches (#383, 0.16.5 and cluster-render 0.9.5).**
+  - The `woc-journal` daemon has a new sampler (`daemon/src/sampler.rs`). Once a second it writes the cluster stream, the Wi-Fi interfaces, the map state (from `status.json`), cluster-render's upload (from the new `/run/cluster-render/counters.txt`) and the CPU time of the audio and projection threads to `samples.log`, in RAM only.
+  - `patchd.js` keeps DLT tracing on during a wireless CarPlay or Android Auto session (`projection.js`, `followSync`), raises only that app's Cinemo contexts to INFO, and keeps their audio lines for Save logs. dlt-receive now runs only while that follow or a capture window is open.
+  - `map_feeds.cpp` adds a `pictures:` line to the map's report.
 
 What the port needed: only the pin and the version numbers. `fullview-patch.js` is unchanged.
 
 What needed no change:
 
-- Every snippet still matches. Upstream changed `carplay_patch.js`, `carplay_locate.js` and `patchd.js` around the patch's anchors (`resFor`, `resState`, `SHOWUI_URL`, `planArgs`, the `keep` line), not in them.
-- The `fps` edit is separate from the `res` edit that `COCKPIT_PROPORTIONAL_MM` adjusts. `resState` still reads the patched 207x92 mm as ours, so the patch report counts `res` as applied.
-- `patchd.js` now matches the patchers' status lines from the start of a line only. The patch's helpers don't read status output.
-- `status.json`'s fields are unchanged.
+- Every snippet still matches. In the files the patch edits, upstream changed `Makefile` (a new `projection` node test, a preload test library), `patchd.js` (the DLT follow) and `component.json` (the new `projection.js`), away from the patch's anchors.
+- `main.cpp`, `keys.cpp`, `waze-on-cluster.conf`, `card_choice.h` and `guided_card.h` are unchanged, so `someip_active()` and the Waze extractor mean the same as before.
+- `status.json`'s fields and cluster-render's `status.txt` and protocol are unchanged. `counters.txt` is a new file beside `status.txt`; Cockpit+ does not read it. The new sampler reads `status.json` as JSON, so the patch's extra fields do no harm.
 - Upstream's CI dependencies (Node 22.12.0, the GL libraries, Rust from `rust-toolchain.toml`) and its release tooling are unchanged.
 
 Validated with `validate-docker.sh --with-mgu-render` on the patched tree:
 
-- Upstream's `make test` passes for `cluster-render` and `waze-on-cluster`.
+- Upstream's `make test` passes for `cluster-render` and `waze-on-cluster`, including the new `projection` test.
 - The release build passes. The built versions and `requires` match `COCKPIT_PACKAGE_VERSIONS`, and the `waze-on-cluster` binary contains the Waze extractor.
 - `mgu-render` 0.6.33 builds.
+- The script's extractor check failed at first although the extractor was in. It piped `tar` into `grep -q`, and under `pipefail` tar's broken pipe failed the check. It now extracts the binary to a file first.
 
 Still to check:
 
 - **In the car:**
-  - The cluster map should move as smoothly as before. The cluster shows at most 30 frames a second anyway. The cap takes effect the next time CarPlay or Android Auto starts.
-  - With 0.16, the Maps on cluster turn card can show manoeuvres when the cluster's central display area is Off. If it appears next to Cockpit+'s turn card, set its Turn card option to Off.
+  - CarPlay and Android Auto audio and the cluster map should be as smooth as before. During a wireless session the head unit now keeps DLT tracing on, with the CarPlay or Android Auto app's media logs at INFO.
+  - Android Auto's main and cluster map should keep up better while panning (iDrive 7, from the next Android Auto start).
+  - Maps on cluster's Save logs should now include `samples.log` and the `audio` lines in `patchd-logs.json`.
 
 ### Checking a new upstream commit
 
@@ -259,13 +264,13 @@ The same by hand:
 ```sh
 git clone https://github.com/robertnisipeanu/idrive-apps.git /tmp/idrive-apps
 git clone https://github.com/robertnisipeanu/mgu-store.git /tmp/mgu-store
-git -C /tmp/idrive-apps log --oneline 585571d..HEAD           # commits since the pin
-git -C /tmp/idrive-apps diff --stat 585571d HEAD -- native/cluster-render native/waze-on-cluster apps/robertn_waze_cluster
+git -C /tmp/idrive-apps log --oneline 8890f56..HEAD           # commits since the pin
+git -C /tmp/idrive-apps diff --stat 8890f56 HEAD -- native/cluster-render native/waze-on-cluster apps/robertn_waze_cluster
 git -C /tmp/mgu-store diff --stat 272ab8f HEAD -- native/mgu-render release
 node native/fullview-patch.js --idrive-apps /tmp/idrive-apps --mgu-store /tmp/mgu-store  # stops at the first snippet that moved
 ```
 
-Replace `585571d` and `272ab8f` with the current `idriveAppsCommit` and `mguStoreCommit` after a port.
+Replace `8890f56` and `272ab8f` with the current `idriveAppsCommit` and `mguStoreCommit` after a port.
 
 ## Redoing this comparison
 

@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.9.33
+
+- **`waze-on-cluster` updated** to 2.9.11 (upstream 0.16.5):
+  - On iDrive 7, Android Auto's phone connection can grow its receive buffer with the traffic, so the main and cluster map video and the audio keep up while the map pans. It takes effect the next time Android Auto starts.
+  - Maps on cluster's **Save logs** now helps track down CarPlay and Android Auto audio glitches. It keeps a once-a-second record of the last hour or so (the cluster stream, the car's Wi-Fi, the map and the CPU use of the audio and projection processes), and CarPlay's and Android Auto's own lines about audio dropouts. This record is kept in memory only, never on the head unit's storage.
+  - While a wireless CarPlay or Android Auto session runs, the head unit's log tracing stays on, and only that app's media-player logs are made more detailed. They go back to normal 25 seconds after the session ends.
+  - The shutdown checks for CarPlay and Android Auto run together and wait at most half a second.
+- **`cluster-render` updated** to 2.9.11 (upstream 0.9.5): it writes a small `counters.txt` with what it has uploaded since the start, for Maps on cluster's Save logs.
+- The other packages are unchanged.
+- **To check in the car:** CarPlay and Android Auto audio and the cluster map should be as smooth as before, and Android Auto's map should keep up better while panning.
+
+### Package versions in v0.9.33
+
+- `id7_cockpit_plus`: **0.9.33**
+- `cluster-render`: **2.9.11**
+- `waze-on-cluster`: **2.9.11**
+- `robertn_waze_cluster`: **0.6.19**
+- `cockpit-fullview`: **1.1.0**
+- `mgu-render`: **0.6.33**
+
 ## v0.9.32
 
 - **FullView now starts with the car.** Before, the map could stay at the stock size from Maps on cluster until something was drawn over it, such as a tire pressure warning. This happened when no Cockpit+ widget covered the map area at startup, for example with the right widget's Trip and Media pages turned off. It also affected `bmw-apps/cockpit-plus-pl` and Hyperionism.

@@ -174,7 +174,11 @@ EOF
     then :; else FAILED=1; fi
     WOC_TGZ="$IDRIVE/release/out/waze-on-cluster@$(js COCKPIT_PACKAGE_VERSIONS.wazeOnCluster).tgz"
     WOC_BIN=$(tar -tzf "$WOC_TGZ" | grep -E '(^|/)waze-on-cluster$' | head -1 || true)
-    if [ -n "$WOC_BIN" ] && tar -xzOf "$WOC_TGZ" "$WOC_BIN" | LC_ALL=C grep -aq 'waze_nav.json'; then
+    # Extracted to a file first: piped into `grep -q`, which stops at the
+    # first match, tar can die of SIGPIPE and pipefail fails the check.
+    WOC_BIN_FILE="$WORK/tmp/waze-on-cluster.bin"
+    if [ -n "$WOC_BIN" ] && tar -xzOf "$WOC_TGZ" "$WOC_BIN" > "$WOC_BIN_FILE" &&
+       LC_ALL=C grep -aq 'waze_nav.json' "$WOC_BIN_FILE"; then
       result "ok   waze-on-cluster binary ($WOC_BIN) writes waze_nav.json: the Waze extractor is in"
     else
       FAILED=1
