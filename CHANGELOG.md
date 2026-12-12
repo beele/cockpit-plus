@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **FullView now starts with the car.** Before, the map could stay at the stock size from Maps on cluster until something was drawn over it, such as a tire pressure warning. This happened when no Cockpit+ widget covered the map area at startup, for example with the right widget's Trip and Media pages turned off. It also affected `bmw-apps/cockpit-plus-pl` and Hyperionism.
+- With the right widget blank and the speed readout off, the map no longer drops back to the stock size.
+
 ## v0.9.31 (English fork)
 
 - **New version number:** 0.9.31, so MGU Store offers it as an update over the Polish 0.9.30 from `bmw-apps/cockpit-plus-pl`. Install it from the `beele/cockpit-plus` source.

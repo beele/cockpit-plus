@@ -21,7 +21,19 @@ Comparison made on 2026-12-11. The commands at the end show how to redo it.
 
 ## Compared with bmw-apps/cockpit-plus-pl
 
-Apart from the native component update, every difference is a language change or a release change. Features are identical to bmw-apps v0.9.30.
+Apart from the native component update and the [FullView startup fix](#fullview-startup-fix), every difference is a language change or a release change. Features are identical to bmw-apps v0.9.30.
+
+### FullView startup fix
+
+Not yet released. bmw-apps and Hyperionism both have this bug.
+
+- **The bug:**
+  - cluster-render keeps a host from layers live only while the hosting client has a visible layer over the host rect (`host_eligibility()` in `compositor.cpp`, PROTOCOL.md "Hosting from layers").
+  - Cockpit+'s only default layers inside its rect (`144,76 1632x540`) are the right widget and the speed readout.
+  - With the right widget blank, the host waits, and the speed readout on Auto stays hidden until the hosted map is live. Neither ever starts, so the map stays on waze-on-cluster's stock `0x100` slot until something else (an alert) draws there.
+- **The fix:** `overlay_renderer.js` adds `host_anchor`, a transparent 16x16 panel layer in the middle of the rect. It sits at z 1, below every other panel layer, and is shown only in `fullview_dials`.
+- **Tests:** a new test in `test/run_tests.js` drives the renderer against a fake cluster-render that applies the real eligibility rule. The older FullView tests answer every `host` with `live`, so they could not catch this.
+- **When merging from bmw-apps:** keep `host_anchor` and the test.
 
 ### Language
 

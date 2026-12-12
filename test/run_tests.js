@@ -3597,6 +3597,129 @@ function inBox(x, y, box) {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
+    /* 30b. FullView host goes live at startup without any widget over the map */
+    await test('FullView host anchor keeps the map hosted when no widget covers the host rect (startup, blank right widget, speed auto/off)', async () => {
+        // cluster-render's rule (compositor.cpp host_eligibility): a host from layers is live only while
+        // one of the client's visible layers that has its pixels overlaps the host rect.
+        class RuleCR extends EventEmitter {
+            constructor() {
+                super();
+                this._n = 1;
+                this.targets = 'map:1088x480,panel:1920x720,hud:800x480';
+                this.hostMask = true; this.hostLayers = true; this.texts = false;
+                this.L = new Map();
+                this.lh = null;
+                this.state = ''; this.reason = '';
+            }
+            connect() { setImmediate(() => { this.emit('ready'); this._eval(); }); }
+            close() {}
+            image(o) {
+                const ref = this._n++;
+                this.L.set(ref, { target: o.target, x: o.x, y: o.y, w: o.w, h: o.h, z: o.z, visible: o.visible !== false, px: null });
+                this._eval();
+                return ref;
+            }
+            pixels(ref, rects, buf) { const l = this.L.get(ref); if (l) l.px = Buffer.from(buf); this._eval(); return true; }
+            set(ref, o) { const l = this.L.get(ref); if (l) { Object.assign(l, o); this._eval(); } }
+            drop(ref) { this.L.delete(ref); this._eval(); }
+            host(into, o) { this.lh = Object.assign({ into }, o); this.state = ''; this.reason = ''; this._eval(); }
+            unhost() { this.lh = null; this.state = ''; setImmediate(() => this.emit('host', 'map', { into: '' })); }
+            _eval() {
+                const h = this.lh;
+                if (!h) return;
+                const over = Array.from(this.L.values()).some((l) => l.target === h.into && l.visible && l.px &&
+                    l.x < h.x + h.w && h.x < l.x + l.w && l.y < h.y + h.h && h.y < l.y + l.h);
+                const st = over ? 'live' : 'waiting';
+                const why = over ? '' : 'no layer of the client is drawn over its rect on ' + h.into;
+                if (st === this.state && why === this.reason) return;
+                this.state = st; this.reason = why;
+                setImmediate(() => {
+                    this.emit('hosting', 'map', { state: st, reason: why, into: h.into });
+                    this.emit('host', 'map', { into: st === 'live' ? h.into : '' });
+                });
+            }
+        }
+
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fullview-host-anchor-test-'));
+        const confDir = path.join(tmpDir, 'conf');
+        fs.mkdirSync(confDir);
+        const wazeFile = path.join(tmpDir, 'waze-status.json');
+        const ticks = async (n) => { for (let i = 0; i < n; i++) await new Promise((res) => setImmediate(res)); };
+        const parkedPhev = (previewAlert) => ({
+            units: unitsMod.METRIC_PRESET,
+            profile: { vehicleType: 'phev', engineOn: true, mode: 'ev', isEv: true, isCold: false, alert: null },
+            efficiency: { evKmPerKwh: 6.1 },
+            telemetry: { speedKmh: 0, rpm: 0, stage: 'P', program: 'D', gear: 0, soc: 64, battTempC: 24 },
+            previewAlert: previewAlert || null,
+        });
+
+        async function boot(settings) {
+            fs.writeFileSync(wazeFile, JSON.stringify({ state: 'idle', target: 'map' }));   // CarPlay not up yet
+            const r = new OverlayRenderer({ ClusterRender: RuleCR, confDir, crStatusPath: path.join(tmpDir, 'cr.txt'), wazeStatusPath: wazeFile, allowPanel: true });
+            r.connect();
+            await ticks(2);
+            let now = 1000;
+            r.frames = async (n, alert) => {
+                for (let i = 0; i < n; i++) { now += 600; r.render(parkedPhev(alert), settings, now); await ticks(2); }
+            };
+            return r;
+        }
+
+        // 1. Right widget blank (Trip & Media pages off), speed auto: the map is hosted from startup.
+        const blank = { enabled: true, widgetMedia: false, widgetTrip: false };
+        const r1 = await boot(blank);
+        await r1.frames(3);
+        assert.strictEqual(r1.lastSummary.rightWidgetPage, 'off');
+        assert.strictEqual(r1.cr.state, 'live', 'host must go live with nothing but the anchor over the rect (' + r1.cr.reason + ')');
+        assert.strictEqual(r1.lastSummary.mapHostedInto, 'panel');
+        assert.strictEqual(r1.lastSummary.showClusterSpeed, false, 'cold-boot guard: no redrawn speed before waze-on-cluster shows a map');
+
+        const anchor = r1.layers.host_anchor;
+        assert(anchor && anchor.target === 'panel' && anchor.visible, 'host_anchor must be a visible panel layer in fullview_dials');
+        const sent = r1.cr.L.get(anchor.ref);
+        const hostRect = r1._fullviewHostRect();
+        assert(sent.x >= hostRect.x && sent.x + sent.w <= hostRect.x + hostRect.w && sent.y >= hostRect.y && sent.y + sent.h <= hostRect.y + hostRect.h,
+            'host_anchor must lie inside the host rect');
+        assert(sent.px && sent.px.every((b) => b === 0), 'host_anchor must be fully transparent');
+        const otherPanelZ = Array.from(r1.cr.L.values()).filter((l) => l !== sent && l.target === 'panel').map((l) => l.z);
+        assert(otherPanelZ.every((z) => z > sent.z), 'host_anchor must be below every other panel layer, so the map stays under all widgets');
+
+        fs.writeFileSync(wazeFile, JSON.stringify({ state: 'showing', target: 'map' }));
+        await r1.frames(2);
+        assert.strictEqual(r1.lastSummary.showClusterSpeed, true, 'auto speed must show once the hosted map is live');
+        const uploads = r1.cr.L.get(anchor.ref).px;
+        await r1.frames(2);
+        assert.strictEqual(r1.cr.L.get(anchor.ref).px, uploads, 'unchanged host_anchor must not be uploaded again');
+
+        // A demo alert opens and closes the right widget: the map stays hosted throughout.
+        await r1.frames(2, { seq: 1, id: 'tpms', severity: 'amber', label: 'Tyre pressure', hudText: 'Tyre pressure' });
+        assert.strictEqual(r1.lastSummary.rightWidgetPage, 'tpms');
+        await r1.frames(2);
+        assert.strictEqual(r1.lastSummary.rightWidgetPage, 'off');
+        assert.strictEqual(r1.cr.state, 'live');
+
+        // 2. Modes that don't host the map hide the anchor.
+        await r1.frames(2);
+        r1.render(parkedPhev(), Object.assign({}, blank, { mapHostMode: 'center_panel' }), 99000);
+        assert.strictEqual(r1.layers.host_anchor.visible, false, 'center_panel must hide host_anchor');
+        r1.render(parkedPhev(), Object.assign({}, blank, { mapHostMode: 'native' }), 99600);
+        assert.strictEqual(r1.layers.host_anchor.visible, false, 'pure stock mode must hide host_anchor');
+        r1.render(parkedPhev(), blank, 100200);
+        assert.strictEqual(r1.layers.host_anchor.visible, true, 'back in fullview_dials the anchor returns');
+        r1.close();
+
+        // 3. Blank right widget with the speed readout off: nothing else ever covers the rect.
+        const r2 = await boot(Object.assign({}, blank, { clusterSpeedOverlay: 'off' }));
+        fs.writeFileSync(wazeFile, JSON.stringify({ state: 'showing', target: 'map' }));
+        await r2.frames(3);
+        assert.strictEqual(r2.lastSummary.showClusterSpeed, false);
+        assert.strictEqual(r2.cr.state, 'live', 'host must stay live with the speed readout off and the right widget blank');
+        assert.strictEqual(r2.lastSummary.mapHostedInto, 'panel');
+        r2.close();
+
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
     /* 31. Auto Vehicle Detection (BEV / PHEV / ICE) + Adaptive M-Cluster Anti-Blackbox + Independent gearNudgeX */
     await test('Auto BEV/PHEV/ICE detection & adaptive MDrive anti-blackbox protect GEAR_WIN across variants', () => {
         const vp = new VehicleProfile();

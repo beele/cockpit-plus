@@ -272,11 +272,17 @@ const MAP_RIGHT_RECT = { x: 680, y: 374, w: 228, h: 74 };
 // Slot 0x100 (1088x480) Pure Native mode navigation cards (centered at x=544, contend: false)
 const MAP_TURN_CARD_BASE = { x: 354, y: 12, w: 380, h: 90 };
 const MAP_ETA_PILL_BASE = { x: 364, y: 422, w: 360, h: 44 };
+// Transparent panel layer in the middle of the FullView host rect (144,76 1632x540). cluster-render
+// keeps a host from layers live only while the hosting client has a visible layer over its rect
+// (PROTOCOL.md "Hosting from layers"); this one keeps the map hosted whatever widgets are shown.
+const HOST_ANCHOR_RECT = { x: 952, y: 338, w: 16, h: 16 };
+const HOST_ANCHOR_Z = 1;
 
 const CLUSTER_LAYER_NAMES = ['below_speed', 'gear_d', 'brake_rail', 'corner_left', 'corner_right'];
 const PANEL_ALL_LAYERS = [
     'below_speed', 'gear_d', 'gear_badge', 'cabin_temp', 'brake_rail', 'corner_left', 'corner_right',
     'hv_soc_gauge', 'right_widget', 'speed', 'nav_top_scrim', 'nav_bot_scrim', 'guidance_turn_card', 'eta_pill',
+    'host_anchor',
 ];
 const MAP_LAYER_NAMES = ['map_speed', 'map_left', 'map_right'];
 const MAP_NAV_LAYER_NAMES = ['map_turn_card', 'map_eta_pill'];
@@ -1639,6 +1645,18 @@ class OverlayRenderer {
 
         // 1. CLUSTER PANEL LAYERS (slot 0x203)
         if (panelAllowed) {
+            // 1-0. FullView host anchor. Without a visible layer of ours over the host rect, cluster-render
+            // leaves the host waiting and waze-on-cluster stays on its stock 0x100 slot. At startup nothing
+            // else may cover the rect: the right widget can be blank, and the auto speed readout waits for
+            // the hosted map, so the map stayed at stock size until something (an alert) drew there.
+            if (this.hostModeActive === 'fullview_dials') {
+                this._ensureOrLocal('host_anchor', Object.assign({ target: 'panel', visible: true, z: HOST_ANCHOR_Z }, HOST_ANCHOR_RECT));
+                this._setVisible('host_anchor', true);
+                this._upload('host_anchor');
+            } else {
+                this._setVisible('host_anchor', false);
+            }
+
             // 1a. Zone 1: Below Speed Indicator (392..606, 445..529; clear gap under speed & above traffic light sign)
             if (showBelowSpeed) {
                 const bsRect = resolveWidgetRect(layoutState, 'below_speed', BELOW_SPEED_BASE, cx, cy, {
