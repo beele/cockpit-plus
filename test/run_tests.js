@@ -4523,13 +4523,129 @@ function inBox(x, y, box) {
         const mt6 = new MediaTracker();
         mt6.feedHmiMetadata({ firstLineText: 'Song 6', firstLineType: 3, secondLineText: 'Artist 6', secondLineType: 1, trackId: 6 }, Date.now());
         assert.strictEqual(mt6.feedHmiCoverArt({ coverArtId: 6, totalSize: iconPng.length, offset: 0, coverArt: iconPng }, true, false), true);
-        const seqBefore = mt6._decodeSeq;
+        const seqBefore = mt6._mediaDecode.seq;
         const coverIdBefore = mt6.cover.id;
         assert.strictEqual(mt6.feedHmiCoverArt({ coverArtId: 60, totalSize: iconPng.length, offset: 16, coverArt: iconPng.slice(16) }, true, false), false, 'Orphaned trailing chunk must be rejected');
         assert.strictEqual(mt6.feedHmiCoverArt({ coverArtId: 61, totalSize: 64, offset: 0, coverArt: Buffer.alloc(64, 0x00) }, true, false), false, 'Non-JPEG/PNG garbage buffer must be rejected');
-        assert.strictEqual(mt6._decodeSeq, seqBefore, 'Rejected orphan/garbage packets must not bump _decodeSeq');
+        assert.strictEqual(mt6._mediaDecode.seq, seqBefore, 'Rejected orphan/garbage packets must not bump the media decode sequence');
         assert.strictEqual(mt6.cover.id, coverIdBefore, 'Existing cover must remain intact after orphan/garbage packets');
         mt6.stop();
+    });
+
+    /* 36b. Android Auto cover files vs late HMI signals; radio pictures kept apart from media art */
+    await test('AA cover file survives a late HMI track change + empty HMI cover, stale art never shows, radio pictures stay on the radio card', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-aa-cover-'));
+        const makePng = (hex) => { const cv = new Canvas(64, 64); cv.clear(hex); return cv.png(); };
+        const writeCover = (name, hex) => { const p = path.join(tmpDir, name); fs.writeFileSync(p, makePng(hex)); return p; };
+        const blue = writeCover('blue.png', '#1d4ed8');
+        const red = writeCover('red.png', '#dc2626');
+        const isBlue = (c) => Boolean(c && c.d[2] > c.d[0]);
+        const isRed = (c) => Boolean(c && c.d[0] > c.d[2]);
+        const waitFor = async (cond) => {
+            const end = Date.now() + 2000;
+            while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
+        };
+        const settle = () => new Promise((r) => setTimeout(r, 150));
+        const aa = (mt, song, artist, art, dur) => mt.feedAapMetadata({
+            songName: song, artistName: artist, albumName: artist + ' LP', albumArtPath: art || '', durationInSeconds: dur,
+        }, Date.now());
+        const hmiMeta = (mt, song, artist) => mt.feedHmiMetadata({ firstLineText: song, firstLineType: 3, secondLineText: artist, secondLineType: 1 }, Date.now());
+        // Pretend the art arrived 3 s ago, so a track change reported now is past the 1.2 s window
+        const backdate = (mt) => { mt._coverUpdatedAt = Date.now() - 3000; mt._lastTrackChangeAt = Date.now() - 3000; };
+
+        // 1. Spotify on AA: AA's metadata loads song 2's cover file; the HMI reports the same change
+        //    more than 1.2 s later and then sends an empty cover. The art must stay.
+        const mt1 = new MediaTracker();
+        mt1.feedAapPlaybackStatus({ mediaState: 2, playbackSeconds: 10 }, Date.now());
+        aa(mt1, 'Song 1', 'Artist 1', blue, 200);
+        hmiMeta(mt1, 'Song 1', 'Artist 1');
+        await waitFor(() => isBlue(mt1.cover));
+        aa(mt1, 'Song 2', 'Artist 2', red, 180);
+        await waitFor(() => isRed(mt1.cover));
+        assert(isRed(mt1.cover), 'AA cover file for song 2 must load');
+        backdate(mt1);
+        hmiMeta(mt1, 'Song 2', 'Artist 2');
+        assert.strictEqual(mt1._coverPending, false, 'A late HMI report of the same track change must not mark the AA art pending');
+        mt1.feedHmiCoverArt({ totalSize: 0, coverArt: [] }, true, false);
+        assert.strictEqual(mt1._coverClearAt, 0, 'An empty HMI cover must not arm a clear of the AA art for the current track');
+        assert(isRed(mt1.snapshot(Date.now() + 6000, false).cover), 'AA art must still show after the 5 s grace');
+
+        // Once AA is no longer playing, a new HMI track without art still drops the AA art
+        mt1.feedAapPlaybackStatus({ mediaState: 3 }, Date.now());
+        backdate(mt1);
+        hmiMeta(mt1, 'BT Song', 'BT Artist');
+        assert.strictEqual(mt1._coverPending, true, 'A new track on another source must mark the art pending');
+        mt1.feedHmiCoverArt({ totalSize: 0, coverArt: [] }, true, false);
+        assert.strictEqual(mt1.snapshot(Date.now() + 6000, false).cover, null, 'AA art must not stay on another source\'s track without art');
+        mt1.stop();
+
+        // 2. AA moves to a track and names no cover file: the previous track's art goes after the grace
+        const mt2 = new MediaTracker();
+        mt2.feedAapPlaybackStatus({ mediaState: 2 }, Date.now());
+        aa(mt2, 'Song 1', 'Artist 1', blue, 200);
+        await waitFor(() => isBlue(mt2.cover));
+        aa(mt2, 'Song 2', 'Artist 2', '', 180);
+        assert(mt2._coverClearAt > 0, 'AA track without a cover file must arm a clear of the previous art');
+        assert.strictEqual(mt2.snapshot(Date.now() + 6000, false).cover, null, 'Previous track\'s AA art must not stay on the new track');
+        mt2.stop();
+
+        // 3. A cover file read that finishes after AA moved to another track is thrown away
+        const mt3 = new MediaTracker();
+        mt3.feedAapPlaybackStatus({ mediaState: 2 }, Date.now());
+        aa(mt3, 'Song 1', 'Artist 1', blue, 200);
+        aa(mt3, 'Song 2', 'Artist 2', '', 180); // before song 1's file has been read
+        await settle();
+        assert.strictEqual(mt3.cover, null, 'Song 1\'s art must not land on song 2');
+        mt3.stop();
+
+        // 4. A station picture while AA plays never replaces the AA art, and shows only for its own station
+        const mt4 = new MediaTracker();
+        mt4.feedAapPlaybackStatus({ mediaState: 2 }, Date.now());
+        aa(mt4, 'Song 1', 'Artist 1', red, 200);
+        await waitFor(() => isRed(mt4.cover));
+        mt4.feedTunerStation({
+            stationListEntry: { waveBand: 'DAB', stationShortName: 'StuBru', frequencyKhz: 223936 },
+            radioTextName: 'On air',
+            pictureSlideShow: { data: makePng('#1d4ed8') },
+        }, Date.now(), true);
+        const aaSnap = mt4.snapshot(Date.now(), false);
+        assert.strictEqual(aaSnap.source, 'Android Auto');
+        assert(isRed(aaSnap.cover), 'A background station picture must not replace the AA art');
+        mt4.feedAapPlaybackStatus({ mediaState: 1 }, Date.now()); // AA stops: the radio card shows
+        const stuSnap = mt4.snapshot(Date.now(), false);
+        assert.strictEqual(stuSnap.source, 'Radio DAB');
+        assert(isBlue(stuSnap.cover), 'The station\'s own picture must show on the radio card');
+        // The long name arriving later is still the same station
+        mt4.feedTunerStation({
+            stationListEntry: { waveBand: 'DAB', stationShortName: 'StuBru', stationLongName: 'Studio Brussel', frequencyKhz: 223936 },
+            radioTextName: 'On air',
+        }, Date.now(), true);
+        assert(isBlue(mt4.snapshot(Date.now(), false).cover), 'The picture must stay when the same station\'s long name arrives');
+        // Another station on the same DAB ensemble, without a picture: no art rather than the previous station's
+        mt4.feedTunerStation({
+            stationListEntry: { waveBand: 'DAB', stationShortName: 'MNM', stationLongName: 'MNM', frequencyKhz: 223936 },
+            radioTextName: 'Hits',
+        }, Date.now(), true);
+        const mnmSnap = mt4.snapshot(Date.now(), false);
+        assert.strictEqual(mnmSnap.title, 'MNM');
+        assert.strictEqual(mnmSnap.cover, null, 'The previous station\'s picture must not show for another station');
+        mt4.stop();
+
+        // 5. AA art that could not be read at first is read again by the cover retries
+        const mt5 = new MediaTracker();
+        mt5.feedAapPlaybackStatus({ mediaState: 2 }, Date.now());
+        const late = path.join(tmpDir, 'late.png');
+        aa(mt5, 'Song 1', 'Artist 1', late, 200);
+        await settle(); // the file is not there yet
+        assert.strictEqual(mt5.cover, null);
+        mt5._cancelCoverTimers(); // as if the read's own one-off retry had run out as well
+        fs.writeFileSync(late, makePng('#dc2626'));
+        mt5._queryCoverArtNow();
+        await waitFor(() => isRed(mt5.cover));
+        assert(isRed(mt5.cover), 'The cover retry must read the AA cover file again');
+        mt5.stop();
+
+        fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
     /* 37. Next-release UX improvements: odoFontSize, dynamic ResetLogic trip mode label, flicker-free BC switch */

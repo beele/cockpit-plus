@@ -21,7 +21,7 @@ Comparison made on 2026-12-11. The native components and bmw-apps were checked a
 
 ## Compared with bmw-apps/cockpit-plus-pl
 
-Apart from the native component update and the [FullView startup fix](#fullview-startup-fix), every difference is a language change or a release change. Features are identical to bmw-apps v0.9.30.
+Apart from the native component update, the [FullView startup fix](#fullview-startup-fix) and the [media cover fix](#media-cover-fix), every difference is a language change or a release change. Features are identical to bmw-apps v0.9.30.
 
 ### FullView startup fix
 
@@ -34,6 +34,21 @@ New in v0.9.32. bmw-apps and Hyperionism both have this bug.
 - **The fix:** `overlay_renderer.js` adds `host_anchor`, a transparent 16x16 panel layer in the middle of the rect. It sits at z 1, below every other panel layer, and is shown only in `fullview_dials`.
 - **Tests:** a new test in `test/run_tests.js` drives the renderer against a fake cluster-render that applies the real eligibility rule. The older FullView tests answer every `host` with `live`, so they could not catch this.
 - **When merging from bmw-apps:** keep `host_anchor` and the test.
+
+### Media cover fix
+
+Not released yet. bmw-apps and Hyperionism both have these bugs.
+
+- **The bugs:**
+  - With Android Auto, the art comes from the cover file named in AA's metadata (`albumArtPath`). The HMI often reports the same track change more than 1.2 s later. That marked the art as still pending, and the HMI's empty `coverArt` then cleared it 5 s later. Nothing read the file again, so the media card showed the placeholder until the next track.
+  - Media and radio art shared one slot. A station picture the tuner sent in the background replaced the media art, which the media card then hid as radio art.
+- **The fix,** all in `media_tracker.js`:
+  - Each MediaPlayer counts its track changes (`trackGen`). While a player plays, art loaded from its cover file for its current track is not marked pending by other signals (`_fileCoverIsCurrent()`).
+  - A cover file read that finishes after the player moved to another track is dropped. When the player moves to a track without a cover file, its previous art is cleared after the usual 5 s grace.
+  - The cover retries also read the playing player's cover file again, not only the HMI's `coverArt`.
+  - Radio pictures have their own slot (`radioCover`) and show only for the station they were sent for (`sameRadioStation()`).
+- **Tests:** a new test in `test/run_tests.js` covers each case with real cover files.
+- **When merging from bmw-apps:** keep these changes and the test.
 
 ### Language
 

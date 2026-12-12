@@ -155,6 +155,17 @@ function parseTunerStation(v) {
     };
 }
 
+// Whether two parsed tuner updates are the same station, so a picture sent for one may be shown for
+// the other. Names are compared when both updates carry them (a station's long name can arrive after
+// its short one); without names, the frequency identifies an FM/AM station, but not a DAB station,
+// because one DAB ensemble frequency carries many stations.
+function sameRadioStation(a, b) {
+    if (!a || !b || a.source !== b.source || a.freqText !== b.freqText) return false;
+    if (a.longName && b.longName) return a.longName === b.longName;
+    if (a.shortName && b.shortName) return a.shortName === b.shortName;
+    return a.source !== 'Radio DAB';
+}
+
 function fnv1aHex(buf) {
     if (!buf || !buf.length) return 'empty';
     let h = 2166136261;
@@ -587,9 +598,15 @@ class MediaTracker {
         this._hmiProgAdvAt = 0;
         this._hmiProgAdvCount = 0;
         this._hmiProgStallSince = 0;
-        this.cover = null; // { w, h, d, accent, id }
+        // Media and radio art are kept apart: a station picture the tuner sends in the background
+        // must never replace the art of the track that is playing.
+        this.cover = null; // media art: { w, h, d, accent, id }
         this.coverRev = 0;
-        this._coverOrigin = 'media';
+        this._coverFile = null; // { inst, path, gen } when the media art came from a MediaPlayer's cover file
+        this.radioCover = null;
+        this.radioCoverRev = 0;
+        this._radioCoverStation = null; // the station (parsed) the radio picture was sent for
+        this._coverRevSeq = 0; // shared, so media and radio never hand out the same revision
         this.coverCache = []; // [{ key, cover }] (keyed strictly by image byte FNV-1a hash!)
         this._coverUpdatedAt = 0;
         this._coverClearAt = 0;
@@ -599,13 +616,13 @@ class MediaTracker {
         this._hmiEmptySince = 0;
         this._everActive = false;
         this._chunkState = null; // { id, totalSize, buf, written }
-        this._decodeTimer = null;
+        this._mediaDecode = { seq: 0, timer: null };
+        this._radioDecode = { seq: 0, timer: null };
         this._coverRefetchTimer = null;
         this._coverRefetchTimer2 = null;
         this._coverRefetchTimer3 = null;
         this._coverFileRetryTimer = null;
         this._hmiEmptyRefetchTimer = null;
-        this._decodeSeq = 0;
         this._coverFileSeq = 0;
         this._hmiSub = null;
         this._mpSub = null;
@@ -686,6 +703,7 @@ class MediaTracker {
                 playing: null,
                 stateAt: 0,
                 updatedAt: 0,
+                trackGen: 0, // goes up each time this player reports a new track
             };
             this._mpInstances[inst] = slot;
         }
@@ -734,7 +752,10 @@ class MediaTracker {
             this._coverUpdatedAt >= this._lastTrackChangeAt
         );
         this._lastTrackChangeAt = wallNow;
-        this._coverPending = !coverJustArrived;
+        // A late report of a track change the active player already announced (HMI metadata or
+        // progress often lags Android Auto's own metadata) must not throw out the art that player
+        // already delivered for its current track.
+        this._coverPending = !coverJustArrived && !this._fileCoverIsCurrent();
         if (this._coverPending && this.cover && this._lastEmptyCoverAt > 0 &&
             (wallNow - this._lastEmptyCoverAt) <= 1500 &&
             this._coverUpdatedAt < this._lastEmptyCoverAt && !this._coverClearAt) {
@@ -742,51 +763,91 @@ class MediaTracker {
         }
     }
 
-    _applyCoverBytes(_hintKey, buf, syncDecode, originTag) {
-        if (!buf || buf.length < 16 || buf.length > MAX_BYTES || !hasImageMagic(buf)) return false;
+    // True when the media art was loaded from the cover file that the playing MediaPlayer names for
+    // its current track: that player's own word on the art, which no other signal should undo.
+    _fileCoverIsCurrent() {
+        const f = this._coverFile;
+        if (!this.cover || !f) return false;
+        const slot = this._mpInstances[f.inst];
+        return Boolean(slot && slot.playing === true && slot.trackGen === f.gen &&
+            slot.meta && slot.meta.coverFile === f.path && this._pickActiveMp() === slot);
+    }
+
+    // Turns image bytes into a cover thumbnail and hands it to apply(). The decode runs after the
+    // signal callback unless syncDecode; a newer image on the same channel wins over an older one
+    // that is still waiting, even when the newer one comes straight from the cache.
+    _decodeCover(chan, buf, syncDecode, apply) {
         // Key by FNV-1a byte hash + length so Int64 coverArtId objects or reused IDs NEVER collide!
         const key = fnv1aHex(buf);
-        const origin = originTag || (String(_hintKey || '').indexOf('radio:') === 0 ? 'radio' : 'media');
-        this._coverClearAt = 0;
-        this._coverPending = false;
-        this._cancelCoverTimers();
-        this._coverUpdatedAt = Date.now();
+        const seq = ++chan.seq;
+        if (chan.timer) {
+            clearTimeout(chan.timer);
+            chan.timer = null;
+        }
         const cached = this._cacheGet(key);
         if (cached) {
-            const changed = this.cover !== cached || this._coverOrigin !== origin;
-            this.cover = cached;
-            this._coverOrigin = origin;
-            if (changed) {
-                this.coverRev++;
-                this._notifyMediaChange('cover');
-            }
+            apply(cached);
             return true;
         }
-        const seq = ++this._decodeSeq;
-        if (this._decodeTimer) {
-            clearTimeout(this._decodeTimer);
-            this._decodeTimer = null;
-        }
         const runDecode = () => {
-            this._decodeTimer = null;
-            if (this._stopped || seq !== this._decodeSeq) return false;
+            chan.timer = null;
+            if (this._stopped || seq !== chan.seq) return false;
             const thumb = decodeCoverThumb(buf, COVER_SIDE);
             if (!thumb) return false;
             thumb.id = key;
             this._cachePut(key, thumb);
-            this.cover = thumb;
-            this._coverOrigin = origin;
-            this.coverRev++;
-            this._coverClearAt = 0;
-            this._coverPending = false;
-            this._coverUpdatedAt = Date.now();
-            this._notifyMediaChange('cover');
+            apply(thumb);
             return true;
         };
         if (syncDecode) return runDecode();
-        this._decodeTimer = setTimeout(runDecode, 60);
-        if (this._decodeTimer && typeof this._decodeTimer.unref === 'function') this._decodeTimer.unref();
+        chan.timer = setTimeout(runDecode, 60);
+        if (chan.timer && typeof chan.timer.unref === 'function') chan.timer.unref();
         return true;
+    }
+
+    // Media art, from HmiMediaState coverArt or a cover file. fileSrc ({ inst, path, gen }) is given
+    // only for a MediaPlayer's own cover file.
+    _applyCoverBytes(buf, syncDecode, fileSrc) {
+        if (!buf || buf.length < 16 || buf.length > MAX_BYTES || !hasImageMagic(buf)) return false;
+        this._coverClearAt = 0;
+        this._coverPending = false;
+        this._cancelCoverTimers();
+        this._coverUpdatedAt = Date.now();
+        return this._decodeCover(this._mediaDecode, buf, syncDecode, (thumb) => {
+            const changed = this.cover !== thumb;
+            this.cover = thumb;
+            this._coverFile = fileSrc || null;
+            this._coverClearAt = 0;
+            this._coverPending = false;
+            this._coverUpdatedAt = Date.now();
+            if (changed) {
+                this.coverRev = ++this._coverRevSeq;
+                this._notifyMediaChange('cover');
+            }
+        });
+    }
+
+    _applyRadioCoverBytes(buf, syncDecode, station) {
+        if (!buf || buf.length < 16 || buf.length > MAX_BYTES || !hasImageMagic(buf)) return false;
+        return this._decodeCover(this._radioDecode, buf, syncDecode, (thumb) => {
+            const changed = this.radioCover !== thumb || !sameRadioStation(this._radioCoverStation, station);
+            this.radioCover = thumb;
+            this._radioCoverStation = station;
+            if (changed) {
+                this.radioCoverRev = ++this._coverRevSeq;
+                this._notifyMediaChange('cover');
+            }
+        });
+    }
+
+    _clearRadioCover() {
+        if (this._radioDecode.timer) {
+            clearTimeout(this._radioDecode.timer);
+            this._radioDecode.timer = null;
+        }
+        this._radioDecode.seq++;
+        this.radioCover = null;
+        this._radioCoverStation = null;
     }
 
     _scheduleCoverRefetch() {
@@ -839,6 +900,12 @@ class MediaTracker {
     }
 
     _queryCoverArtNow() {
+        // A playing MediaPlayer that names a cover file (Android Auto) is asked again too: the HMI
+        // may have no art for its tracks at all.
+        const mp = this._pickActiveMp();
+        if (mp && mp.playing === true && mp.meta && mp.meta.coverFile) {
+            this._loadCoverFile(mp.meta.coverFile, false, mp.inst);
+        }
         const px = this._hmiSub && this._hmiSub.proxy;
         if (px && typeof px.getValue === 'function') {
             px.getValue('coverArt', 2500).then((v) => {
@@ -881,7 +948,8 @@ class MediaTracker {
         }
     }
 
-    _loadCoverFile(rawPath, allowRetry) {
+    // inst names the MediaPlayer whose metadata gave the path; leave it out for a path from the HMI.
+    _loadCoverFile(rawPath, allowRetry, inst) {
         const filePath = typeof rawPath === 'string' ? rawPath.replace(/^file:\/\//i, '').trim() : '';
         if (!filePath || filePath.length > 360 || filePath.indexOf('..') >= 0) return;
         const fseq = ++this._coverFileSeq;
@@ -889,13 +957,17 @@ class MediaTracker {
             clearTimeout(this._coverFileRetryTimer);
             this._coverFileRetryTimer = null;
         }
+        const slot = inst ? this._mpInstances[inst] : null;
+        const gen = slot ? slot.trackGen : -1;
+        // The player moved on to another track while the file was read: this art is not for it.
+        const stale = () => Boolean(slot && slot.trackGen !== gen);
         const onFail = () => {
-            if (!allowRetry || this._stopped || fseq !== this._coverFileSeq) return;
+            if (!allowRetry || this._stopped || fseq !== this._coverFileSeq || stale()) return;
             this._scheduleCoverRefetch();
             this._coverFileRetryTimer = setTimeout(() => {
                 this._coverFileRetryTimer = null;
-                if (!this._stopped && fseq === this._coverFileSeq) {
-                    this._loadCoverFile(filePath, false);
+                if (!this._stopped && fseq === this._coverFileSeq && !stale()) {
+                    this._loadCoverFile(rawPath, false, inst);
                 }
             }, 700);
             if (this._coverFileRetryTimer && typeof this._coverFileRetryTimer.unref === 'function') {
@@ -912,7 +984,9 @@ class MediaTracker {
                     onFail();
                     return;
                 }
-                const ok = this._applyCoverBytes('file:' + filePath, buf, true, 'media');
+                if (stale()) return;
+                const fileSrc = slot ? { inst, path: rawPath, gen } : null; // path as the metadata gave it
+                const ok = this._applyCoverBytes(buf, true, fileSrc);
                 if (!ok) onFail();
             });
         });
@@ -1097,7 +1171,7 @@ class MediaTracker {
         if (offset === 0 && chunk.length >= totalSize) {
             this._chunkState = null;
             const full = chunk.length === totalSize ? chunk : chunk.slice(0, totalSize);
-            return this._applyCoverBytes(cid, full, Boolean(syncDecode));
+            return this._applyCoverBytes(full, Boolean(syncDecode));
         }
 
         // Multi-chunk CoverArt reassembly: require chunk 0 to start, reject orphaned/gapped trailing chunks
@@ -1120,7 +1194,7 @@ class MediaTracker {
         if (st.written >= st.totalSize) {
             const doneBuf = st.buf;
             this._chunkState = null;
-            return this._applyCoverBytes(cid, doneBuf, Boolean(syncDecode));
+            return this._applyCoverBytes(doneBuf, Boolean(syncDecode));
         }
         return false;
     }
@@ -1236,6 +1310,7 @@ class MediaTracker {
         slot.meta = parsed;
         slot.metaAt = now;
         slot.updatedAt = Math.max(slot.updatedAt, now);
+        if (trackChanged && !isLyricOnlyUpdate) slot.trackGen++;
 
         const activeMp = this._pickActiveMp();
         if (activeMp && activeMp.playing === true && activeMp.inst !== slot.inst) {
@@ -1255,11 +1330,16 @@ class MediaTracker {
             this._hmiProgAdvCount = 0;
             this.trackSinceMs = now;
             this._markTrackChanged();
+            // The art on screen is this player's art for its previous track, and it names no file
+            // for the new one: drop it unless the new track's art turns up within the usual grace.
+            if (!parsed.coverFile && this.cover && this._coverFile && this._coverFile.inst === slot.inst && !this._coverClearAt) {
+                this._coverClearAt = Date.now() + 5000;
+            }
         } else if (!this.trackSinceMs) {
             this.trackSinceMs = now;
         }
-        if (parsed.coverFile && (coverFileChanged || !this.cover || this._coverPending || this._coverOrigin === 'radio')) {
-            this._loadCoverFile(parsed.coverFile, true);
+        if (parsed.coverFile && (coverFileChanged || !this._fileCoverIsCurrent())) {
+            this._loadCoverFile(parsed.coverFile, true, slot.inst);
         } else if (trackChanged && !isLyricOnlyUpdate) {
             this._scheduleCoverRefetch();
         }
@@ -1279,6 +1359,7 @@ class MediaTracker {
         slot.time = { elapsedSec: t.elapsedSec, totalSec: t.totalSec, atMs: now };
         slot.timeAt = now;
         slot.updatedAt = Math.max(slot.updatedAt, now);
+        if (durationChanged || trackRestarted) slot.trackGen++;
 
         const activeMp = this._pickActiveMp();
         if (activeMp && activeMp.playing === true && activeMp.inst !== slot.inst) {
@@ -1295,7 +1376,7 @@ class MediaTracker {
         if (durationChanged || trackRestarted) {
             this._markTrackChanged();
             if (slot.meta && slot.meta.coverFile) {
-                this._loadCoverFile(slot.meta.coverFile, true);
+                this._loadCoverFile(slot.meta.coverFile, true, slot.inst);
             } else {
                 this._scheduleCoverRefetch();
             }
@@ -1351,6 +1432,7 @@ class MediaTracker {
             if (this._radioActive || this.radioMeta) {
                 this._radioActive = false;
                 this.radioMeta = null;
+                this._clearRadioCover();
                 this._notifyMediaChange('radio_off');
             }
             return;
@@ -1370,7 +1452,7 @@ class MediaTracker {
             this._notifyMediaChange('radio');
         }
         if (parsed.coverBuf) {
-            this._applyCoverBytes('radio:' + fnv1aHex(parsed.coverBuf), parsed.coverBuf, Boolean(syncDecode), 'radio');
+            this._applyRadioCoverBytes(parsed.coverBuf, Boolean(syncDecode), parsed);
         }
     }
 
@@ -1385,6 +1467,7 @@ class MediaTracker {
             if (this._radioActive || this.radioMeta) {
                 this._radioActive = false;
                 this.radioMeta = null;
+                this._clearRadioCover();
                 this._notifyMediaChange('radio_off');
             }
         }
@@ -1543,7 +1626,8 @@ class MediaTracker {
         if (this._coverClearAt && now >= this._coverClearAt) {
             this._coverClearAt = 0;
             this.cover = null;
-            this.coverRev++;
+            this._coverFile = null;
+            this.coverRev = ++this._coverRevSeq;
             this._coverUpdatedAt = now;
         }
 
@@ -1634,8 +1718,9 @@ class MediaTracker {
         );
         const effectivePlaying = useRadio ? true : (this.playing && !hmiSilentPause);
         const prog = (active && !useRadio) ? this._computeProgress(now, effectivePlaying) : null;
-        const outCover = !active ? null
-            : (useRadio ? (this._coverOrigin === 'radio' ? this.cover : null) : (this._coverOrigin === 'radio' ? null : this.cover));
+        // Radio art only for the station it was sent for; media art never shows on the radio card.
+        const radioCover = useRadio && sameRadioStation(this._radioCoverStation, r) ? this.radioCover : null;
+        const outCover = !active ? null : (useRadio ? radioCover : this.cover);
 
         return {
             active,
@@ -1649,7 +1734,7 @@ class MediaTracker {
             remainSec: prog ? prog.remainSec : null,
             frac: prog ? prog.frac : null,
             cover: outCover,
-            coverRev: this.coverRev,
+            coverRev: useRadio ? this.radioCoverRev : this.coverRev,
             trackSinceMs: this.trackSinceMs || now,
             titleSinceMs: this.titleSinceMs || this.trackSinceMs || now,
             rawShape: useRadio ? r.source : (h ? h.shape : (m ? (activeMp ? activeMp.source : 'CarPlayMeta') : '--')),
@@ -1762,9 +1847,13 @@ class MediaTracker {
 
     stop() {
         this._stopped = true;
-        if (this._decodeTimer) {
-            clearTimeout(this._decodeTimer);
-            this._decodeTimer = null;
+        if (this._mediaDecode.timer) {
+            clearTimeout(this._mediaDecode.timer);
+            this._mediaDecode.timer = null;
+        }
+        if (this._radioDecode.timer) {
+            clearTimeout(this._radioDecode.timer);
+            this._radioDecode.timer = null;
         }
         this._cancelCoverTimers();
         for (let i = 0; i < this._subs.length; i++) {
