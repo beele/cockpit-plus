@@ -17,13 +17,13 @@ const path = require('path');
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
   clusterRender: '2.9.10',   // upstream cluster-render 0.9.4
-  wazeOnCluster: '2.9.9',    // upstream waze-on-cluster 0.16.1
+  wazeOnCluster: '2.9.10',   // upstream waze-on-cluster 0.16.2
   robertnWazeApp: '0.6.19'   // upstream robertn_waze_cluster 0.7.1
 };
 
 const UPSTREAM_PINS = {
   idriveAppsRepo: 'robertnisipeanu/idrive-apps',
-  idriveAppsCommit: '1ab584a8c139e0892157c1b7d87d00e2a42be6ae',   // release: waze-on-cluster@0.16.1
+  idriveAppsCommit: '585571d2f82a2f506a591adfec221afe9f42cc07',   // release: waze-on-cluster@0.16.2
   mguStoreRepo: 'robertnisipeanu/mgu-store',
   mguStoreCommit: '272ab8fb3ce88af24b8a75ea8ffe2f1ce9a3a04d',     // mgu-render 0.6.33
   mguRenderVersion: '0.6.33'

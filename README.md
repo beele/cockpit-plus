@@ -9,7 +9,7 @@ Cockpit+ is open-source software for FullView navigation and additional cockpit 
 This is an English fork of [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl), which in turn builds on the original [`Hyperionism/idrive7-cockpit-plus`](https://github.com/Hyperionism/idrive7-cockpit-plus).
 
 > [!NOTE]
-> Version `0.9.31` puts the whole app in English, with one **Display language** setting for English or Polish. It includes the Waze turn-by-turn guidance from `0.9.30`, which only works when Waze is open full-screen on the main CarPlay screen. See [CHANGELOG.md](CHANGELOG.md) for all changes and [upstream-diff.md](upstream-diff.md) for how this fork differs from its upstreams. The CarPlay video, map, gauge and HUD features are designed for BMW iDrive 7 with MGU and KOMBI4. Back up your car's settings before installing or configuring. Do not uninstall `mgu-store` or `mgu-deploy`.
+> Version `0.9.32` makes FullView start with the car, and updates `waze-on-cluster`. Since `0.9.31` the whole app is in English, with one **Display language** setting for English or Polish. The Waze turn-by-turn guidance from `0.9.30` only works when Waze is open full-screen on the main CarPlay screen. See [CHANGELOG.md](CHANGELOG.md) for all changes and [upstream-diff.md](upstream-diff.md) for how this fork differs from its upstreams. The CarPlay video, map, gauge and HUD features are designed for BMW iDrive 7 with MGU and KOMBI4. Back up your car's settings before installing or configuring. Do not uninstall `mgu-store` or `mgu-deploy`.
 
 ## Features
 
@@ -28,10 +28,10 @@ This repository builds packages from Robert Nisipeanu's current sources in [`rob
 | Component | Type | Version | Purpose |
 | --- | --- | --- | --- |
 | `cluster-render` | Tool | `2.9.10` (upstream `0.9.4`) | Renders the cluster and HUD layers, GPU text and map edge fading |
-| `waze-on-cluster` | Tool | `2.9.9` (upstream `0.16.1`) | FullView `1632x720`, Waze extractor diagnostics, and projection onto the cluster and HUD |
+| `waze-on-cluster` | Tool | `2.9.10` (upstream `0.16.2`) | FullView `1632x720`, Waze extractor diagnostics, and projection onto the cluster and HUD |
 | `robertn_waze_cluster` | Optional app | `0.6.19` (upstream `0.7.1`) | "Maps on cluster" control and diagnostics panel |
 | `cockpit-fullview` | Tool | `1.1.0` | FullView mode configuration and repair of conflicting settings |
-| `id7_cockpit_plus` | App | `0.9.31` | Menu, cluster widgets and HUD |
+| `id7_cockpit_plus` | App | `0.9.32` | Menu, cluster widgets and HUD |
 
 ## Installing from MGU Store
 

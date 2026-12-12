@@ -1,9 +1,22 @@
 # Changelog
 
-## Unreleased
+## v0.9.32
 
 - **FullView now starts with the car.** Before, the map could stay at the stock size from Maps on cluster until something was drawn over it, such as a tire pressure warning. This happened when no Cockpit+ widget covered the map area at startup, for example with the right widget's Trip and Media pages turned off. It also affected `bmw-apps/cockpit-plus-pl` and Hyperionism.
 - With the right widget blank and the speed readout off, the map no longer drops back to the stock size.
+- **`waze-on-cluster` updated** to 2.9.10 (upstream 0.16.2):
+  - CarPlay and Android Auto ask the phone to send the cluster map at most 30 frames a second instead of up to 60. The cluster shows at most 30, and this leaves more of the Wi-Fi for the phone's audio. It takes effect the next time CarPlay or Android Auto starts.
+  - For MGU Store's anonymous usage statistics, `waze-on-cluster` now notes which CarPlay and Android Auto builds it found and which of its patch edits each one takes. It keeps this in memory, not on the head unit's storage, and reads it shortly after each head-unit start.
+- The other packages are unchanged.
+
+### Package versions in v0.9.32
+
+- `id7_cockpit_plus`: **0.9.32**
+- `cluster-render`: **2.9.10**
+- `waze-on-cluster`: **2.9.10**
+- `robertn_waze_cluster`: **0.6.19**
+- `cockpit-fullview`: **1.1.0**
+- `mgu-render`: **0.6.33**
 
 ## v0.9.31 (English fork)
 

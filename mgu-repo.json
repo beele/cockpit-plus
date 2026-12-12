@@ -14,13 +14,13 @@
       "id": "id7_cockpit_plus",
       "kind": "app",
       "title": "Cockpit+",
-      "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.31 puts the whole app in English, with one Display language setting for English or Polish. Important: Waze guidance (maneuver cards and ETA) only works when Waze is open full-screen on the main CarPlay screen.",
-      "version": "0.9.31",
+      "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. The whole app is in English, with one Display language setting for English or Polish. Important: Waze guidance (maneuver cards and ETA) only works when Waze is open full-screen on the main CarPlay screen.",
+      "version": "0.9.32",
       "mguHmi": ["ID7"],
       "path": "apps/id7_cockpit_plus",
       "requires": {
         "cluster-render": "2.9.10",
-        "waze-on-cluster": "2.9.9",
+        "waze-on-cluster": "2.9.10",
         "cockpit-fullview": "1.1.0"
       },
       "icon": "apps/id7_cockpit_plus/icon.png",
