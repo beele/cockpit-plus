@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.30 adds Waze maneuver cards and ETA guidance, in-car Waze diagnostics, and improved Waze guidance source priority.",
-  "version": "0.9.30",
+  "description": "Cockpit+ for BMW iDrive 7 offers FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.31 fixes speedometer jumps, improves widget readability and improves street-name reading on Waze maneuver cards. IMPORTANT: Waze guidance works only when the Waze app is open full-screen on the main CarPlay screen.",
+  "version": "0.9.31",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -31,7 +31,7 @@
   ],
   "requires": {
     "cluster-render": "2.9.10",
-    "waze-on-cluster": "2.9.8",
+    "waze-on-cluster": "2.9.9",
     "cockpit-fullview": "1.1.0"
   },
   "signals": {

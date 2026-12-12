@@ -160,9 +160,9 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.9.30');
+  assert.strictEqual(appJson.version, '0.9.31');
   assert.strictEqual(appJson.requires['cluster-render'], '2.9.10');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.8');
+  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.9');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
 
   const dryRes = childProcess.execFileSync(
@@ -307,7 +307,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    h.edge.blur = (uint32_t)ev[4];'
   ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'component.json'), JSON.stringify({ id: 'cluster-render', kind: 'tool', version: '0.8.13' }), 'utf8');
-  fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'tex_size = 1088x480\nhosted_vpp_scale = 0\nalways_packed = 0\nidle_ms = 60000\nstall_ms = 6000\n', 'utf8');
+  fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'tex_size = 1088x480\nhosted_vpp_scale = 0\nalways_packed = 0\nidle_ms = 60000\nstall_ms = 6000\npan_blocks = 1\ntex_level_bits = 2\ndirty_threshold = 8\ndirty_settle_ms = 1000\ntarget_fps = 30\npicture_fps = 0\n', 'utf8');
   fs.writeFileSync(
     path.join(wocDir, 'patch', 'patchd.js'),
     "function planArgs(panel, mode, unproven) {\n    var args = ['--panel', panel, '--coding', CODING].concat(unproven ? ['--unproven'] : []);\n    return args;\n}\nvar keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? rec.args : null;\n",
@@ -418,7 +418,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
 
   const res = patchIdriveApps(idriveRoot);
   assert.strictEqual(res.clusterRenderVersion, '2.9.10');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.9.8');
+  assert.strictEqual(res.wazeOnClusterVersion, '2.9.9');
   assert.strictEqual(res.robertnWazeAppVersion, '0.6.18');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
@@ -464,6 +464,14 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(/^\s*stall_ms\s*=\s*60000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*hosted_vpp_scale\s*=\s*0\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*always_packed\s*=\s*0\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
+  const qualityConfig = fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8');
+  const quality = {};
+  qualityConfig.split('\n').filter((l) => l.includes('=') && !l.trim().startsWith('#')).forEach((l) => {
+    const kv = l.split('=').map((s) => s.trim());
+    quality[kv[0]] = kv[1];
+  });
+  const wantQuality = { pan_blocks: 0, tex_level_bits: 0, dirty_threshold: 4, dirty_settle_ms: 250, target_fps: 30, picture_fps: 30 };
+  Object.keys(wantQuality).forEach((k) => assert.strictEqual(quality[k], String(wantQuality[k]), k));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitFullviewResArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitMigrateKeepArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'carplay_locate.js'), 'utf8').includes("ALT_URL + '/map'"));

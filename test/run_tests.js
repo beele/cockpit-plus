@@ -3307,9 +3307,9 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.9.30');
+        assert.strictEqual(appSpec.version, '0.9.31');
         assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.10');
-        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.8');
+        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.9');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
         assert(fs.existsSync(path.join(APP_DIR, 'jpeg_decoder.js')));
@@ -3849,6 +3849,31 @@ function inBox(x, y, box) {
         assert.strictEqual(unitsMod.formatSpeed(60, unitsMod.METRIC_PRESET, '-2').value, '58');
         assert.strictEqual(unitsMod.formatSpeed(100, unitsMod.US_PRESET, '2').value, '64'); // 62.14 + 2 = 64.14 -> 64
 
+        // 1b. Displayed speed must not flicker between two integers around the .5 boundary
+        const spf = new unitsMod.SpeedDisplayFilter();
+        const M = unitsMod.METRIC_PRESET;
+        assert.strictEqual(spf.format(56.4, M, '0', 0).value, '56');
+        let flips = 0;
+        let prevShown = '56';
+        for (let i = 0; i < 200; i++) {
+            const noisy = 56.5 + (i % 2 ? 0.25 : -0.25) + ((i * 7919) % 11 - 5) / 100;
+            const shown = spf.format(noisy, M, '0', 20 * i).value;
+            if (shown !== prevShown) flips++;
+            prevShown = shown;
+        }
+        assert(flips <= 1, 'Speed near 56.5 with +-0.3 km/h noise must not flicker, flips=' + flips);
+        const ramp = new unitsMod.SpeedDisplayFilter();
+        let lastRamp = -1;
+        for (let i = 0; i <= 100; i++) {
+            const v = Number(ramp.format(50 + i * 0.1, M, '0', i * 30).value);
+            assert(v >= lastRamp && v >= Math.round(50 + i * 0.1) - 1, 'Ramp must rise monotonically with at most 1 km/h lag');
+            lastRamp = v;
+        }
+        assert.strictEqual(lastRamp, 60);
+        assert.strictEqual(ramp.format(0.3, M, '0', 4000).value, '0', 'Standstill must show 0 at once');
+        assert.strictEqual(ramp.format(30, M, '0', 4010).value, '30', 'Leaving standstill must not be held');
+        assert.strictEqual(ramp.format(null, M, '0', 4020).value, '--');
+        assert.strictEqual(ramp.format(80, M, 'oem', 4030).value, '84', 'Offset change must reset the filter');
         // 2. Bitmap fallback renderSpeedFast(): skips unchanged integers, uploads minimal pixels when speed changes
         const bmpOps = { pixels: [] };
         class BmpCR extends EventEmitter {

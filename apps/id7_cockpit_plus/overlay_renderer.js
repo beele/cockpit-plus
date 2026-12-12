@@ -31,7 +31,7 @@ const fontsMod = require('./kit/fonts');
 const { t: tr, getLanguage } = require('./kit/i18n');
 const { installStockBmwFonts, getFontSource } = require('./bmw_font');
 const {
-    formatTemp, formatSpeed, formatEvEff, formatFuelEff, formatPress, formatPowerKw,
+    formatTemp, SpeedDisplayFilter, formatEvEff, formatFuelEff, formatPress, formatPowerKw,
 } = require('./units');
 const {
     NW: HUD_NAV_W, NH: HUD_NAV_H, ROAD_W: HUD_ROAD_W, ROAD_H: HUD_ROAD_H,
@@ -473,12 +473,7 @@ function drawGearDisplayText(cv, str, x, y, size, color, opts, font) {
 
 function drawTextSubtleBlackOutline(cv, str, x, y, size, color, opts) {
     const o = Object.assign({ literal: true }, opts || {});
-    const edge = [0, 0, 0, 235];
-    const softEdge = [0, 0, 0, 145];
-    cv.text(str, x - 2, y, size, softEdge, o);
-    cv.text(str, x + 2, y, size, softEdge, o);
-    cv.text(str, x, y - 2, size, softEdge, o);
-    cv.text(str, x, y + 2, size, softEdge, o);
+    const edge = [0, 0, 0, 205];
     cv.text(str, x - 1, y, size, edge, o);
     cv.text(str, x + 1, y, size, edge, o);
     cv.text(str, x, y - 1, size, edge, o);
@@ -864,6 +859,7 @@ class OverlayRenderer {
         this._iceChgState = {};
         this._backdropCache = null;
         this.hostConfigKey = '';
+        this._speedFilter = new SpeedDisplayFilter();
         this.userMapMode = 'fullview_dials';
         this.hostModeActive = 'native';
         this.crHostLayers = false;
@@ -1668,7 +1664,7 @@ class OverlayRenderer {
                 const spRect = resolveWidgetRect(layoutState, 'speed', spCustom ? SPEED_BASE : spScaledBase, cx + spNx, cy + spNy, {
                     minX: 140, maxX: 1780 - spScaledBase.w, minY: 40, maxY: 580 - spScaledBase.h,
                 });
-                const spdFmt = formatSpeed(t.speedKmh, units, s.speedDisplayOffset);
+                const spdFmt = this._speedFilter.format(t.speedKmh, units, s.speedDisplayOffset, now);
                 const spCfg = layoutState.widgets.speed || SPEED_BASE;
                 const showSpdUnit = spCfg.showUnit !== false;
                 const effFontSz = spCustom ? (spCfg.fontSize || 84) : clamp(Math.round((spCfg.fontSize || 84) * speedScale), 48, 112);
@@ -2774,15 +2770,15 @@ class OverlayRenderer {
 
         // Keep the complete trip composition vertically centered in the 520px widget.
         draw(tr('TOTAL MILEAGE'), midX, odoLabelY, 15, quiet, { font: 'label', align: 'center' });
-        draw(odoFit.text, midX, odoY, odoFit.size, ink, { font: 'num', align: 'center' });
+        draw(odoFit.text, midX, odoY, odoFit.size, ink, { font: 'bold', align: 'center' });
         cv.fillRect(leftX, 218, rightX - leftX, 1, line);
 
         // Updates dynamically with ResetLogic activeResetLogic (Start of journey / Individual / Refuel / Charge / Long-term).
         draw(tr(tripModeLabelKey(t.tripMode)), midX, 252, 15, quiet, { font: 'label', align: 'center' });
-        draw(tripText, midX, 298, 30, ink, { font: 'num', align: 'center' });
+        draw(tripText, midX, 298, 30, ink, { font: 'bold', align: 'center' });
         cv.fillRect(leftX, 332, rightX - leftX, 1, line);
         draw(tr('DRIVING TIME'), leftX, 386, 14, quiet, { font: 'label', align: 'left' });
-        draw(durationText, rightX, 386, 17, secondary, { font: 'num', align: 'right' });
+        draw(durationText, rightX, 386, 17, secondary, { font: 'bold', align: 'right' });
     }
 
     /** Separate BC page for average and instantaneous fuel consumption. */
@@ -2805,12 +2801,12 @@ class OverlayRenderer {
         const instFuel = formatFuelEff(eff && eff.fuelInstLPer100km, eff && eff.isDfco, units);
 
         draw(tr('AVG. FUEL'), midX, 180, 16, quiet, { font: 'label', align: 'center' });
-        const avgFit = fitTextLine(cv, avgFuel.value + ' ' + avgFuel.unit, rightX - leftX, [30, 28, 26, 24, 22], 'num');
-        draw(avgFit.text, midX, 226, avgFit.size, ink, { font: 'num', align: 'center' });
+        const avgFit = fitTextLine(cv, avgFuel.value + ' ' + avgFuel.unit, rightX - leftX, [30, 28, 26, 24, 22], 'bold');
+        draw(avgFit.text, midX, 226, avgFit.size, ink, { font: 'bold', align: 'center' });
         cv.fillRect(leftX, 260, rightX - leftX, 1, line);
         draw(tr('INSTANT FUEL'), midX, 304, 16, quiet, { font: 'label', align: 'center' });
-        const instFit = fitTextLine(cv, instFuel.value + ' ' + instFuel.unit, rightX - leftX, [30, 28, 26, 24, 22], 'num');
-        draw(instFit.text, midX, 350, instFit.size, ink, { font: 'num', align: 'center' });
+        const instFit = fitTextLine(cv, instFuel.value + ' ' + instFuel.unit, rightX - leftX, [30, 28, 26, 24, 22], 'bold');
+        draw(instFit.text, midX, 350, instFit.size, ink, { font: 'bold', align: 'center' });
     }
 
     /**
@@ -3472,12 +3468,12 @@ class OverlayRenderer {
         return true;
     }
 
-    renderSpeedFast(speedKmh, units, settingsObj) {
+    renderSpeedFast(speedKmh, units, settingsObj, nowMs) {
         const ctx = this._lastSpeedCtx;
         if (!ctx || !ctx.show || !this.lastSummary || !this.lastSummary.panelAllowed) return false;
         const s = settingsObj || {};
         if (s.enabled === false) return false;
-        const spdFmt = formatSpeed(speedKmh, units, s.speedDisplayOffset);
+        const spdFmt = this._speedFilter.format(speedKmh, units, s.speedDisplayOffset, nowMs);
         if (spdFmt.value === ctx.valStr) return false;
         ctx.valStr = spdFmt.value;
 

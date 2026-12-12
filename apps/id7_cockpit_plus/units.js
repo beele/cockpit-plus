@@ -242,10 +242,10 @@ function formatPress(bar, signed, units) {
     return { value: prefix + psi, unit: 'psi', text: prefix + psi + ' psi' };
 }
 
-function formatSpeed(kmh, units, offsetOpt) {
-    const u = (units && units.speedUnit === 'kmh') ? 'km/h' : 'mph';
-    if (typeof kmh !== 'number' || !isFinite(kmh)) return { value: '--', unit: u };
-    if (kmh < 0.8) return { value: '0', unit: u };
+/** Unrounded displayed speed (unit + offset applied); null when invalid, 0 at standstill. */
+function speedDisplayValue(kmh, u, offsetOpt) {
+    if (typeof kmh !== 'number' || !isFinite(kmh)) return null;
+    if (kmh < 0.8) return 0;
     let v;
     if (offsetOpt === 'oem') {
         const adjKmh = kmh * 1.025 + 1.5;
@@ -255,7 +255,70 @@ function formatSpeed(kmh, units, offsetOpt) {
         const delta = (isFinite(rawDelta)) ? Math.max(-5, Math.min(10, rawDelta)) : 0;
         v = (u === 'mph' ? kmh * MI_PER_KM : kmh) + delta;
     }
-    return { value: String(Math.max(0, Math.round(v))), unit: u };
+    return Math.max(0, v);
+}
+
+function formatSpeed(kmh, units, offsetOpt) {
+    const u = (units && units.speedUnit === 'kmh') ? 'km/h' : 'mph';
+    const v = speedDisplayValue(kmh, u, offsetOpt);
+    if (v === null) return { value: '--', unit: u };
+    return { value: String(Math.round(v)), unit: u };
+}
+
+// The speed signal has 1/64 km/h resolution and arrives many times a second, so
+// plain rounding flips between two integers (56/57) while the car holds a speed
+// near the .5 boundary. The filter keeps the shown integer until the value is
+// SPEED_HYSTERESIS past the rounding boundary, and a one-step change back in
+// the opposite direction must also wait SPEED_REVERSAL_MS after the last change.
+const SPEED_HYSTERESIS = 0.3;
+const SPEED_REVERSAL_MS = 400;
+
+class SpeedDisplayFilter {
+    constructor() {
+        this.reset();
+    }
+
+    reset() {
+        this.key = '';
+        this.shown = null;
+        this.lastDir = 0;
+        this.lastChangeMs = -Infinity;
+    }
+
+    format(kmh, units, offsetOpt, nowMs) {
+        const u = (units && units.speedUnit === 'kmh') ? 'km/h' : 'mph';
+        const key = u + '|' + String(offsetOpt);
+        if (key !== this.key) {
+            this.reset();
+            this.key = key;
+        }
+        const v = speedDisplayValue(kmh, u, offsetOpt);
+        if (v === null) {
+            this.shown = null;
+            return { value: '--', unit: u };
+        }
+        const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+        const target = Math.round(v);
+        if (this.shown === null || v === 0 || this.shown === 0) {
+            this._show(target, now);
+        } else if (Math.abs(v - this.shown) >= 0.5 + SPEED_HYSTERESIS) {
+            const step = target - this.shown;
+            const dir = step > 0 ? 1 : -1;
+            const elapsed = now - this.lastChangeMs;
+            const quickReversal = Math.abs(step) === 1 && dir === -this.lastDir &&
+                elapsed >= 0 && elapsed < SPEED_REVERSAL_MS;
+            if (!quickReversal) this._show(target, now);
+        }
+        return { value: String(this.shown), unit: u };
+    }
+
+    _show(target, now) {
+        if (this.shown !== null && target !== this.shown) {
+            this.lastDir = target > this.shown ? 1 : -1;
+            this.lastChangeMs = now;
+        }
+        this.shown = target;
+    }
 }
 
 function formatPowerKw(kw) {
@@ -284,5 +347,6 @@ module.exports = {
     formatFuelEff,
     formatPress,
     formatSpeed,
+    SpeedDisplayFilter,
     formatPowerKw,
 };

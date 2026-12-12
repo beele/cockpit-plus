@@ -17,7 +17,7 @@ const path = require('path');
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
   clusterRender: '2.9.10',
-  wazeOnCluster: '2.9.8',
+  wazeOnCluster: '2.9.9',
   robertnWazeApp: '0.6.18'
 };
 
@@ -933,6 +933,12 @@ function patchIdriveApps(rootDir) {
   wocConf = setIniLine(wocConf, 'tex_size', '1632x720');
   wocConf = setIniLine(wocConf, 'idle_ms', '600000');
   wocConf = setIniLine(wocConf, 'stall_ms', '60000');
+  wocConf = setIniLine(wocConf, 'pan_blocks', '0');
+  wocConf = setIniLine(wocConf, 'tex_level_bits', '0');
+  wocConf = setIniLine(wocConf, 'dirty_threshold', '4');
+  wocConf = setIniLine(wocConf, 'dirty_settle_ms', '250');
+  wocConf = setIniLine(wocConf, 'target_fps', '30');
+  wocConf = setIniLine(wocConf, 'picture_fps', '30');
   fs.writeFileSync(wocConfPath, wocConf, 'utf8');
 
   // 3b. Scale/crop unhosted 1632x720 frame with live 1.0x..1.5x centered zoom in native 1088x480 mode

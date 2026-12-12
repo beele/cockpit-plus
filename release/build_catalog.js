@@ -335,7 +335,7 @@ function main() {
       texts: {
         pl: {
           title: 'Cockpit+',
-          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.30 dodaje wskazówki dojazdu Waze z kartami manewru i ETA, diagnostykę Waze w samochodzie oraz poprawia priorytet źródeł nawigacji.'
+          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.31 naprawia przeskoki prędkościomierza, poprawia czytelność widżetów oraz usprawnia odczyt ulic w kartach manewru Waze. WAŻNE: wskazówki dojazdu dla Waze działają tylko wtedy, kiedy na głównym ekranie Carplay jest otwarta aplikacja Waze w trybie pełnoekranowym.'
         },
         'zh-CN': {
           title: 'Cockpit+ 驾驶舱增强',

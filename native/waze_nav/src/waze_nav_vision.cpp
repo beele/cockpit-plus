@@ -231,6 +231,7 @@ std::vector<Box> segment_line_boxes(const uint8_t *px, int stride, int x0, int y
 struct RoadBox {
     Box b;
     GrayImg img;
+    uint8_t mark = 0;   /* floating mark above the glyph: 1 acute ('ó', 'ś'), 2 dot ('ż') */
 };
 
 /* Connected-component glyph segmentation for road names so descender tails ('j', 'g', 'y')
@@ -246,6 +247,7 @@ std::vector<RoadBox> segment_road_boxes(const GrayImg &src, int thresh)
         int area = 0;
         bool merged = false;
         int merge_to = -1;
+        uint8_t mark = 0;
     };
     std::vector<Comp> comps;
 
@@ -284,9 +286,9 @@ std::vector<RoadBox> segment_road_boxes(const GrayImg &src, int thresh)
         }
     }
 
-    /* Attach isolated top dots ('i', 'j') onto narrow vertical stems; discard floating
-     * diacritic accents ('ó', 'ś', 'ć', 'ń', 'ź', 'ż') hovering above wide letters so they
-     * degrade cleanly to base ASCII letters without inflating letter cap-height. */
+    /* Attach isolated top dots ('i', 'j') onto narrow vertical stems; record floating
+     * diacritic accents ('ó', 'ś', 'ć', 'ń', 'ź', 'ż') hovering above wider letters
+     * without inflating letter cap-height. */
     for (size_t i = 0; i < comps.size(); i++) {
         const Comp &dc = comps[i];
         int dw = dc.x1 - dc.x0 + 1, dh = dc.y1 - dc.y0 + 1;
@@ -311,13 +313,25 @@ std::vector<RoadBox> segment_road_boxes(const GrayImg &src, int thresh)
             int stem_w = comps[best_stem].x1 - comps[best_stem].x0 + 1;
             int stem_h = comps[best_stem].y1 - comps[best_stem].y0 + 1;
             comps[i].merged = true;
-            if (stem_w <= std::max(8, stem_h * 42 / 100)) {
+            if (stem_w <= std::max(4, stem_h * 48 / 100)) {
                 comps[i].merge_to = best_stem;
                 comps[best_stem].x0 = std::min(comps[best_stem].x0, dc.x0);
                 comps[best_stem].x1 = std::max(comps[best_stem].x1, dc.x1);
                 comps[best_stem].y0 = std::min(comps[best_stem].y0, dc.y0);
                 comps[best_stem].y1 = std::max(comps[best_stem].y1, dc.y1);
                 comps[best_stem].area += dc.area;
+            } else {
+                /* An acute ('ó', 'ś', 'ć', 'ń', 'ź') slants: more ink in its top-right and bottom-left
+                 * quarters than in the other two. A dot ('ż') is even. */
+                int diag = 0, anti = 0;
+                for (int yy = dc.y0; yy <= dc.y1; yy++)
+                    for (int xx = dc.x0; xx <= dc.x1; xx++) {
+                        if (cid[yy * W + xx] != (int)i) continue;
+                        const bool right = 2 * (xx - dc.x0) >= dw, low = 2 * (yy - dc.y0) >= dh;
+                        if (right != low) diag++;
+                        else anti++;
+                    }
+                comps[best_stem].mark = (diag * 10 >= anti * 13) ? 1 : 2;
             }
         }
     }
@@ -366,6 +380,7 @@ std::vector<RoadBox> segment_road_boxes(const GrayImg &src, int thresh)
         if (bw < 2 || bh < 3 || c.area < 4) continue;
         RoadBox rb;
         rb.b = Box{c.x0, c.y0, bw, bh};
+        rb.mark = c.mark;
         rb.img = GrayImg(bw, bh, 0);
         for (int yy = 0; yy < bh; yy++) {
             for (int xx = 0; xx < bw; xx++) {
@@ -456,6 +471,83 @@ void split_wide_road_boxes(std::vector<RoadBox> *boxes, int split_thresh)
         return a.b.x != b.b.x ? a.b.x < b.b.x : a.b.y < b.b.y;
     });
     boxes->swap(res);
+}
+
+/* Light Polish letter context for near-tie glyphs only (never overrides a clear match):
+ * +1 for a common Polish bigram, -1 for letters Polish spelling almost never uses. */
+int polish_pair_score(char a, char b)
+{
+    static const char *const kCommon[] = {
+        "ie", "ni", "sz", "ow", "cz", "na", "rz", "po", "ra", "ki", "ej", "ze", "an", "st", "pr",
+        "wa", "go", "zy", "ia", "ce", "ko", "ro", "ch", "dz", "wi", "la", "ne", "ny", "en", "ar",
+        "za", "ka", "mi", "le", "ta", "te", "ac", "do", "os", "ty", "al", "em", "wy", "li", "ci",
+        "si", "ak", "sk", "ec", "ol", "ek", "ad", "ok", "or", "er", "ma", "ga", "da", "ja", "ju",
+        "ku", "us", "yc", "yn", "on", "ko", "ws", "wo", "lo", "lk", "ls", "ck", "ow", "ew", "ul",
+        "ic", "il", "ir", "is", "it", "iw", "ki", "ri", "ry", "ru", "ur", "ub", "ul", "ze", "zo",
+        "zn", "pa", "pi", "pl", "sa", "se", "so", "sp", "sl", "ry", "ba", "be", "bi", "bo", "br",
+        "gr", "gl", "gd", "ho", "ha", "jo", "je", "lu", "mo", "me", "no", "nk", "nt", "op", "od",
+        "ob", "ot", "oz", "rd", "rk", "rn", "rs", "rt", "rw", "tr", "to", "ti", "tu", "ok", "ys",
+        "zk", "zl", "ze", "cy", "ca", "cu", "dn", "dr", "ed", "eg", "el", "ep", "es", "ez", "ka",
+        nullptr};
+    if (!(a >= 'a' && a <= 'z') || !(b >= 'a' && b <= 'z')) return 0;
+    for (int i = 0; kCommon[i]; i++)
+        if (kCommon[i][0] == a && kCommon[i][1] == b) return 1;
+    if (a == 'q' || a == 'v' || a == 'x' || b == 'q' || b == 'v' || b == 'x') return -1;
+    return 0;
+}
+
+/* SF Pro 'J': one stem on the right and a hook at the bottom left, nothing else on the left
+ * (a 'U' has a left stem, a 'd' a bowl). */
+bool looks_like_cap_j(const GrayImg &g)
+{
+    if (g.w < 6 || g.h < 12) return false;
+    auto ink = [&](int fx0, int fx1, int fy0, int fy1) {
+        int n = 0;
+        for (int y = g.h * fy0 / 100; y < g.h * fy1 / 100; y++)
+            for (int x = g.w * fx0 / 100; x < g.w * fx1 / 100; x++)
+                if (g.px[(size_t)y * g.w + x] >= 110) n++;
+        return n;
+    };
+    return ink(0, 35, 0, 65) == 0 && ink(0, 35, 75, 100) >= 3 && ink(65, 100, 0, 60) >= g.h / 2;
+}
+
+char lower_ascii(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
+
+/* Context score of glyph c between prev and next (0 where there is no letter). */
+int glyph_context_score(char prev, char c, char next, bool word_start)
+{
+    int sc = polish_pair_score(lower_ascii(prev), lower_ascii(c)) + polish_pair_score(lower_ascii(c), lower_ascii(next));
+    const bool up = c >= 'A' && c <= 'Z';
+    const bool lo = c >= 'a' && c <= 'z';
+    if (up && !word_start && prev >= 'a' && prev <= 'z') sc -= 2;   /* no capitals inside a word */
+    if (lo && word_start && next >= 'a' && next <= 'z' && prev == 0) sc -= 1;
+    if (c >= '0' && c <= '9' && ((prev >= 'a' && prev <= 'z') || (next >= 'a' && next <= 'z'))) sc -= 2;
+    return sc;
+}
+
+/* UTF-8 Polish letter for a base glyph with a floating mark; the base glyph when none fits. */
+std::string with_polish_mark(char c, uint8_t mark)
+{
+    if (mark == 2 && std::strchr("oOsScCnN", c)) mark = 1;   /* these letters only take an acute */
+    if (mark == 2) {
+        if (c == 'z') return "\xC5\xBC";   /* ż */
+        if (c == 'Z') return "\xC5\xBB";   /* Ż */
+    } else if (mark == 1) {
+        switch (c) {
+        case 'o': return "\xC3\xB3";   /* ó */
+        case 'O': return "\xC3\x93";   /* Ó */
+        case 's': return "\xC5\x9B";   /* ś */
+        case 'S': return "\xC5\x9A";   /* Ś */
+        case 'c': return "\xC4\x87";   /* ć */
+        case 'C': return "\xC4\x86";   /* Ć */
+        case 'n': return "\xC5\x84";   /* ń */
+        case 'N': return "\xC5\x83";   /* Ń */
+        case 'z': return "\xC5\xBA";   /* ź */
+        case 'Z': return "\xC5\xB9";   /* Ź */
+        default: break;
+        }
+    }
+    return std::string(1, c);
 }
 
 bool is_colon_box(const GrayImg &norm_img, const Box &b)
@@ -689,7 +781,7 @@ void strip_and_read_shield(GrayImg *street, GrayImg *shield_text_out)
             if (street->px[y * street->w + x] >= 120) tot_on++;
     }
     if (top_on < sw_cand * 85 / 100 || bot_on < sw_cand * 85 / 100 ||
-        tot_on * 100 < sw_cand * sh_cand * 58) {
+        tot_on * 100 < sw_cand * sh_cand * 75) {   /* a solid badge; a bold 'S' fills ~55-60% */
         return;
     }
     if (shield_text_out) {
@@ -710,6 +802,69 @@ void strip_and_read_shield(GrayImg *street, GrayImg *shield_text_out)
             street->px[y * street->w + x] = 0;
         }
     }
+}
+
+/* Waze road shields are coloured boxes (red national/expressway roads, blue, green) with a white
+ * border and a white number. Find one at the left of the street row by its colour, read its
+ * number and blank the whole box, so neither its border nor its number joins the first letter
+ * and a white first letter ('S') is never mistaken for a shield. street is the street ROI at
+ * (sx, sy) in rgb. True when a shield was found; *right_out is then the blanked box's right edge. */
+bool strip_colour_shield(const RgbROI &rgb, int sx, int sy, GrayImg *street, GrayImg *shield_text_out,
+                         int *right_out)
+{
+    if (!street || street->empty()) return false;
+    auto chroma_at = [&](int x, int y) {
+        const int X = sx + x, Y = sy + y;
+        if (X < 0 || Y < 0 || X >= rgb.w || Y >= rgb.h) return false;
+        const size_t o = ((size_t)Y * rgb.w + X) * 3;
+        const int r = rgb.rgb[o], g = rgb.rgb[o + 1], b = rgb.rgb[o + 2];
+        const int mx = std::max({r, g, b}), mn = std::min({r, g, b});
+        return mx >= 110 && mx - mn >= 90;
+    };
+    const int scan_w = std::min(street->w, 160);
+    int x0 = -1, x1 = -1;
+    for (int x = 0; x < scan_w; x++) {
+        int n = 0;
+        for (int y = 0; y < street->h; y++) n += chroma_at(x, y) ? 1 : 0;
+        if (n >= 10) {
+            if (x0 < 0) x0 = x;
+            x1 = x;
+        } else if (x0 >= 0 && x - x1 > 3) {
+            break;
+        }
+    }
+    if (x0 < 0 || x0 > 70 || x1 - x0 + 1 < 14 || x1 - x0 + 1 > 120) return false;
+    int y0 = -1, y1 = -1;
+    for (int y = 0; y < street->h; y++) {
+        int n = 0;
+        for (int x = x0; x <= x1; x++) n += chroma_at(x, y) ? 1 : 0;
+        if (n * 2 >= x1 - x0 + 1) {
+            if (y0 < 0) y0 = y;
+            y1 = y;
+        }
+    }
+    if (y0 < 0 || y1 - y0 + 1 < 14) return false;
+    if (shield_text_out) {
+        /* The number: bright, colourless pixels strictly inside the coloured area */
+        const int w = x1 - x0 + 1, h = y1 - y0 + 1;
+        GrayImg t(w, h, 0);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                const int X = sx + x0 + x, Y = sy + y0 + y;
+                const size_t o = ((size_t)Y * rgb.w + X) * 3;
+                const int r = rgb.rgb[o], g = rgb.rgb[o + 1], b = rgb.rgb[o + 2];
+                const int mx = std::max({r, g, b}), mn = std::min({r, g, b});
+                if (mn >= 150 && mx - mn < 70) t.px[(size_t)y * w + x] = (uint8_t)mn;
+            }
+        }
+        *shield_text_out = std::move(t);
+    }
+    /* Blank the box with its white border (a few pixels around the colour) */
+    for (int y = std::max(0, y0 - 7); y <= std::min(street->h - 1, y1 + 7); y++)
+        for (int x = std::max(0, x0 - 7); x <= std::min(street->w - 1, x1 + 9); x++)
+            street->px[(size_t)y * street->w + x] = 0;
+    if (right_out) *right_out = std::min(street->w, x1 + 10);
+    return true;
 }
 
 /* Geodesic BFS endpoint & turn angle inside binary component */
@@ -1090,8 +1245,11 @@ int WazeTemplates::load_dir(const std::string &dir, std::string *report)
     return loaded;
 }
 
-char WazeTemplates::match_char(const GrayImg &glyph, const char *allowed, float *out_score, float cap_ratio) const
+char WazeTemplates::match_char(const GrayImg &glyph, const char *allowed, float *out_score, float cap_ratio,
+                               char *out_second, float *out_second_score) const
 {
+    if (out_second) *out_second = '?';
+    if (out_second_score) *out_second_score = -1.0f;
     if (glyph.empty()) {
         if (out_score) *out_score = 0.0f;
         return '?';
@@ -1145,8 +1303,8 @@ char WazeTemplates::match_char(const GrayImg &glyph, const char *allowed, float 
         for (int rx = 12; rx < 16; rx++) rmax = std::max(rmax, vec[(size_t)ry * 16 + rx]);
         if (rmax < 0.28f) ur_open_rows++;
     }
-    char best_ch = '?';
-    float best_score = -1.0f;
+    char best_ch = '?', second_ch = '?';
+    float best_score = -1.0f, second_score = -1.0f;
     const auto &bank = std::strchr(allowed, 'A') ? road_tpls_ : dist_tpls_;
     for (const CharTpl &t : bank) {
         if (!std::strchr(allowed, t.ch)) continue;
@@ -1201,6 +1359,8 @@ char WazeTemplates::match_char(const GrayImg &glyph, const char *allowed, float 
             bool centered_hole = (hi.count == 1 && !hi.has_top_hole && !hi.has_bot_hole);
             if (t.ch == 'o' || t.ch == 'O') s += has_right_opening ? -0.14f : (centered_hole ? 0.08f : (hi.has_top_hole ? -0.18f : -0.06f));
             if (t.ch == 'p' || t.ch == 'q') s += hi.has_top_hole ? 0.10f : -0.08f;
+            /* SF Pro 'J' is a hook without a bowl; 'd'/'b' always have one */
+            if ((t.ch == 'd' || t.ch == 'b') && hi.count == 0) s -= 0.25f;
             if (t.ch == 'G') s += (ur_open_rows >= 2 && !has_right_opening) ? 0.10f : 0.0f;
             if (t.ch == 'O' && ur_open_rows >= 2 && !has_right_opening) s -= 0.10f;
         }
@@ -1211,11 +1371,20 @@ char WazeTemplates::match_char(const GrayImg &glyph, const char *allowed, float 
         if (t.ch == 'i' && asp <= 0.35f) s += 0.10f;
 
         if (s > best_score) {
+            if (t.ch != best_ch) {
+                second_score = best_score;
+                second_ch = best_ch;
+            }
             best_score = s;
             best_ch = t.ch;
+        } else if (t.ch != best_ch && s > second_score) {
+            second_score = s;
+            second_ch = t.ch;
         }
     }
     if (out_score) *out_score = best_score;
+    if (out_second) *out_second = second_ch;
+    if (out_second_score) *out_second_score = second_score;
     return best_ch;
 }
 
@@ -1581,6 +1750,37 @@ std::string classify_waze_icon(const GrayImg &icon_norm, const WazeTemplates &tp
     GrayImg trim = trim_fg(icon_norm, 120, 2);
     if (trim.w < 10 || trim.h < 10) return "";
 
+    /* 1c. Arrive / destination checkerboard flag (many small squares), before the ring and
+     * U-turn checks: the flag's round outline otherwise reads as a roundabout exit. */
+    {
+        int small_blobs = 0;
+        std::vector<uint8_t> vis((size_t)trim.w * trim.h, 0);
+        for (int i = 0; i < trim.w * trim.h; i++) {
+            if (trim.px[i] < 130 || vis[i]) continue;
+            std::queue<int> q;
+            vis[i] = 1; q.push(i);
+            int cnt = 0;
+            while (!q.empty()) {
+                int c = q.front(); q.pop(); cnt++;
+                int cx = c % trim.w, cy = c / trim.w;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int nx = cx + dx, ny = cy + dy;
+                        if (nx >= 0 && ny >= 0 && nx < trim.w && ny < trim.h) {
+                            int ni = ny * trim.w + nx;
+                            if (!vis[ni] && trim.px[ni] >= 130) { vis[ni] = 1; q.push(ni); }
+                        }
+                    }
+            }
+            if (cnt >= 4 && cnt <= 120) small_blobs++;
+        }
+        if (small_blobs >= 4) {
+            if (score_out) *score_out = 0.82f;
+            return "arrive";
+        }
+    }
+
+
     /* 2. Check U-turn FIRST (two separated bottom ends with middle gap on bottom rows)
      * so tall rounded arches don't get mistaken for closed roundabout rings. */
     ArrowGeom pre_ag = analyze_arrow_component(icon_norm, 125);
@@ -1665,35 +1865,6 @@ std::string classify_waze_icon(const GrayImg &icon_norm, const WazeTemplates &tp
         }
     }
 
-    /* 3. Check Arrive / Destination checkerboard flag or multi-square cluster */
-    {
-        int small_blobs = 0;
-        std::vector<uint8_t> vis((size_t)trim.w * trim.h, 0);
-        for (int i = 0; i < trim.w * trim.h; i++) {
-            if (trim.px[i] < 130 || vis[i]) continue;
-            std::queue<int> q;
-            vis[i] = 1; q.push(i);
-            int cnt = 0;
-            while (!q.empty()) {
-                int c = q.front(); q.pop(); cnt++;
-                int cx = c % trim.w, cy = c / trim.w;
-                for (int dy = -1; dy <= 1; dy++)
-                    for (int dx = -1; dx <= 1; dx++) {
-                        int nx = cx + dx, ny = cy + dy;
-                        if (nx >= 0 && ny >= 0 && nx < trim.w && ny < trim.h) {
-                            int ni = ny * trim.w + nx;
-                            if (!vis[ni] && trim.px[ni] >= 130) { vis[ni] = 1; q.push(ni); }
-                        }
-                    }
-            }
-            if (cnt >= 4 && cnt <= 120) small_blobs++;
-        }
-        if (small_blobs >= 4) {
-            if (score_out) *score_out = 0.82f;
-            return "arrive";
-        }
-    }
-
     /* 4. Primary geodesic stem-to-tip arrow analysis */
     ArrowGeom ag = analyze_arrow_component(icon_norm, 125);
     if (!ag.valid) return "";
@@ -1748,6 +1919,27 @@ TurnCardReading read_waze_turn_card_rgb(const RgbROI &roi, const WazeTemplates &
     int rb_exit = 0;
     float icon_sc = 0.0f;
     std::string man = classify_waze_icon(icon_hi, tpls, &rb_exit, &icon_sc, &icon_mid);
+    {
+        /* Destination: Waze draws a checkerboard flag with a red location pin. The flag's squares
+         * touch at their corners and read as one round blob (a "roundabout"), so the red pin
+         * next to a bright icon decides. Road shields sit lower, in the street row. */
+        int red = 0, bright = 0;
+        const int ry1 = std::min(roi.h, icon_y + icon_h);
+        const int rx1 = std::min(roi.w, icon_x + icon_w + 24);
+        for (int y = icon_y; y < ry1; y++) {
+            for (int x = icon_x; x < rx1; x++) {
+                const size_t o = ((size_t)y * roi.w + x) * 3;
+                const int r = roi.rgb[o], g = roi.rgb[o + 1], bl = roi.rgb[o + 2];
+                if (r >= 170 && g <= 125 && bl <= 125 && r - std::max(g, bl) >= 90) red++;
+                else if (r >= 200 && g >= 200 && bl >= 200) bright++;
+            }
+        }
+        if (red >= 60 && bright >= 300) {
+            man = "arrive";
+            rb_exit = 0;
+            icon_sc = 0.82f;
+        }
+    }
     if (man.empty() || icon_sc < 0.62f) return out;
 
     /* Read distance row */
@@ -1772,6 +1964,10 @@ TurnCardReading read_waze_turn_card_rgb(const RgbROI &roi, const WazeTemplates &
         if (ry0 >= 0 && ry1 - ry0 >= 14 && ry1 - ry0 <= 62) {
             dist_bot_screen = std::max(dist_bot_screen, dist_y + ry1 + 2);
             std::vector<Box> boxes = segment_line_boxes(dist_img.px.data(), dist_img.w, 0, ry0, dist_img.w, ry1, 115, 2, 3);
+            /* Parts of the icon that reach into the distance row (a left-turn stem, the flag) are cut
+             * by its left edge: drop leading boxes touching it so they neither read as a character
+             * nor inflate the row height used for spaces and digit/unit sizes. */
+            while (!boxes.empty() && boxes.front().x <= 2) boxes.erase(boxes.begin());
             int max_bh = 0;
             for (const Box &bx : boxes) max_bh = std::max(max_bh, bx.h);
             bool seen_space = false;
@@ -1811,6 +2007,25 @@ TurnCardReading read_waze_turn_card_rgb(const RgbROI &roi, const WazeTemplates &
     int str_h = std::max(0, std::min(120, b.y1 - str_y - 4));
     std::string road_str, shield_str;
     if (str_h >= 20) {
+        /* Taller cards continue under the street with lane arrows and, below a thin divider, a
+         * "następnie" (then) row: the street ends at the divider, a near-full-width faint line. */
+        for (int y = 12; y < str_h; y++) {
+            int faint = 0, bright = 0;
+            const int yy = str_y + y;
+            if (yy >= luma.h) break;
+            for (int x = str_x; x < std::min(luma.w, str_x + str_w); x++) {
+                int v = luma.px[(size_t)yy * luma.w + x];
+                if (!b.night) v = 255 - v;
+                if (v >= 28 && v <= 140) faint++;
+                else if (v > 140) bright++;
+            }
+            if (faint * 10 >= std::min(luma.w - str_x, str_w) * 7 && bright * 20 < str_w) {
+                str_h = std::max(0, y - 2);
+                break;
+            }
+        }
+    }
+    if (str_h >= 20) {
         GrayImg str_img = extract_normalized_roi(luma, str_x, str_y, str_w, str_h, b.night);
         /* Isolate the primary street/shield horizontal band so bottom icon stem bleed cannot merge into glyphs */
         int band_peak = 200;
@@ -1839,9 +2054,30 @@ TurnCardReading read_waze_turn_card_rgb(const RgbROI &roi, const WazeTemplates &
             }
             if (sy0 >= 0 && str_img.h - sy0 >= 10) sbands.push_back(SBand{sy0, str_img.h, mass});
             if (!sbands.empty()) {
+                /* Only the first street line: the topmost band that is a real text line (height and
+                 * ink close to the strongest band), so a second line ("Szklarska Poręba") is ignored
+                 * and a thin icon-stem band above the text is skipped. */
+                long max_mass = 0;
+                int max_h = 0;
+                for (const SBand &sb : sbands) {
+                    max_mass = std::max(max_mass, sb.mass);
+                    max_h = std::max(max_h, sb.y1 - sb.y0);
+                }
                 SBand best = sbands[0];
-                for (const SBand &sb : sbands)
-                    if (sb.mass > best.mass) best = sb;
+                size_t best_idx = 0;
+                for (size_t si = 0; si < sbands.size(); si++) {
+                    const SBand &sb = sbands[si];
+                    if ((sb.y1 - sb.y0) * 10 >= max_h * 7 && sb.mass * 10 >= max_mass * 3) {
+                        best = sb;
+                        best_idx = si;
+                        break;
+                    }
+                }
+                /* Keep 1px-wide comma tails / descender tips below the baseline without touching a second line */
+                int y_lim = (best_idx + 1 < sbands.size()) ? std::max(best.y1, sbands[best_idx + 1].y0 - 2) : str_img.h;
+                int max_ext = std::min(y_lim, best.y1 + 6);
+                while (best.y1 < max_ext && row_hits[best.y1] >= 1) best.y1++;
+                if (best.y1 < y_lim) best.y1++;
                 band_peak = 0;
                 for (int y = best.y0; y < best.y1; y++)
                     for (int x = 0; x < str_img.w; x++)
@@ -1853,7 +2089,13 @@ TurnCardReading read_waze_turn_card_rgb(const RgbROI &roi, const WazeTemplates &
             }
         }
         GrayImg shield_inv;
-        strip_and_read_shield(&str_img, &shield_inv);
+        int shield_r = 0;   /* right edge of a blanked shield in str_img, 0 when none */
+        /* By colour first; the brightness test alone took a bold white 'S' for a shield */
+        if (!strip_colour_shield(roi, str_x, str_y, &str_img, &shield_inv, &shield_r)) {
+            /* A colourless solid badge (dark on a day card) */
+            strip_and_read_shield(&str_img, &shield_inv);
+            if (!shield_inv.empty()) shield_r = std::min(str_img.w, 70 + shield_inv.w + 6);
+        }
 
         if (!shield_inv.empty()) {
             std::vector<Box> sboxes = segment_line_boxes(shield_inv.px.data(), shield_inv.w, 0, 0, shield_inv.w, shield_inv.h, 110, 2, 6);
@@ -1894,6 +2136,37 @@ TurnCardReading read_waze_turn_card_rgb(const RgbROI &roi, const WazeTemplates &
                 int good = 0, total = 0;
                 std::string cand;
                 std::vector<uint8_t> cand_tall;
+                std::vector<char> cand_alt;      /* runner-up of a near tie, else 0 */
+                std::vector<uint8_t> cand_mark;
+                std::vector<uint8_t> cand_desc;  /* reaches clearly below the baseline */
+                std::vector<float> cand_asp;     /* box width / height */
+                int first_x = -1;
+                /* Merge two touching full-height parts of one wide letter ('W' split at a thin joint) */
+                for (size_t ri = 0; ri + 1 < rboxes.size(); ri++) {
+                    const Box &a = rboxes[ri].b, &c = rboxes[ri + 1].b;
+                    if (c.x > a.x + a.w + 1 || a.h * 10 < line_cap_h * 8 || c.h * 10 < line_cap_h * 8) continue;
+                    const int ux0 = std::min(a.x, c.x), uy0 = std::min(a.y, c.y);
+                    const int ux1 = std::max(a.x + a.w, c.x + c.w), uy1 = std::max(a.y + a.h, c.y + c.h);
+                    if (ux1 - ux0 > line_cap_h * 15 / 10) continue;
+                    RoadBox m;
+                    m.b = Box{ux0, uy0, ux1 - ux0, uy1 - uy0};
+                    m.img = GrayImg(m.b.w, m.b.h, 0);
+                    for (const RoadBox *part : {&rboxes[ri], &rboxes[ri + 1]})
+                        for (int yy = 0; yy < part->b.h; yy++)
+                            for (int xx = 0; xx < part->b.w; xx++) {
+                                uint8_t &d = m.img.px[(size_t)(part->b.y - uy0 + yy) * m.b.w + (part->b.x - ux0 + xx)];
+                                d = std::max(d, part->img.px[(size_t)yy * part->b.w + xx]);
+                            }
+                    const char *allow_l = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+                    float sa = 0.0f, sb = 0.0f, sm = 0.0f;
+                    tpls.match_char(rboxes[ri].img, allow_l, &sa, 1.0f);
+                    tpls.match_char(rboxes[ri + 1].img, allow_l, &sb, 1.0f);
+                    const char mc = tpls.match_char(m.img, allow_l, &sm, 1.0f);
+                    if (mc != '?' && sm >= 0.55f && sm >= std::min(sa, sb) + 0.12f && sm >= 0.5f * (sa + sb) + 0.04f) {
+                        rboxes[ri] = std::move(m);
+                        rboxes.erase(rboxes.begin() + ri + 1);
+                    }
+                }
                 for (const RoadBox &rb : rboxes) {
                     const Box &bx = rb.b;
                     /* Use X bounds above descender tail for space detection so 'j'/'J' leftward hooks keep word spaces */
@@ -1913,21 +2186,39 @@ TurnCardReading read_waze_turn_card_rgb(const RgbROI &roi, const WazeTemplates &
                     if (prev_body_r >= 0 && body_x0 - prev_body_r > std::max(4, line_cap_h * 26 / 100)) {
                         cand.push_back(' ');
                         cand_tall.push_back(0);
+                        cand_alt.push_back(0);
+                        cand_mark.push_back(0);
+                        cand_desc.push_back(0);
+                        cand_asp.push_back(0.0f);
                     }
                     prev_body_r = body_x1 + 1;
                     int eh = (base_y > 0 && bx.h >= 8)
                         ? std::min(bx.h, std::max(1, std::min(bx.y + bx.h - 1, base_y + 1) - bx.y + 1))
                         : bx.h;
                     float cap_r = (float)eh / std::max(1, line_cap_h);
-                    float sc = 0.0f;
+                    float sc = 0.0f, sc2 = -1.0f;
+                    char ch2 = '?';
                     char ch = tpls.match_char(
                         rb.img,
-                        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-'/",
-                        &sc, cap_r);
+                        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.,-'/",
+                        &sc, cap_r, &ch2, &sc2);
+                    if (ch == '.' && base_y > 0 && bx.y + bx.h - 1 >= base_y + 2) ch = ',';
                     total++;
+                    const bool below_base = base_y > 0 && bx.y + bx.h - 1 > base_y + std::max(2, line_cap_h * 12 / 100);
+                    if (cap_r >= 0.86f && !below_base && looks_like_cap_j(rb.img)) {
+                        ch = 'J';
+                        sc = std::max(sc, 0.60f);
+                        ch2 = '?';
+                    }
                     if (sc >= 0.49f && ch != '?') {
                         cand.push_back(ch);
                         cand_tall.push_back(cap_r >= 0.86f ? 1 : 0);
+                        /* Near tie (margin < 0.05): keep the runner-up for the context pass below */
+                        cand_alt.push_back((ch2 != '?' && sc2 >= 0.49f && sc - sc2 < 0.05f) ? ch2 : 0);
+                        cand_mark.push_back(rb.mark);
+                        cand_desc.push_back(below_base ? 1 : 0);
+                        cand_asp.push_back((float)bx.w / std::max(1, bx.h));
+                        if (first_x < 0) first_x = bx.x;
                         good++;
                     }
                 }
@@ -1954,8 +2245,66 @@ TurnCardReading read_waze_turn_card_rgb(const RgbROI &roi, const WazeTemplates &
                             cand[ci] = 'o';
                         }
                     }
-                    while (!cand.empty() && cand.back() == ' ') cand.pop_back();
-                    road_str = cand;
+                    /* Shape facts the templates cannot see: what reaches below the baseline, and
+                     * how wide a stem letter is. */
+                    std::vector<uint8_t> is_l_stroke(cand.size(), 0);   /* 'ł' */
+                    for (size_t ci = 0; ci < cand.size(); ci++) {
+                        char &k = cand[ci];
+                        const bool desc = cand_desc[ci] != 0;
+                        if (desc && (k == 'i' || k == 'l' || k == 'I' || k == '1')) k = 'j';
+                        else if (!desc && k == 'j' && cand_tall[ci]) k = 'J';
+                        else if (!desc && k == 'p' && cand_tall[ci]) k = 'P';
+                        else if (k == ',' && !desc) k = '.';
+                        else if (k == '.' && desc) k = ',';
+                        /* A plain 'l' is a thin stem; 'ł' is as tall but about twice as wide */
+                        const bool digit_next = ci + 1 < cand.size() && cand[ci + 1] >= '0' && cand[ci + 1] <= '9';
+                        const bool word_alone = (ci == 0 || cand[ci - 1] == ' ') && (ci + 1 >= cand.size() || cand[ci + 1] == ' ');
+                        if ((k == 'l' || k == 'I') && cand_tall[ci] && cand_asp[ci] >= 0.38f && !digit_next && !word_alone)
+                            is_l_stroke[ci] = 1;
+                        if (k == 'l' && (digit_next || (word_alone && ci == 0))) k = '1';
+                    }
+                    /* Word-level case: Roman numerals ("Pawła II", "Jana III") and a capital 'I' that
+                     * starts a word before a consonant ("Ignacego"). */
+                    for (size_t ws = 0; ws < cand.size();) {
+                        size_t we = ws;
+                        while (we < cand.size() && cand[we] != ' ') we++;
+                        bool roman = ws > 0 && we - ws <= 3;
+                        for (size_t ci = ws; ci < we && roman; ci++)
+                            if (!(cand[ci] == 'l' || cand[ci] == 'I' || cand[ci] == '1') || is_l_stroke[ci]) roman = false;
+                        if (roman) {
+                            for (size_t ci = ws; ci < we; ci++) cand[ci] = 'I';
+                        } else if (we - ws >= 3 && cand[ws] == 'l' && !is_l_stroke[ws]) {
+                            const char n = cand[ws + 1];
+                            if (n >= 'a' && n <= 'z' && !std::strchr("aeiouy", n)) cand[ws] = 'I';
+                        }
+                        ws = we + 1;
+                    }
+                    /* Near ties only: take the runner-up when Polish letter context clearly prefers it */
+                    for (size_t ci = 0; ci < cand.size(); ci++) {
+                        const char alt = cand_alt[ci];
+                        if (!alt) continue;
+                        const char prev = (ci > 0 && cand[ci - 1] != ' ') ? cand[ci - 1] : 0;
+                        const char next = (ci + 1 < cand.size() && cand[ci + 1] != ' ') ? cand[ci + 1] : 0;
+                        const bool word_start = prev == 0;
+                        if (glyph_context_score(prev, alt, next, word_start) >=
+                            glyph_context_score(prev, cand[ci], next, word_start) + 2)
+                            cand[ci] = alt;
+                    }
+                    while (!cand.empty() && (cand.back() == ' ' || cand.back() == ',')) {
+                        cand.pop_back();
+                        cand_mark.pop_back();
+                    }
+                    std::string utf;
+                    int letters = 0;
+                    for (size_t ci = 0; ci < cand.size(); ci++) {
+                        const char k = cand[ci];
+                        if ((k >= 'a' && k <= 'z') || (k >= 'A' && k <= 'Z')) letters++;
+                        if (is_l_stroke[ci] && k != 'I') utf += "\xC5\x82";   /* ł */
+                        else utf += with_polish_mark(k, cand_mark[ci]);
+                    }
+                    /* The street starts at the card's text margin; text that starts further right is
+                     * the lane-arrow row of a card without a street. */
+                    if (first_x <= 60 + shield_r && letters >= 2) road_str = utf;
                 }
             }
         }
@@ -2781,6 +3130,7 @@ void WazeNavExtractor::tick(bool live, bool someip_guided, int64_t now_ms)
         pending_card_ = TurnCardReading();
         card_agree_ = 0;
         held_card_ = TurnCardReading();
+        road_vote_.reset();
         pending_eta_ = EtaCardReading();
         eta_agree_ = 0;
         route_confirmed_ = false;
@@ -2828,8 +3178,14 @@ void WazeNavExtractor::tick(bool live, bool someip_guided, int64_t now_ms)
 
         if (c.valid) {
             miss_card_streak_ = 0;
-            if (c == pending_card_) card_agree_++;
-            else { pending_card_ = c; card_agree_ = 1; }
+            /* The street comes from its own multi-frame vote, so one misread glyph neither shows
+             * nor stalls the maneuver/distance agreement below. */
+            c.road = road_vote_.feed(c.maneuver, c.road, now_ms);
+            TurnCardReading same_road = c;
+            same_road.road = pending_card_.road;
+            if (same_road == pending_card_) card_agree_++;
+            else card_agree_ = 1;
+            pending_card_ = c;
             if (card_agree_ >= 2) {
                 held_card_ = c;
                 card_hold_until_ms_ = now_ms + 3000;
@@ -2877,6 +3233,37 @@ void WazeNavExtractor::tick(bool live, bool someip_guided, int64_t now_ms)
     snap_.capture_state = grab_.state();
     snap_.capture_frames = capture_frames_;
     snap_.capture_age_ms = last_grab_ms_ >= 0 ? std::max<int64_t>(0, now_ms - last_grab_ms_) : -1;
+}
+
+/* Street-name consensus: the shown name changes only when the same reading came in at least
+ * twice among the frames of the last 2 s (the most frequent, the latest on a tie). With no
+ * agreement the previous name stays while it is still read now and then; once three or more
+ * recent frames disagree with it, nothing is shown rather than a guess. A new maneuver starts
+ * the vote over. */
+std::string RoadConsensus::feed(const std::string &maneuver, const std::string &road, int64_t now_ms)
+{
+    if (maneuver != maneuver_) {
+        maneuver_ = maneuver;
+        votes_.clear();
+        shown_.clear();
+    }
+    votes_.push_back(Vote{road, now_ms});
+    while (!votes_.empty() && (now_ms - votes_.front().ms > 2000 || votes_.size() > 8))
+        votes_.erase(votes_.begin());
+    std::string best;
+    int best_n = 0;
+    bool shown_seen = false;
+    for (size_t i = votes_.size(); i-- > 0;) {
+        const std::string &r = votes_[i].road;
+        if (r == shown_) shown_seen = true;
+        int n = 0;
+        for (const Vote &v : votes_)
+            if (v.road == r) n++;
+        if (n > best_n) { best_n = n; best = r; }
+    }
+    if (best_n >= 2) shown_ = best;
+    else if (!shown_seen && votes_.size() >= 3) shown_.clear();
+    return shown_;
 }
 
 static std::string json_str(const std::string &s)
