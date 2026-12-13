@@ -1,13 +1,13 @@
 # Differences from upstream
 
-This repository (`beele/cockpit-plus`, v0.9.33) is a fork of a fork:
+This repository (`beele/cockpit-plus`, v0.9.34) is a fork of a fork:
 
 ```text
 Hyperionism/idrive7-cockpit-plus   v0.9.24 (366ab0f) ──► v0.9.26 (acdd9e6)
                                         │
 bmw-apps/cockpit-plus-pl                └─► v0.9.25 … v0.9.30 (5608b5d)
                                                          │
-beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.33
+beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.34
 ```
 
 | Repository | Role | Compared at |
@@ -37,7 +37,7 @@ New in v0.9.32. bmw-apps and Hyperionism both have this bug.
 
 ### Media cover fix
 
-Not released yet. bmw-apps and Hyperionism both have these bugs.
+New in v0.9.34. bmw-apps and Hyperionism both have these bugs.
 
 - **The bugs:**
   - With Android Auto, the art comes from the cover file named in AA's metadata (`albumArtPath`). The HMI often reports the same track change more than 1.2 s later. That marked the art as still pending, and the HMI's empty `coverArt` then cleared it 5 s later. Nothing read the file again, so the media card showed the placeholder until the next track.
@@ -70,7 +70,7 @@ Not released yet. bmw-apps and Hyperionism both have these bugs.
 
 ### Release and other changes
 
-- Version 0.9.31 and up (now 0.9.33) in `app.json`, `package.json` and `mgu-repo.json`, so MGU Store sees an update over bmw-apps 0.9.30.
+- Version 0.9.31 and up (now 0.9.34) in `app.json`, `package.json` and `mgu-repo.json`, so MGU Store sees an update over bmw-apps 0.9.30.
 - The repository link (`repoLink` in `app.json`, the default repo in `release/build_catalog.js`, the README install source) points to `beele/cockpit-plus`.
 - The turn card distance setting marks its real default ("Always show while routing") instead of "350 m before turn". bmw-apps has the same wrong marker.
 - **Tests:**
@@ -101,7 +101,7 @@ The release workflow also takes the `mgu-render` version in its release notes fr
 
 - **Polish labels:** new or changed labels in `app.json` arrive in Polish, and the test suite fails on them. Translate each one to English and add the Polish text to `pl.json` under the English key.
 - **Store texts:** bmw-apps adds a `texts.pl` block to `mgu-repo.json` and `release/build_catalog.js` each release. Drop it and update the English `description` instead.
-- **Version numbers:** a bmw-apps 0.9.31 to 0.9.33 would collide with ours. Always release a version higher than both.
+- **Version numbers:** a bmw-apps 0.9.31 to 0.9.34 would collide with ours. Always release a version higher than both.
 - **Docs:** the README and release notes arrive in Polish. Translate them into `README.md` and `CHANGELOG.md`.
 - **Native components:** if bmw-apps changes `UPSTREAM_PINS` or `COCKPIT_PACKAGE_VERSIONS`, keep the newer pin and, for each component, a version higher than both. Keep the two changes to `fullview-patch.js` listed above.
 
@@ -120,7 +120,7 @@ The two repositories share history up to v0.9.24 (`366ab0f`). After that, Hyperi
 
 ### Added since v0.9.24
 
-Details are in `CHANGELOG.md` (v0.9.25–v0.9.33).
+Details are in `CHANGELOG.md` (v0.9.25–v0.9.34).
 
 - **Waze guidance:**
   - Turn cards and ETA from Waze, read off the CarPlay screen by a C++ extractor. The sources are `apps/id7_cockpit_plus/waze_nav.js` and `native/waze_nav/`; the extractor is built into `waze-on-cluster`.

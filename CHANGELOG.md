@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.9.34
+
+- **Album art stays on the media widget.** With Android Auto (seen with Spotify), the art could change to a placeholder a few seconds into a track and stay that way until the next one. The art now stays for the whole track.
+- **A radio station's picture no longer replaces the art of the track that is playing.** With the tuner on in the background, a DAB station's picture could replace the art of a CarPlay or Android Auto track, and the media widget then showed a placeholder.
+- **No art from an earlier track or station.**
+  - If a track's art is still loading when the next track starts, the earlier art no longer appears on the new track.
+  - When Android Auto moves to a track without art, the previous track's art goes after a few seconds.
+  - A station's picture shows only for that station. Another station without a picture shows the placeholder, not the previous station's picture.
+- If Android Auto's art can't be loaded at first, Cockpit+ tries again a few times in the next seconds.
+- The other packages are unchanged.
+- **To check in the car:** with Android Auto, the art should stay after a song ends and after skipping. It should match the song that is playing.
+
+### Package versions in v0.9.34
+
+- `id7_cockpit_plus`: **0.9.34**
+- `cluster-render`: **2.9.11**
+- `waze-on-cluster`: **2.9.11**
+- `robertn_waze_cluster`: **0.6.19**
+- `cockpit-fullview`: **1.1.0**
+- `mgu-render`: **0.6.33**
+
 ## v0.9.33
 
 - **`waze-on-cluster` updated** to 2.9.11 (upstream 0.16.5):
