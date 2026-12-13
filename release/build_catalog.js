@@ -2,7 +2,7 @@
 /**
  * Build Cockpit+ release packages (`cockpit-fullview` + `id7_cockpit_plus`),
  * optionally merge upstream-built native MGU components (`cluster-render`,
- * `waze-on-cluster`, `robertn_waze_cluster`, `mgu-render`) from an upstream
+ * `waze-on-cluster`, `robertn_waze_cluster`) from an upstream
  * catalog JSON (`--extra-catalog <path>`), and emit unified MGU Store Schema 2
  * `catalog.json` + `mgu-store.json`.
  *

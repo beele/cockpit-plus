@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 /**
  * Applies deterministic FullView (1632x720) & Cockpit+ ecosystem patches to pinned
- * upstream open-source trees (`robertnisipeanu/idrive-apps` & `robertnisipeanu/mgu-store`)
+ * upstream open-source tree (`robertnisipeanu/idrive-apps`)
  * during cloud CI/Release builds so the repository stays compact (<100 files) while
  * compiling authentic GPL-3.0 / MPL-2.0 native MGU binaries.
  *
  * Usage:
- *   node native/fullview-patch.js --idrive-apps <dir> [--mgu-store <dir>]
+ *   node native/fullview-patch.js --idrive-apps <dir>
+ *
+ * mgu-render (robertnisipeanu/mgu-store) is no longer built or published here since v0.9.35:
+ * Cockpit+ doesn't use it, and the Store's own default source publishes it.
  */
 'use strict';
 
@@ -16,17 +19,14 @@ const path = require('path');
 // Published package versions stay in Cockpit+'s own upgrade stream. The source
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
-  clusterRender: '2.9.11',   // upstream cluster-render 0.9.5
-  wazeOnCluster: '2.9.11',   // upstream waze-on-cluster 0.16.5
-  robertnWazeApp: '0.6.19'   // upstream robertn_waze_cluster 0.7.1
+  clusterRender: '2.9.12',   // upstream cluster-render 0.9.7
+  wazeOnCluster: '2.9.12',   // upstream waze-on-cluster 0.16.6
+  robertnWazeApp: '0.7.2'    // upstream robertn_waze_cluster 0.7.1 (above Hyperionism's 0.7.1)
 };
 
 const UPSTREAM_PINS = {
   idriveAppsRepo: 'robertnisipeanu/idrive-apps',
-  idriveAppsCommit: '8890f56e1c1513e7dfe7133f4407b6f8469b5cd2',   // release: cluster-render@0.9.5, waze-on-cluster@0.16.5
-  mguStoreRepo: 'robertnisipeanu/mgu-store',
-  mguStoreCommit: '272ab8fb3ce88af24b8a75ea8ffe2f1ce9a3a04d',     // mgu-render 0.6.33
-  mguRenderVersion: '0.6.33'
+  idriveAppsCommit: '2cafdd61153b2b285aa34c2ba6c79347f2b53926'    // release: cluster-render@0.9.7, waze-on-cluster@0.16.6
 };
 
 function replaceExactOrThrow(text, target, replacement, label) {
@@ -277,10 +277,12 @@ function patchHostVideoMask(crDir) {
       ].join('\n'),
       'src/video_layer.h VideoEdge'
     );
+    // cluster-render 0.9.7 replaced kEdgeBlockFragmentShader with edge_block_shader(indexed): anchor on
+    // the atlas declaration both shapes have.
     vlH = replaceExactOrThrow(
       vlH,
-      'extern const char *const kEdgeAtlasFragmentShader;\nextern const char *const kEdgeBlockFragmentShader;',
-      'extern const char *const kEdgeAtlasFragmentShader;\nextern const char *const kEdgeBlockFragmentShader;\nextern const char *const kMaskAtlasFragmentShader;\nextern const char *const kMaskBlockFragmentShader;',
+      'extern const char *const kEdgeAtlasFragmentShader;\n',
+      'extern const char *const kEdgeAtlasFragmentShader;\nextern const char *const kMaskAtlasFragmentShader;\nextern const char *const kMaskBlockFragmentShader;\n',
       'src/video_layer.h mask shader decls'
     );
     vlH = replaceExactOrThrow(
@@ -314,6 +316,12 @@ function patchHostVideoMask(crDir) {
       'if (g_ && s.drawn && opaque_ && s.opacity * s.fade >= 1.0f && !s.turned && !edge_.has_mask())',
       'src/video_layer.cpp occlude'
     );
+    // From cluster-render 0.9.7 a 1088x480 map with packed blocks can use the indexed ("dictionary")
+    // block shader. The mask shaders read direct blocks only, so a dictionary layer is never masked
+    // (here and in Compositor::arrange): it keeps upstream's own path.
+    const dict = vlCpp.indexOf('dictionary_') !== -1;
+    const notDict = dict ? ' && !dictionary_' : '';
+    const indexedLine = '           (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&';
     vlCpp = replaceExactOrThrow(
       vlCpp,
       [
@@ -330,7 +338,8 @@ function patchHostVideoMask(crDir) {
         '{',
         '    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;',
         '    block_quad_ = g->quad(block_effect_, drawn_params().rect);',
-        '    return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&',
+        '    return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&'
+      ].concat(dict ? [indexedLine] : []).concat([
         '           g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&',
         '           g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);',
         '}',
@@ -355,13 +364,13 @@ function patchHostVideoMask(crDir) {
         '    }',
         '    return true;',
         '}'
-      ].join('\n'),
+      ]).join('\n'),
       [
         'bool VideoLayer::make_atlas_quads(Graph *g)',
         '{',
         '    const Rect r = drawn_params().rect;',
         '    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;',
-        '    const bool masked = edge_.has_mask() && mask_fx_[0] && (!p_.pan_blocks || mask_fx_[1]);',
+        '    const bool masked = edge_.has_mask()' + notDict + ' && mask_fx_[0] && (!p_.pan_blocks || mask_fx_[1]);',
         '    atlas_quad_ = g->quad(masked ? mask_fx_[0] : atlas_effect_, r);',
         '    bool ok = atlas_quad_ && g->turn(atlas_quad_, drawn_params().turn()) && g->texture(atlas_quad_, "u_image", atlas_buf_) &&',
         '              g->uniform(atlas_quad_, "u_size", size, 2) && g->uniform(atlas_quad_, "u_opacity", &zero, 1) &&',
@@ -379,9 +388,10 @@ function patchHostVideoMask(crDir) {
         '{',
         '    const Rect r = drawn_params().rect;',
         '    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;',
-        '    const bool masked = edge_.has_mask() && mask_fx_[0] && mask_fx_[1];',
+        '    const bool masked = edge_.has_mask()' + notDict + ' && mask_fx_[0] && mask_fx_[1];',
         '    block_quad_ = g->quad(masked ? mask_fx_[1] : block_effect_, r);',
-        '    bool ok = block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&',
+        '    bool ok = block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&'
+      ].concat(dict ? ['              (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&'] : []).concat([
         '              g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&',
         '              g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);',
         '    if (ok && masked) {',
@@ -429,7 +439,7 @@ function patchHostVideoMask(crDir) {
         '    mask_fx_[0] = mask_atlas;',
         '    mask_fx_[1] = mask_block;',
         '    if (g_) {',
-        '        const bool want_mask = edge_.has_mask() && mask_fx_[0] && (!p_.pan_blocks || mask_fx_[1]);',
+        '        const bool want_mask = edge_.has_mask()' + notDict + ' && mask_fx_[0] && (!p_.pan_blocks || mask_fx_[1]);',
         '        if (want_mask != masked_quads_ && (atlas_quad_ || block_quad_)) {',
         '            if (atlas_quad_) {',
         '                g_->drop_quad(atlas_quad_);',
@@ -456,7 +466,7 @@ function patchHostVideoMask(crDir) {
         '    }',
         '    return true;',
         '}'
-      ].join('\n'),
+      ]).join('\n'),
       'src/video_layer.cpp quads/set_edge'
     );
     vlCpp = replaceExactOrThrow(
@@ -480,8 +490,8 @@ function patchHostVideoMask(crDir) {
   if (compH.indexOf('mask_effects()') === -1) {
     compH = replaceExactOrThrow(
       compH,
-      '    int edge_fx_[2] = {0, 0};   /* kEdgeAtlasFragmentShader, kEdgeBlockFragmentShader; 0: no edges */\n    bool edge_tried_ = false;\n    bool edge_effects();',
-      '    int edge_fx_[2] = {0, 0};   /* kEdgeAtlasFragmentShader, kEdgeBlockFragmentShader; 0: no edges */\n    bool edge_tried_ = false;\n    bool edge_effects();\n    int mask_fx_[2] = {0, 0};\n    bool mask_tried_ = false;\n    bool mask_effects();',
+      '    bool edge_tried_ = false;\n    bool edge_effects();',
+      '    bool edge_tried_ = false;\n    bool edge_effects();\n    int mask_fx_[2] = {0, 0};\n    bool mask_tried_ = false;\n    bool mask_effects();',
       'src/compositor.h mask_effects'
     );
     fs.writeFileSync(compHPath, compH, 'utf8');
@@ -519,22 +529,46 @@ function patchHostVideoMask(crDir) {
       ].join('\n'),
       'src/compositor.cpp mask_effects'
     );
-    comp = replaceExactOrThrow(
-      comp,
-      [
-        '                if (ed.on() && !edge_effects())',
-        '                    ed = VideoEdge();',
-        '                if (static_cast<VideoLayer *>(e.layer.get())->set_edge(ed, edge_fx_[0], edge_fx_[1])) {'
-      ].join('\n'),
-      [
-        '                if (ed.on() && !edge_effects())',
-        '                    ed.top = ed.bottom = ed.fade = ed.dim = ed.blur = 0;',
-        '                if (ed.has_mask() && !mask_effects())',
-        '                    ed.mask_mode = 0;',
-        '                if (static_cast<VideoLayer *>(e.layer.get())->set_edge(ed, edge_fx_[0], edge_fx_[1], mask_fx_[0], mask_fx_[1])) {'
-      ].join('\n'),
-      'src/compositor.cpp arrange'
-    );
+    const arrangeLegacy = [
+      '                if (ed.on() && !edge_effects())',
+      '                    ed = VideoEdge();',
+      '                if (static_cast<VideoLayer *>(e.layer.get())->set_edge(ed, edge_fx_[0], edge_fx_[1])) {'
+    ].join('\n');
+    if (comp.indexOf(arrangeLegacy) !== -1) {
+      comp = replaceExactOrThrow(
+        comp,
+        arrangeLegacy,
+        [
+          '                if (ed.on() && !edge_effects())',
+          '                    ed.top = ed.bottom = ed.fade = ed.dim = ed.blur = 0;',
+          '                if (ed.has_mask() && !mask_effects())',
+          '                    ed.mask_mode = 0;',
+          '                if (static_cast<VideoLayer *>(e.layer.get())->set_edge(ed, edge_fx_[0], edge_fx_[1], mask_fx_[0], mask_fx_[1])) {'
+        ].join('\n'),
+        'src/compositor.cpp arrange'
+      );
+    } else {
+      // cluster-render 0.9.7: a dictionary layer's edges use the indexed block effect (edge_fx_[2])
+      comp = replaceExactOrThrow(
+        comp,
+        [
+          '                if (ed.on() && !edge_effects())',
+          '                    ed = VideoEdge();',
+          '                auto *video = static_cast<VideoLayer *>(e.layer.get());',
+          '                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {'
+        ].join('\n'),
+        [
+          '                if (ed.on() && !edge_effects())',
+          '                    ed.top = ed.bottom = ed.fade = ed.dim = ed.blur = 0;',
+          '                auto *video = static_cast<VideoLayer *>(e.layer.get());',
+          '                /* COCKPIT mask: direct packed blocks only; a dictionary layer keeps upstream\'s path */',
+          '                if (ed.has_mask() && (video->dictionary() || !mask_effects()))',
+          '                    ed.mask_mode = 0;',
+          '                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1], mask_fx_[0], mask_fx_[1])) {'
+        ].join('\n'),
+        'src/compositor.cpp arrange'
+      );
+    }
     comp = replaceExactOrThrow(
       comp,
       'if (!h.shown || !h.edge.on() || x0 < h.rect.x',
@@ -843,10 +877,11 @@ function patchWazeNavVision(wocDir) {
       '    bool someip_active() const { return choice_.shown().kind != Maneuver::None; }\n\n    void tick(int64_t now)',
       'waze-on-cluster/src/main.cpp Server::someip_active'
     );
+    // 0.16.6 appended {"map_updates", 0, 1} after it: anchor on the entry both shapes have
     main = replaceExactOrThrow(
       main,
-      '        {"always_packed", 0, 1}};',
-      '        {"always_packed", 0, 1}, {"waze_nav", 0, 1}, {"waze_nav_fps", 0, 10}};',
+      '{"always_packed", 0, 1}',
+      '{"always_packed", 0, 1}, {"waze_nav", 0, 1}, {"waze_nav_fps", 0, 10}',
       'waze-on-cluster/src/main.cpp ranges'
     );
     main = replaceExactOrThrow(
@@ -942,6 +977,12 @@ function patchIdriveApps(rootDir) {
   wocConf = setIniLine(wocConf, 'tex_size', '1632x720');
   wocConf = setIniLine(wocConf, 'idle_ms', '600000');
   wocConf = setIniLine(wocConf, 'stall_ms', '60000');
+  wocConf = setIniLine(wocConf, 'pan_blocks', '0');
+  wocConf = setIniLine(wocConf, 'tex_level_bits', '0');
+  wocConf = setIniLine(wocConf, 'dirty_threshold', '4');
+  wocConf = setIniLine(wocConf, 'dirty_settle_ms', '250');
+  wocConf = setIniLine(wocConf, 'target_fps', '30');
+  wocConf = setIniLine(wocConf, 'picture_fps', '30');
   fs.writeFileSync(wocConfPath, wocConf, 'utf8');
 
   // 3b. Scale/crop unhosted 1632x720 frame with live 1.0x..1.5x centered zoom in native 1088x480 mode
@@ -984,7 +1025,8 @@ function patchIdriveApps(rootDir) {
         '        out[si + 1] === \'840x570+396+40\' ||',
         '        out[si + 1] === \'690x490+380+110\' ||',
         '        out[si + 1] === \'504x368+286+72\' ||',
-        '        out[si + 1] === \'8x368+534+72\'',
+        '        out[si + 1] === \'8x368+534+72\' ||',
+        '        out[si + 1] === \'12x552+801+108\'',
         '    )) {',
         '        out[si + 1] = \'560x500+536+110\';',
         '    }',
@@ -1139,33 +1181,21 @@ function patchIdriveApps(rootDir) {
   };
 }
 
-function patchMguStore(rootDir) {
-  const mrCompPath = path.join(rootDir, 'native', 'mgu-render', 'component.json');
-  const mrComp = JSON.parse(fs.readFileSync(mrCompPath, 'utf8'));
-  if (!mrComp.mguHmi) mrComp.mguHmi = ['ID7', 'ID8'];
-  mrComp.version = mrComp.version || UPSTREAM_PINS.mguRenderVersion;
-  fs.writeFileSync(mrCompPath, JSON.stringify(mrComp, null, 2) + '\n', 'utf8');
-  return { mguRenderVersion: mrComp.version };
-}
-
 function parseCli(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--idrive-apps' && argv[i + 1]) out.idriveApps = argv[++i];
-    else if (argv[i] === '--mgu-store' && argv[i + 1]) out.mguStore = argv[++i];
   }
   return out;
 }
 
 if (require.main === module) {
   const opts = parseCli(process.argv.slice(2));
-  if (!opts.idriveApps && !opts.mguStore) {
-    process.stderr.write('Usage: node native/fullview-patch.js --idrive-apps <dir> [--mgu-store <dir>]\n');
+  if (!opts.idriveApps) {
+    process.stderr.write('Usage: node native/fullview-patch.js --idrive-apps <dir>\n');
     process.exit(2);
   }
-  const summary = {};
-  if (opts.idriveApps) summary.idriveApps = patchIdriveApps(path.resolve(opts.idriveApps));
-  if (opts.mguStore) summary.mguStore = patchMguStore(path.resolve(opts.mguStore));
+  const summary = { idriveApps: patchIdriveApps(path.resolve(opts.idriveApps)) };
   console.log('[fullview-patch]', JSON.stringify(summary));
 }
 
@@ -1175,6 +1205,5 @@ module.exports = {
   patchMapGeometry,
   patchHostVideoMask,
   patchNativeMapZoom,
-  patchIdriveApps,
-  patchMguStore
+  patchIdriveApps
 };

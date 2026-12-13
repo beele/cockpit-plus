@@ -25,10 +25,25 @@ static void ok(const char *name, bool cond)
 static void draw_str_roboto(GrayImg *dst, const CardFont &f, const std::string &s, int x0, int baseline_y, uint8_t fg = 255)
 {
     int x = x0;
+    int last_x0 = -1, last_x1 = -1, last_y0 = 0;
     for (unsigned char ch : s) {
         if (ch == ' ') { x += f.px / 3; continue; }
+        /* \x01 / \x02: an acute / a dot over the previous glyph (Polish 'ó', 'ż') */
+        if ((ch == 1 || ch == 2) && last_x0 >= 0) {
+            int cx = (last_x0 + last_x1) / 2;
+            for (int k = 0; k < 5; k++)
+                for (int t = 0; t < 2; t++) {
+                    int px = ch == 1 ? cx - 1 + k / 2 + t : cx - 1 + (k % 3);
+                    int py = ch == 1 ? last_y0 - 3 - k : last_y0 - 4 - (k / 3) - t;
+                    if (px >= 0 && px < dst->w && py >= 0 && py < dst->h) dst->px[py * dst->w + px] = fg;
+                }
+            continue;
+        }
         const CardGlyph *g = card_glyph(f, ch);
         if (!g) { x += f.px / 3; continue; }
+        last_x0 = x + g->x;
+        last_x1 = x + g->x + g->w - 1;
+        last_y0 = baseline_y + g->y;
         for (int gy = 0; gy < g->h; gy++) {
             for (int gx = 0; gx < g->w; gx++) {
                 uint8_t c = card_glyph_px(f, *g, gx, gy);
@@ -130,7 +145,7 @@ static void draw_synthetic_arrow(GrayImg *g, const std::string &kind)
 }
 
 static RgbROI make_card_scene(const std::string &kind, const std::string &dist, const std::string &road,
-                              bool night, bool google_green = false)
+                              bool night, bool google_green = false, const std::string &road2 = "")
 {
     RgbROI roi(740, 265);
     /* Map background around card */
@@ -162,14 +177,16 @@ static RgbROI make_card_scene(const std::string &kind, const std::string &dist, 
         }
     }
 
-    GrayImg txt(400, 140, 0);
-    draw_str_roboto(&txt, card_font_distance(), dist, 4, 48, 255);
-    draw_str_roboto(&txt, card_font_road(), road, 4, 118, 255);
+    /* As in Waze: the distance right of the icon, the street from the card's left text margin */
+    GrayImg txt(520, 180, 0);
+    draw_str_roboto(&txt, card_font_distance(), dist, 96, 48, 255);
+    draw_str_roboto(&txt, card_font_road(), road, 4, road2.empty() ? 118 : 106, 255);
+    if (!road2.empty()) draw_str_roboto(&txt, card_font_road(), road2, 4, 140, 255);
     for (int y = 0; y < txt.h; y++) {
         for (int x = 0; x < txt.w; x++) {
             uint8_t v = txt.px[y * txt.w + x];
             if (v > 20) {
-                int px = bx0 + 124 + x, py = by0 + 20 + y;
+                int px = bx0 + 28 + x, py = by0 + 20 + y;
                 if (px >= roi.w || py >= roi.h) continue;
                 size_t o = ((size_t)py * roi.w + px) * 3;
                 int fg = night ? v : (255 - v);
@@ -471,6 +488,44 @@ int main()
         ok("turn card reads street name cleanly alongside distance",
            bold_street.valid && bold_street.maneuver == "uturn_left" && bold_street.dist_m == 350 && bold_street.road == "Okopowa");
 
+        /* Street: first line only, comma kept inside the line, Polish marks, near-tie context */
+        {
+            TurnCardReading two = read_waze_turn_card_rgb(
+                make_card_scene("roundabout_num_3", "470 m", "Jakuszyce,", true, false, "Szklarska Poreba"), tpls);
+            std::printf("     two-line street: \"%s\"\n", two.road.c_str());
+            ok("turn card reads only the first street line (\"Jakuszyce\") and drops its trailing comma",
+               two.valid && two.road == "Jakuszyce");
+            TurnCardReading two_day = read_waze_turn_card_rgb(
+                make_card_scene("left", "150 m", "Zgorzelecka,", false, false, "Jelenia Gora"), tpls);
+            ok("day card ignores the second street line", two_day.valid && two_day.road == "Zgorzelecka");
+            TurnCardReading comma = read_waze_turn_card_rgb(
+                make_card_scene("roundabout_num_1", "580 m", "Zielona Go\x01ra, Wroclaw", true), tpls);
+            std::printf("     comma street: \"%s\"\n", comma.road.c_str());
+            ok("street keeps the comma between names and reads the acute as \"ó\"",
+               comma.valid && comma.road == "Zielona G\xC3\xB3ra, Wroclaw");
+            TurnCardReading dot = read_waze_turn_card_rgb(
+                make_card_scene("right", "200 m", "Wiez\x02owa", true), tpls);
+            std::printf("     dot street: \"%s\"\n", dot.road.c_str());
+            ok("street reads a dot over z as \"ż\"", dot.valid && dot.road == "Wie\xC5\xBCowa");
+        }
+        {
+            RoadConsensus rc;
+            std::string r1 = rc.feed("left", "Okopowa", 0);
+            std::string r2 = rc.feed("left", "Okopowa", 250);
+            std::string r3 = rc.feed("left", "Okop0wa", 500);    /* one misread frame */
+            std::string r4 = rc.feed("left", "Okopowa", 750);
+            std::string r5 = rc.feed("left", "Okopuwa", 1000);
+            ok("street consensus waits for two agreeing frames and ignores single misreads",
+               r1.empty() && r2 == "Okopowa" && r3 == "Okopowa" && r4 == "Okopowa" && r5 == "Okopowa");
+            std::string n1 = rc.feed("right", "Zgorzelecka", 1250);
+            std::string n2 = rc.feed("right", "Zgorzelecka", 1500);
+            ok("street consensus starts over on a new maneuver", n1.empty() && n2 == "Zgorzelecka");
+            RoadConsensus noisy;
+            noisy.feed("left", "Abc", 0); noisy.feed("left", "Abc", 100);
+            noisy.feed("left", "Xyz1", 3000); noisy.feed("left", "Xyz2", 3100);
+            std::string nz = noisy.feed("left", "Xyz3", 3200);
+            ok("street consensus shows nothing rather than a guess when frames disagree", nz.empty());
+        }
         TurnCardReading rb_n1 = read_waze_turn_card_rgb(make_card_scene("roundabout_num_1", "320 m", "Zielona", true), tpls);
         TurnCardReading rb_n3 = read_waze_turn_card_rgb(make_card_scene("roundabout_num_3", "30 m", "Jakuszyce", true), tpls);
         TurnCardReading rb_d2 = read_waze_turn_card_rgb(make_card_scene("roundabout_num_2", "180 m", "Krakow", false), tpls);

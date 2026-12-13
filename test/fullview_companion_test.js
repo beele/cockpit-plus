@@ -19,7 +19,8 @@ const {
   deactivate
 } = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_fullview.js'));
 const { readTarEntries, verifyToolPackage, loadExtraCatalogEntries } = require(path.join(ROOT, 'release', 'build_catalog.js'));
-const { patchIdriveApps, patchMguStore } = require(path.join(ROOT, 'native', 'fullview-patch.js'));
+const fullviewPatch = require(path.join(ROOT, 'native', 'fullview-patch.js'));
+const { patchIdriveApps } = fullviewPatch;
 const { EventEmitter } = require('events');
 
 const SAMPLE_ID7_CONF = [
@@ -160,9 +161,9 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.9.34');
-  assert.strictEqual(appJson.requires['cluster-render'], '2.9.11');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.11');
+  assert.strictEqual(appJson.version, '0.9.35');
+  assert.strictEqual(appJson.requires['cluster-render'], '2.9.12');
+  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.12');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
 
   const dryRes = childProcess.execFileSync(
@@ -228,7 +229,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    bool operator!=(const VideoEdge &o) const { return !(*this == o); }',
     '};',
     'extern const char *const kEdgeAtlasFragmentShader;',
-    'extern const char *const kEdgeBlockFragmentShader;',
+    'std::string edge_block_shader(bool indexed);',
     'bool set_edge(const VideoEdge &e, int atlas_effect, int block_effect);',
     '    void make_edge_quads();',
     '    void drop_edge_quads();'
@@ -250,6 +251,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;',
     '    block_quad_ = g->quad(block_effect_, drawn_params().rect);',
     '    return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&',
+    '           (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&',
     '           g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&',
     '           g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);',
     '}',
@@ -282,7 +284,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    set_opacity();'
   ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'src', 'compositor.h'), [
-    '    int edge_fx_[2] = {0, 0};   /* kEdgeAtlasFragmentShader, kEdgeBlockFragmentShader; 0: no edges */',
+    '    int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */',
     '    bool edge_tried_ = false;',
     '    bool edge_effects();'
   ].join('\n'), 'utf8');
@@ -293,7 +295,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '}',
     '                if (ed.on() && !edge_effects())',
     '                    ed = VideoEdge();',
-    '                if (static_cast<VideoLayer *>(e.layer.get())->set_edge(ed, edge_fx_[0], edge_fx_[1])) {',
+    '                auto *video = static_cast<VideoLayer *>(e.layer.get());',
+    '                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {',
     'if (!h.shown || !h.edge.on() || x0 < h.rect.x',
     'return lh && lh->host.edge.on() ? clamped(lh->host.edge) : VideoEdge();'
   ].join('\n'), 'utf8');
@@ -307,7 +310,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    h.edge.blur = (uint32_t)ev[4];'
   ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'component.json'), JSON.stringify({ id: 'cluster-render', kind: 'tool', version: '0.8.13' }), 'utf8');
-  fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'tex_size = 1088x480\nhosted_vpp_scale = 0\nalways_packed = 0\nidle_ms = 60000\nstall_ms = 6000\n', 'utf8');
+  fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'tex_size = 1088x480\nhosted_vpp_scale = 0\nalways_packed = 0\nidle_ms = 60000\nstall_ms = 6000\npan_blocks = 1\ntex_level_bits = 2\ndirty_threshold = 8\ndirty_settle_ms = 1000\ntarget_fps = 30\npicture_fps = 0\n', 'utf8');
   fs.writeFileSync(
     path.join(wocDir, 'patch', 'patchd.js'),
     "function planArgs(panel, mode, unproven) {\n    var args = ['--panel', panel, '--coding', CODING].concat(unproven ? ['--unproven'] : []);\n    return args;\n}\nvar keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? rec.args : null;\n",
@@ -397,7 +400,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       '};',
       'int serve(Config cfg) {',
       '    Range ranges[] = {',
-      '        {"always_packed", 0, 1}};',
+      '        {"always_packed", 0, 1},     {"map_updates", 0, 1}};',
       '    GuidanceLink guidance;',
       '    bool map_aa = false;   /* the map is Android Auto\'s, as far as can be told */',
       '    for (;;) {',
@@ -427,9 +430,9 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
 
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.9.11');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.9.11');
-  assert.strictEqual(res.robertnWazeAppVersion, '0.6.19');
+  assert.strictEqual(res.clusterRenderVersion, '2.9.12');
+  assert.strictEqual(res.wazeOnClusterVersion, '2.9.12');
+  assert.strictEqual(res.robertnWazeAppVersion, '0.7.2');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('kMaskAtlasFragmentShader'));
@@ -442,6 +445,11 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(vlCppOut.includes('want_mask != masked_quads_ && (atlas_quad_ || block_quad_)'));
   assert.ok(vlCppOut.includes('!p_.always_packed && atlas_buf_'));
   assert.ok(vlCppOut.includes('(!atlas_quad_ && !block_quad_)'));
+  // cluster-render 0.9.7: a dictionary (indexed blocks) layer is never masked, and keeps its u_indexed uniform
+  assert.ok(vlCppOut.includes('const bool masked = edge_.has_mask() && !dictionary_ && mask_fx_[0] && mask_fx_[1];'));
+  assert.ok(vlCppOut.includes('const bool want_mask = edge_.has_mask() && !dictionary_ && mask_fx_[0]'));
+  assert.ok(vlCppOut.includes('(!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('extern const char *const kMaskBlockFragmentShader;'));
   const mfOut = fs.readFileSync(path.join(wocDir, 'src', 'map_feed.cpp'), 'utf8');
   assert.ok(mfOut.includes('COCKPIT_NATIVE_MAP_ZOOM') && mfOut.includes('read_cockpit_native_zoom_pct()') && mfOut.includes('remake_layer()'));
   const mfhOut = fs.readFileSync(path.join(wocDir, 'src', 'map_feed.h'), 'utf8');
@@ -451,11 +459,14 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.h'), 'utf8').includes('mask_effects()'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('Compositor::mask_effects()'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('h.edge.any()'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('if (ed.has_mask() && (video->dictionary() || !mask_effects()))'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('edge_fx_[video->dictionary() ? 2 : 1], mask_fx_[0], mask_fx_[1])'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.h'), 'utf8').includes('bool mask_effects();'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'server.cpp'), 'utf8').includes('"host_mask"'));
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(crDir, 'component.json'), 'utf8')).uninstallable, true);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocDir, 'component.json'), 'utf8')).uninstallable, true);
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.6.19');
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.6.19');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.7.2');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.7.2');
   assert.ok(fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8').includes("ps.res !== '1632x720'"));
   const patchedWazeControl = fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8');
   assert.ok(patchedWazeControl.includes("ps.res !== '1632x720'"));
@@ -467,6 +478,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(patchedPatchd.includes("out[si + 1] === '690x490+380+110'"));
   assert.ok(patchedPatchd.includes("out[si + 1] === '504x368+286+72'"));
   assert.ok(patchedPatchd.includes("out[si + 1] === '8x368+534+72'"));
+  // Upstream's own default safe area at 1632x720 (safe_area.js, map alone, 1.5x 8x368+534+72) moves to Cockpit+'s too
+  assert.ok(patchedPatchd.includes("out[si + 1] === '12x552+801+108'"));
   assert.ok(fs.readFileSync(path.join(crDir, 'kit', 'map_geometry.h'), 'utf8').includes('kMaxMapTexWidth = 1632'));
   assert.ok(fs.readFileSync(path.join(crDir, 'kit', 'map_geometry.cpp'), 'utf8').includes('tex_h > kMaxMapTexHeight'));
   assert.ok(/^\s*tex_size\s*=\s*1632x720\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
@@ -474,6 +487,14 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(/^\s*stall_ms\s*=\s*60000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*hosted_vpp_scale\s*=\s*0\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*always_packed\s*=\s*0\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
+  const qualityConfig = fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8');
+  const quality = {};
+  qualityConfig.split('\n').filter((l) => l.includes('=') && !l.trim().startsWith('#')).forEach((l) => {
+    const kv = l.split('=').map((s) => s.trim());
+    quality[kv[0]] = kv[1];
+  });
+  const wantQuality = { pan_blocks: 0, tex_level_bits: 0, dirty_threshold: 4, dirty_settle_ms: 250, target_fps: 30, picture_fps: 30 };
+  Object.keys(wantQuality).forEach((k) => assert.strictEqual(quality[k], String(wantQuality[k]), k));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitFullviewResArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitMigrateKeepArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'carplay_locate.js'), 'utf8').includes("ALT_URL + '/map'"));
@@ -488,17 +509,18 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'keys.cpp'), 'utf8').includes('"waze_nav"'));
   const wocMain = fs.readFileSync(path.join(wocDir, 'src', 'main.cpp'), 'utf8');
   assert.ok(wocMain.includes('WazeNavExtractor'));
+  assert.ok(wocMain.includes('{"always_packed", 0, 1}, {"waze_nav", 0, 1}, {"waze_nav_fps", 0, 10},     {"map_updates", 0, 1}};'),
+    'the Waze extractor\'s config ranges must go in beside 0.16.6\'s map_updates');
   assert.ok(
     wocMain.includes('const bool someip_guided = guided && server.someip_active() && !guidance.on_hook();'),
     'the phone\'s own guidance (0.16 guidance hook) must not stop the Waze extractor'
   );
   assert.ok(/^\s*waze_nav\s*=\s*1\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
 
-  const mguRoot = path.join(tmp, 'mgu-store');
-  fs.mkdirSync(path.join(mguRoot, 'native', 'mgu-render'), { recursive: true });
-  fs.writeFileSync(path.join(mguRoot, 'native', 'mgu-render', 'component.json'), JSON.stringify({ id: 'mgu-render', kind: 'tool', version: '0.6.26' }), 'utf8');
-  const mguRes = patchMguStore(mguRoot);
-  assert.strictEqual(mguRes.mguRenderVersion, '0.6.26');
+  // mgu-render is no longer built or published here (v0.9.35): no mgu-store pin, no patch step
+  assert.strictEqual(fullviewPatch.patchMguStore, undefined, 'mgu-render must no longer be patched');
+  assert.ok(!('mguStoreCommit' in fullviewPatch.UPSTREAM_PINS) && !('mguRenderVersion' in fullviewPatch.UPSTREAM_PINS),
+    'UPSTREAM_PINS must not pin mgu-store any more');
 
   // Verify loadExtraCatalogEntries merges upstream-built tool & app artifacts cleanly
   const upDir = path.join(tmp, 'upstream-out');

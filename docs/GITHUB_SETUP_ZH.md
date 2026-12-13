@@ -9,12 +9,11 @@
 
 无需再购买或依赖国内商家打包的付费闭源全屏地图！在 GitHub **`Actions`** 点击发布后，云端会在 Ubuntu 18.04 Docker 编译环境里从开源上游源码自动编译并发布整套 MGU 组件：
 
-1. **`cluster-render` (`2.9.11`，上游源码 `0.9.5`)**：基于 `robertnisipeanu/idrive-apps`（MPL-2.0/GPL-3.0），已打入 `1632x720` 全屏纹理上限补丁，负责集群 `0x203` + `0x100` + HUD `0x323` 分层合成。Cockpit+ 保留自己的发布版本号以确保已安装版本可正常升级。
-2. **`waze-on-cluster` (`2.9.11`，上游源码 `0.16.5`)**：基于 `robertnisipeanu/idrive-apps`（GPL-3.0），默认启用 **`1632x720` FullView 清晰度 + `--res 1632x720` + 居中 `--safe 560x500+536+110`**（CarPlay 高德 / 百度 / Apple 地图 / Google 地图 / Android Auto），并包含 Waze 转向卡/ETA 提取器诊断。
-3. **`robertn_waze_cluster` (`0.6.19`，上游源码 `0.7.1`)**：车机上的《Maps on cluster》控制面板，用来一键激活/查看 CarPlay/Android Auto 内存补丁、开关 HUD 地图与查看日志。
-4. **`mgu-render` (`0.6.33`，可选组件)**：源自 `robertnisipeanu/mgu-store`（`idrive7-renderd` / `mgu-renderd` 最新开源上游），供其它 60fps OpenGL ES 2 仪表应用共用。
-5. **`cockpit-fullview` (`1.1.0`)**：兼容保留了旧付费版 `waze-on-cluster 2.x` 的车辆（自动切换无 C++ 小窗的 `ID7-cockpit` 配置）；检测到基于上游 `0.16.2` 的开源版本时会自动静默跳过。
-6. **`id7_cockpit_plus` (`0.9.28`，Cockpit+ 本体 — 原生简体中文)**：通过 `cluster-render` 的原生 **`host` 协议** 直接把全屏 CarPlay 地图托管渲染在 `panel` (`0x203`, `144,0`, `1632x720`) 底层，配合 **GLSL 弧线淡出遮罩**，在地图之上无遮挡渲染 5AU 车道条、350m 居中 iOS 转向卡、ETA 胶囊、数字车速、左右侧中文车况卡片及 HUD；iDrive 全部菜单、设置项与诊断页已通过 BMW `StringBundle` 完整中文化。
+1. **`cluster-render` (`2.9.12`，上游源码 `0.9.7`)**：基于 `robertnisipeanu/idrive-apps`（MPL-2.0/GPL-3.0），已打入 `1632x720` 全屏纹理上限补丁，负责集群 `0x203` + `0x100` + HUD `0x323` 分层合成。Cockpit+ 保留自己的发布版本号以确保已安装版本可正常升级。
+2. **`waze-on-cluster` (`2.9.12`，上游源码 `0.16.6`)**：基于 `robertnisipeanu/idrive-apps`（GPL-3.0），默认启用 **`1632x720` FullView 清晰度 + `--res 1632x720` + 居中 `--safe 560x500+536+110`**（CarPlay 高德 / 百度 / Apple 地图 / Google 地图 / Android Auto），并包含 Waze 转向卡/ETA 提取器诊断。
+3. **`robertn_waze_cluster` (`0.7.2`，上游源码 `0.7.1`)**：车机上的《Maps on cluster》控制面板，用来一键激活/查看 CarPlay/Android Auto 内存补丁、开关 HUD 地图与查看日志。
+4. **`cockpit-fullview` (`1.1.0`)**：兼容保留了旧付费版 `waze-on-cluster 2.x` 的车辆（自动切换无 C++ 小窗的 `ID7-cockpit` 配置）；检测到基于上游 `0.16.2` 的开源版本时会自动静默跳过。
+5. **`id7_cockpit_plus` (`0.9.28`，Cockpit+ 本体 — 原生简体中文)**：通过 `cluster-render` 的原生 **`host` 协议** 直接把全屏 CarPlay 地图托管渲染在 `panel` (`0x203`, `144,0`, `1632x720`) 底层，配合 **GLSL 弧线淡出遮罩**，在地图之上无遮挡渲染 5AU 车道条、350m 居中 iOS 转向卡、ETA 胶囊、数字车速、左右侧中文车况卡片及 HUD；iDrive 全部菜单、设置项与诊断页已通过 BMW `StringBundle` 完整中文化。
 
 ---
 
@@ -46,7 +45,7 @@
 
 1. 打开仓库顶部 **`Actions`** -> 左侧选择 **`Build and Publish MGU Store Release`** -> 右侧 **`Run workflow`**（`tag` 留空会自动读取 `v0.9.28`）。
 2. 由于这次会在云端 Docker 编译全套原生 C/C++ 组件并运行 C++ 单元测试，耗时约 **3～5 分钟**。
-3. 变绿 `✅` 后，点开右侧 **`Releases` -> `v0.9.28`**，即可看到完整 6 个组件 `.tgz`、`catalog.json` 与 `mgu-store.json`。
+3. 变绿 `✅` 后，点开右侧 **`Releases` -> `v0.9.28`**，即可看到完整 5 个组件 `.tgz`、`catalog.json` 与 `mgu-store.json`。
 
 ---
 
@@ -54,6 +53,6 @@
 
 1. 车机连上热点 -> 打开 **MGU Store -> Sources -> 添加 Releases 源**：`Hyperionism/idrive7-cockpit-plus`。
 2. 直接安装 **`Cockpit+` (`id7_cockpit_plus`)**：MGU Store 会自动按顺序拉取安装 `cluster-render`、`waze-on-cluster`、`cockpit-fullview` 和 `Cockpit+`。
-3. 建议顺便安装同目录里的 **`Maps on cluster` (`robertn_waze_cluster`)**（用于确认/激活 CarPlay & Android Auto 内存补丁与切换 HUD 地图）；如有需要其它 60fps 仪表也可再装 **`mgu-render`**。
+3. 建议顺便安装同目录里的 **`Maps on cluster` (`robertn_waze_cluster`)**（用于确认/激活 CarPlay & Android Auto 内存补丁与切换 HUD 地图）。`mgu-render` 不再由本源发布（Cockpit+ 不需要它），由 MGU Store 自带的 `robertnisipeanu/mgu-store` 源提供。
 4. 安装完毕后长按音量旋钮 ~30 秒重启一次主机。
 5. 车机开启后如想切换地图模式（`1632x720 全屏` / `1088x480 居中` / `关闭`）或仪表表圈角淡出遮罩，直接在 iDrive 进入 **`Cockpit+ -> Cluster -> Nav & Speed Positions / Trigger...`** 即可实时调整。

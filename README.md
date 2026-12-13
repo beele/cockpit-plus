@@ -9,17 +9,18 @@ Cockpit+ is open-source software for FullView navigation and additional cockpit 
 This is an English fork of [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl), which in turn builds on the original [`Hyperionism/idrive7-cockpit-plus`](https://github.com/Hyperionism/idrive7-cockpit-plus).
 
 > [!NOTE]
-> Version `0.9.34` keeps album art on the media widget, which could change to a placeholder a few seconds into an Android Auto track. Version `0.9.33` updated `cluster-render` and `waze-on-cluster`. Version `0.9.32` made FullView start with the car. Since `0.9.31` the whole app is in English, with one **Display language** setting for English or Polish. The Waze turn-by-turn guidance from `0.9.30` only works when Waze is open full-screen on the main CarPlay screen. See [CHANGELOG.md](CHANGELOG.md) for all changes and [upstream-diff.md](upstream-diff.md) for how this fork differs from its upstreams. The CarPlay video, map, gauge and HUD features are designed for BMW iDrive 7 with MGU and KOMBI4. Back up your car's settings before installing or configuring. Do not uninstall `mgu-store` or `mgu-deploy`.
+> Version `0.9.35` brings Hyperionism's Efficiency and Vehicle health cards, adjustable red warning temperatures, a sleep guard that lets the car's body module sleep, and media fixes, plus bmw-apps' steadier speed readout and better Waze street names. Version `0.9.34` keeps album art on the media widget, which could change to a placeholder a few seconds into an Android Auto track. Version `0.9.33` updated `cluster-render` and `waze-on-cluster`. Version `0.9.32` made FullView start with the car. Since `0.9.31` the whole app is in English, with one **Display language** setting for English or Polish. The Waze turn-by-turn guidance from `0.9.30` only works when Waze is open full-screen on the main CarPlay screen. See [CHANGELOG.md](CHANGELOG.md) for all changes and [upstream-diff.md](upstream-diff.md) for how this fork differs from its upstreams. The CarPlay video, map, gauge and HUD features are designed for BMW iDrive 7 with MGU and KOMBI4. Back up your car's settings before installing or configuring. Do not uninstall `mgu-store` or `mgu-deploy`.
 
 ## Features
 
 - **Three instrument-cluster map modes:** FullView with smooth edge fading, a small map in the stock `0x100` area with Cockpit+ widgets, and stock mode with the BMW map and BC card.
 - **GPU digital speedometer:** sport or stock typeface, four sizes, and an offset correction relative to the BMW speedometer reading.
-- **Right BC widget:** multi-source media (CarPlay, Android Auto, Bluetooth, USB, FM/DAB radio) with album or station artwork and text. Also trip data (configurable total-mileage font size and dynamic trip mode), powertrain data, tire pressure and temperature, alerts, and a plug-in hybrid charge-completion estimate.
+- **Right BC widget:** multi-source media (CarPlay, Android Auto, Bluetooth, USB, FM/DAB radio) with album or station artwork, text, an optional album line and a progress bar coloured by powertrain. An Efficiency card with a curved consumption gauge and the trip computer's period, distances and average speed. A Vehicle health card with tire pressures and temperatures on a drawing of the car, 12V, oil and gearbox, and alerts. A plug-in hybrid charge-completion estimate.
 - **Maneuver card and ETA:** adjustable size, background, alignment, display distance and position.
 - **Element position studio:** move cluster and HUD readouts independently.
 - **HUD:** navigation, vehicle data and distance to the vehicle ahead. Navigation mode can give way to the stock junction map.
-- **Automatic vehicle adaptation:** supports BEV, PHEV and combustion cars, including temperature, gear, battery, braking and regeneration data.
+- **Automatic vehicle adaptation:** supports BEV, PHEV and combustion cars, including temperature, gear, battery, braking and regeneration data, with adjustable red warning temperatures for oil, coolant and gearbox.
+- **Sleep guard:** stops all diagnostic requests once the car is locked and left or the head unit goes to sleep, so the car can sleep.
 
 ## MGU Store source contents
 
@@ -27,11 +28,11 @@ This repository builds packages from Robert Nisipeanu's current sources in [`rob
 
 | Component | Type | Version | Purpose |
 | --- | --- | --- | --- |
-| `cluster-render` | Tool | `2.9.11` (upstream `0.9.5`) | Renders the cluster and HUD layers, GPU text and map edge fading |
-| `waze-on-cluster` | Tool | `2.9.11` (upstream `0.16.5`) | FullView `1632x720`, Waze extractor diagnostics, and projection onto the cluster and HUD |
-| `robertn_waze_cluster` | Optional app | `0.6.19` (upstream `0.7.1`) | "Maps on cluster" control and diagnostics panel |
+| `cluster-render` | Tool | `2.9.12` (upstream `0.9.7`) | Renders the cluster and HUD layers, GPU text and map edge fading |
+| `waze-on-cluster` | Tool | `2.9.12` (upstream `0.16.6`) | FullView `1632x720`, Waze extractor diagnostics, and projection onto the cluster and HUD |
+| `robertn_waze_cluster` | Optional app | `0.7.2` (upstream `0.7.1`) | "Maps on cluster" control and diagnostics panel |
 | `cockpit-fullview` | Tool | `1.1.0` | FullView mode configuration and repair of conflicting settings |
-| `id7_cockpit_plus` | App | `0.9.34` | Menu, cluster widgets and HUD |
+| `id7_cockpit_plus` | App | `0.9.35` | Menu, cluster widgets and HUD |
 
 ## Installing from MGU Store
 
@@ -79,5 +80,4 @@ npm run bench
 
 - `id7_cockpit_plus`, `waze-on-cluster` and `robertn_waze_cluster`: GPL-3.0-only / GPL-3.0-or-later.
 - `cluster-render` client and protocol: MPL-2.0; service: GPL-3.0-or-later.
-- `mgu-render`: GPL-3.0 / MIT.
 - The project builds on work from [`Hyperionism/idrive7-cockpit-plus`](https://github.com/Hyperionism/idrive7-cockpit-plus), [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl), [`chyiz/idrive7-cluster-plus`](https://github.com/chyiz/idrive7-cluster-plus), [`cauliflowermossgrape/idrive7-apps`](https://github.com/cauliflowermossgrape/idrive7-apps), [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps) and [`robertnisipeanu/mgu-store`](https://github.com/robertnisipeanu/mgu-store).

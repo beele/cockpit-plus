@@ -533,10 +533,11 @@ mgu.run({
                     : (sum.hudYieldedToNav ? ('  |  ' + tm('HUD yielded') + ' (' + (yieldReasonName(sum.hudYieldReason) || tm('mini-map')) + ')')
                         : (sum.wocHudOverlay ? ('  |  ' + tm('HUD over Waze'))
                             : (sum.showOwnHudNav ? ('  |  ' + tm('HUD + Nav')) : ''))));
-            const stateTag = !enabled ? tm('Metrics Paused')
+            const verPrefix = (ctx.spec && ctx.spec.version) ? ('v' + ctx.spec.version + '  |  ') : '';
+            const stateTag = verPrefix + (!enabled ? tm('Metrics Paused')
                 : (renderer.ready ? tm('Metrics Active') : tm('Waiting for cluster-render')) +
                   '  |  ' + (t.demo ? tm('Demo') : tm('Live')) + ' ' + vehicleModeName(model.profile.mode) +
-                  clusterNote;
+                  clusterNote);
 
             const socPart = (typeof t.soc === 'number' && isFinite(t.soc)) ? ('SOC ' + Math.round(t.soc) + '%')
                 : (tm('OIL') + ' ' + fmtTempAscii(t.oilTempC, units));

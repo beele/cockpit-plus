@@ -1,27 +1,32 @@
 # Differences from upstream
 
-This repository (`beele/cockpit-plus`, v0.9.34) is a fork of a fork:
+This repository (`beele/cockpit-plus`, v0.9.35) is a fork of a fork:
 
 ```text
-Hyperionism/idrive7-cockpit-plus   v0.9.24 (366ab0f) ──► v0.9.26 (acdd9e6)
-                                        │
-bmw-apps/cockpit-plus-pl                └─► v0.9.25 … v0.9.30 (5608b5d)
-                                                         │
-beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.34
+Hyperionism/idrive7-cockpit-plus   v0.9.24 (366ab0f) ──► v0.9.26 (acdd9e6) ──► v0.9.29 (8459ae5)
+                                        │                                         ┆ ported by hand
+bmw-apps/cockpit-plus-pl                └─► v0.9.25 … v0.9.30 (5608b5d) ─► v0.9.31 (822e9d1)
+                                                         │                  │ merged
+beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.34 ─► v0.9.35
 ```
 
 | Repository | Role | Compared at |
 | --- | --- | --- |
-| [`Hyperionism/idrive7-cockpit-plus`](https://github.com/Hyperionism/idrive7-cockpit-plus) | The original project, in English and Chinese | `acdd9e6`, v0.9.26 (2026-12-08) |
-| [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl) | Polish fork, the direct parent (git remote `upstream`) | `5608b5d`, v0.9.30 (2026-12-11) |
-| [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps) | Source of the native components `cluster-render`, `waze-on-cluster` and `robertn_waze_cluster`, built during each release (see [Native components](#native-components)) | `8890f56`, pinned, the latest (2026-12-12) |
-| [`robertnisipeanu/mgu-store`](https://github.com/robertnisipeanu/mgu-store) | Source of the optional `mgu-render`, built during each release | `272ab8f`, pinned (2026-12-11). The newer commits, up to `9af2c49`, change only other tools |
+| [`Hyperionism/idrive7-cockpit-plus`](https://github.com/Hyperionism/idrive7-cockpit-plus) | The original project, in English and Chinese | `8459ae5`, v0.9.29 (2026-12-13) |
+| [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl) | Polish fork, the direct parent (git remote `upstream`) | `822e9d1`, v0.9.31 (2026-12-12) |
+| [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps) | Source of the native components `cluster-render`, `waze-on-cluster` and `robertn_waze_cluster`, built during each release (see [Native components](#native-components)) | `2cafdd6`, pinned, the latest (2026-12-13) |
+| [`robertnisipeanu/mgu-store`](https://github.com/robertnisipeanu/mgu-store) | Source of `mgu-render`, which this fork published until v0.9.34. No longer built or published here (see [Hyperionism v0.9.29 here](#hyperionism-v0929-here)) | not pinned since v0.9.35 |
 
-Comparison made on 2026-12-11. The native components and bmw-apps were checked again on 2026-12-12. The commands at the end show how to redo it.
+Comparison made on 2026-12-13. The commands at the end show how to redo it.
 
 ## Compared with bmw-apps/cockpit-plus-pl
 
-Apart from the native component update, the [FullView startup fix](#fullview-startup-fix) and the [media cover fix](#media-cover-fix), every difference is a language change or a release change. Features are identical to bmw-apps v0.9.30.
+bmw-apps v0.9.31 is merged. Beyond it, this fork has:
+
+- the [FullView startup fix](#fullview-startup-fix) and the [media cover fix](#media-cover-fix);
+- the [Hyperionism v0.9.29 port](#hyperionism-v0929-here), which replaces bmw-apps' Trip, Fuel and Tire pressure pages with Hyperionism's Efficiency and Vehicle health cards, and bmw-apps' stock-look media card with Hyperionism's coloured one;
+- the [native component update](#native-component-update);
+- language and release changes.
 
 ### FullView startup fix
 
@@ -37,7 +42,7 @@ New in v0.9.32. bmw-apps and Hyperionism both have this bug.
 
 ### Media cover fix
 
-New in v0.9.34. bmw-apps and Hyperionism both have these bugs.
+New in v0.9.34, extended in v0.9.35. bmw-apps and Hyperionism both have these bugs.
 
 - **The bugs:**
   - With Android Auto, the art comes from the cover file named in AA's metadata (`albumArtPath`). The HMI often reports the same track change more than 1.2 s later. That marked the art as still pending, and the HMI's empty `coverArt` then cleared it 5 s later. Nothing read the file again, so the media card showed the placeholder until the next track.
@@ -47,19 +52,23 @@ New in v0.9.34. bmw-apps and Hyperionism both have these bugs.
   - A cover file read that finishes after the player moved to another track is dropped. When the player moves to a track without a cover file, its previous art is cleared after the usual 5 s grace.
   - The cover retries also read the playing player's cover file again, not only the HMI's `coverArt`.
   - Radio pictures have their own slot (`radioCover`) and show only for the station they were sent for (`sameRadioStation()`).
-- **Tests:** a new test in `test/run_tests.js` covers each case with real cover files.
-- **When merging from bmw-apps:** keep these changes and the test.
+- **v0.9.35:** Hyperionism v0.9.29 reads art sent inside a MediaPlayer's own metadata (`COVER_ART`, key 18). That art gets the same protection: `coverKey` (a hash of the bytes) stands in for the cover file's path, and it is decoded synchronously, so a late decode cannot cancel a pending clear.
+- **Tests:** test 36b in `test/run_tests.js` covers each case with real cover files, and case 6 the art inside the metadata.
+- **When merging from bmw-apps or porting from Hyperionism:** keep these changes and the test.
 
 ### Language
 
-- **The menu is English.** All 319 menu strings in `apps/id7_cockpit_plus/app.json` are English again:
-  - 283 use the original wording from Hyperionism v0.9.24.
-  - 10 adjust that wording where bmw-apps changed the behaviour, such as unit symbols and which option is the default.
-  - 26 are labels bmw-apps added, translated from the Polish.
+- **The menu is English.** All menu strings in `apps/id7_cockpit_plus/app.json` are English:
+  - most use the original wording from Hyperionism (v0.9.24, and v0.9.29 for its new settings);
+  - some adjust that wording where bmw-apps changed the behaviour, such as unit symbols and which option is the default;
+  - the labels bmw-apps added are translated from the Polish.
 - **One Display language setting drives the menu and the cluster/HUD texts.** In bmw-apps, the menu was always Polish and a separate setting ("Język tekstów kokpitu") switched only the cluster/HUD texts.
-  - The setting defaults to English, where bmw-apps defaulted to Polish. Its options are English and Polski.
+  - The setting defaults to English, where bmw-apps defaulted to Polish. Its options are English and Polski. There is no Auto option: Hyperionism v0.9.29's automatic language detection is not ported.
   - It has `"reset": 2`, so cars updating from bmw-apps switch to English once.
-- **Polish is still available.** `kit/runtime/locales/pl.json` has 35 new entries, the fork's Polish text for each new English label. Choosing Polski shows the same Polish menu as bmw-apps v0.9.30. The one exception is the setting's own name, now "Język wyświetlania".
+- **Polish is still available.** `kit/runtime/locales/pl.json` maps each English label this fork added to Polish:
+  - for bmw-apps' labels, bmw-apps' own Polish text, so Polski shows the same Polish menu as bmw-apps. The one exception is the setting's own name, now "Język wyświetlania";
+  - for Hyperionism v0.9.29's 7 new labels and 29 card texts (v0.9.35), Polish written for this fork, not by bmw-apps. A native speaker should check them;
+  - v0.9.35 removed the entries of the settings that went away (Total mileage font size and its options, Trip & fuel, Tire pressure & alerts).
 - **Runtime code:**
   - In `kit/runtime/i18n.js`, `tm()` follows the selected language (`tm = t`). It no longer always translates to Polish.
   - `kit/runtime/mgu.js` is back to the original kit logic for menu strings.
@@ -70,44 +79,61 @@ New in v0.9.34. bmw-apps and Hyperionism both have these bugs.
 
 ### Release and other changes
 
-- Version 0.9.31 and up (now 0.9.34) in `app.json`, `package.json` and `mgu-repo.json`, so MGU Store sees an update over bmw-apps 0.9.30.
+- Version 0.9.31 and up (now 0.9.35) in `app.json`, `package.json` and `mgu-repo.json`. MGU Store sees an update over bmw-apps 0.9.31 and Hyperionism 0.9.29.
 - The repository link (`repoLink` in `app.json`, the default repo in `release/build_catalog.js`, the README install source) points to `beele/cockpit-plus`.
 - The turn card distance setting marks its real default ("Always show while routing") instead of "350 m before turn". bmw-apps has the same wrong marker.
 - **Tests:**
   - They expect an English menu and restore the original checks for the Chinese iDrive string bundles.
-  - A new check in `test/run_tests.js` fails if Polish characters appear in `app.json` menu text.
+  - A check in `test/run_tests.js` fails if Polish characters appear in `app.json` menu text, and another if a v0.9.35 label or card text has no Polish.
+  - The BC page tests follow the v0.9.35 cycle: Efficiency, Media, Vehicle health, Off.
 
 ### Native component update
 
-bmw-apps v0.9.30 builds from older upstream commits. This fork moved to the latest ones (details in [Last port](#last-port-2026-12-12)):
+bmw-apps v0.9.31 builds from older upstream commits. This fork is on the latest ones (details in [Last port](#last-port-2026-12-13)):
 
-| | bmw-apps v0.9.30 | Here |
-| --- | --- | --- |
-| `idrive-apps` pin | `53923db` | `8890f56` |
-| `mgu-store` pin | `37702a8` | `272ab8f` |
-| `cluster-render` | 2.9.10 (upstream 0.9.4) | 2.9.11 (upstream 0.9.5) |
-| `waze-on-cluster` | 2.9.8 (upstream 0.15.2) | 2.9.11 (upstream 0.16.5) |
-| `robertn_waze_cluster` | 0.6.18 (upstream 0.7.0) | 0.6.19 (upstream 0.7.1) |
-| `mgu-render` | 0.6.26 | 0.6.33 |
+| | bmw-apps v0.9.31 | Hyperionism v0.9.29 | Here |
+| --- | --- | --- | --- |
+| `idrive-apps` pin | `53923db` | `115018d` | `2cafdd6` |
+| `mgu-store` pin | `37702a8` | (dropped) | (dropped in v0.9.35) |
+| `cluster-render` | 2.9.10 (upstream 0.9.4) | 2.9.11 (upstream 0.9.4) | 2.9.12 (upstream 0.9.7) |
+| `waze-on-cluster` | 2.9.9 (upstream 0.15.2) | 2.9.8 (upstream 0.16.0) | 2.9.12 (upstream 0.16.6) |
+| `robertn_waze_cluster` | 0.6.18 (upstream 0.7.0) | 0.7.1 (upstream's number) | 0.7.2 (upstream 0.7.1) |
+| `mgu-render` | 0.6.26 | not published | not published (Robert's own source has it) |
 
-`native/fullview-patch.js` changed with it, in ways that still work on the older commits:
+`native/fullview-patch.js` differs from bmw-apps' in ways that still work on their older commits:
 
 - The `Makefile` snippets it looks for are the parts that waze-on-cluster 0.15 and 0.16 have in common.
 - The Waze extractor stands down only for the car's SOME/IP route box, not for the phone's own guidance that 0.16 reads.
+- bmw-apps v0.9.31's `waze-on-cluster.conf` settings (`pan_blocks 0`, `tex_level_bits 0`, `dirty_threshold 4`, `dirty_settle_ms 250`, `target_fps 30`, `picture_fps 30`) are kept. Upstream 0.16.6 has every one of these keys, with the same ranges.
+- From Hyperionism v0.9.29: a saved CarPlay patch with upstream's own 1632x720 safe area (`12x552+801+108`, `safe_area.js`'s map-alone default scaled 1.5x) is moved to Cockpit+'s `560x500+536+110`, like the 1088x480 default before it.
 
-The release workflow also takes the `mgu-render` version in its release notes from `UPSTREAM_PINS` instead of a fixed number.
+The release workflow takes the package versions in its release notes from `COCKPIT_PACKAGE_VERSIONS` instead of fixed numbers. It no longer clones `mgu-store` or builds `mgu-render`; bmw-apps still does, as an optional component.
 
 ### Merging new bmw-apps releases
 
 - **Polish labels:** new or changed labels in `app.json` arrive in Polish, and the test suite fails on them. Translate each one to English and add the Polish text to `pl.json` under the English key.
 - **Store texts:** bmw-apps adds a `texts.pl` block to `mgu-repo.json` and `release/build_catalog.js` each release. Drop it and update the English `description` instead.
-- **Version numbers:** a bmw-apps 0.9.31 to 0.9.34 would collide with ours. Always release a version higher than both.
+- **Version numbers:** always release a version higher than both bmw-apps' and ours.
 - **Docs:** the README and release notes arrive in Polish. Translate them into `README.md` and `CHANGELOG.md`.
-- **Native components:** if bmw-apps changes `UPSTREAM_PINS` or `COCKPIT_PACKAGE_VERSIONS`, keep the newer pin and, for each component, a version higher than both. Keep the two changes to `fullview-patch.js` listed above.
+- **Native components:** if bmw-apps changes `UPSTREAM_PINS` or `COCKPIT_PACKAGE_VERSIONS`, keep the newer pin and, for each component, a version higher than both. Keep the changes to `fullview-patch.js` listed above.
+- **mgu-render:** bmw-apps still pins `mgu-store` and builds `mgu-render` (`mguStoreCommit`, `mguRenderVersion`, `patchMguStore`, the release workflow's mgu-store steps). Drop those parts of a merge: this fork doesn't publish it since v0.9.35.
+- **BC pages:** bmw-apps' Trip and Fuel pages (`_paintRightTrip`, `_paintRightFuel`, `tripModeLabelKey`, the `odoFontSize` setting), their Tire pressure page and their media card's look (`_paintRightMedia`) are replaced here. Changes bmw-apps makes to them don't apply; port only what fixes something the Efficiency or Vehicle health card also has.
+- **ResetLogic:** bmw-apps watches ResetLogic3/2/1 all the time for its trip mode. Here those subscriptions are demand-driven (only while the Efficiency page is on), in `syncDemand()`, and one handler (`applyResetLogic`) feeds both decoders. Keep that if bmw-apps changes its decoder.
 
 ## Compared with Hyperionism/idrive7-cockpit-plus
 
-The two repositories share history up to v0.9.24 (`366ab0f`). After that, Hyperionism released v0.9.26 (`acdd9e6`). That commit is not in this repository's history, but bmw-apps re-implemented its changes. Everything else below came from bmw-apps v0.9.25–v0.9.30, plus this fork's language changes.
+The two repositories share history up to v0.9.24 (`366ab0f`). Hyperionism's later commits (v0.9.26 `acdd9e6`, v0.9.29 `8459ae5`) are not in this repository's history:
+
+- bmw-apps re-implemented v0.9.26 (see below).
+- This fork ported v0.9.29 by hand in v0.9.35: a three-way merge of each file with v0.9.26 as the base, then a review of each change (see below).
+
+Port later Hyperionism releases the same way:
+
+```sh
+git fetch https://github.com/Hyperionism/idrive7-cockpit-plus.git main
+git diff 8459ae5 FETCH_HEAD --stat
+git merge-file -p <our file> <(git show 8459ae5:<file>) <(git show FETCH_HEAD:<file>)
+```
 
 ### Hyperionism v0.9.26 here
 
@@ -118,29 +144,53 @@ The two repositories share history up to v0.9.24 (`366ab0f`). After that, Hyperi
 | Media title marquee timer sync in `main.js` | Included |
 | Regression test "v0.9.25 BT/USB multi-instance MediaPlayer…" | Not included. bmw-apps has its own test, "Multi-source MediaPlayer, Android Auto player, FM/DAB Radio…". |
 
+### Hyperionism v0.9.29 here
+
+Ported in v0.9.35.
+
+| Hyperionism v0.9.29 change | Status here |
+| --- | --- |
+| **BDC sleep guard:** `kit/runtime/condition.js` (new), `diag.js` and `readonly-diag.js` send nothing 60 s after the car is locked and left or the head unit goes to sleep. Also the 0x22 reply-identifier check and `onPending` in `diag.js`. `VehicleCondition.vehicleConditionNoCrc` declared and watched | Included as is |
+| **Efficiency card** (curved gauge, `_paintRightTrip`, `_smoothTripEfficiency`, `formatEfficiencyStatus`), ResetLogic3/ResetLogic/ConsumptionHistory3 decoding (`decodeResetLogicData`), `RegenTracker`, `statusConsumptionAverageElectricVehicle` | Included, **replacing bmw-apps' Trip and Fuel pages** (your choice, 2026-12-13). Adapted: <ul><li>One demand-driven ResetLogic handler for both decoders, with ResetLogic2 added (`bcData2`) and the newest generation preferred.</li><li>bmw-apps' trip-mode decoder labels the card when Hyperionism's can't confirm a period.</li><li>The period labels reuse bmw-apps' keys, which have Polish (`EX FACTORY` rather than `SINCE FACTORY`).</li><li>The label is capped at 130 px so long Polish text stays clear of the gauge's "20".</li><li>Trip distance falls back to bmw-apps' 100 m estimate of KombiIF's distance.</li></ul> The page cycle is Efficiency, Media, Vehicle health, Off; there is no Fuel page. `odoFontSize` is removed |
+| **Vehicle health & tires card** (`_paintRightTpmsAlerts`, `_paintRightAlertBanner`, `drawTopDownCarTpms`, `car_schematic.js`) | Included as is, **replacing the Tire pressure page**. It draws down to ry 455 (world y 543); the clearance test follows Hyperionism's new limit |
+| **Custom red warning temps** (`oilWarnC`, `coolantWarnC`, `gearboxWarnC`, `resolveTempThresholds`, gearbox alert in `vehicle_profile.js`); hot oil and gearbox red instead of amber | Included, and extended to bmw-apps' corner modes (`oil_only`, `cool_only`, the right corner's `oil`) and to the right corner in the map modes, which Hyperionism leaves on the defaults |
+| **Coloured media card** (orange or cyan by powertrain, amber paused, remaining time right-aligned, raised 12 px bar) and **album line** (`mediaShowAlbum`) | Included, replacing bmw-apps' stock-look media card (your choice, 2026-12-13). One change: bmw-apps' **Subtle black outline** setting still applies to the media text and marquee title; with it off, the text gets Hyperionism's bold shadow. Their media-colour and layout tests are ported |
+| **Media fixes** in `media_tracker.js` | Included, merged with the [media cover fix](#media-cover-fix):<ul><li>more metadata keys and cover sources (art inside the metadata, more HMI fields, `file://localhost` and URL-encoded paths);</li><li>placeholder texts ignored; Android Auto three-row title and album;</li><li>start paused; no forced "playing" on HMI metadata;</li><li>more player states (`IDLE`/`NONE`/`0`/`4`: a stop when the HMI shows nothing, else a pause; `NOT_PLAYING` checked before `PLAYING`);</li><li>stalled progress pauses; disconnect clears after 5 s (`_clearDisconnectedMedia`, which keeps the HMI main-menu text while the radio is on, for bmw-apps' radio card);</li><li>broader cover-refetch condition.</li></ul> |
+| JPEG `FF FF` padding, recalibrated wing backdrop geometry (`image_decode.js`) | Included as is |
+| App version at the start of the status line (`main.js`) | Included |
+| `idrive-apps` upgrade (`115018d`, packages 2.9.11 / 2.9.8 / 0.7.1), `always_packed` mask rewrite in `patchHostVideoMask` | Here newer (`2cafdd6`). Their mask rewrite is equivalent to bmw-apps' (since v0.9.28), which is kept: `mask_effects()` compiles the block mask only after the atlas mask, and `always_packed` implies `pan_blocks` |
+| `12x552+801+108` safe-area migration | Included |
+| Dropped `mgu-render` and the `--mgu-store` patch option | Followed in v0.9.35 (your choice, 2026-12-13). Their release notes say only "removed redundant dependencies". What we found: <ul><li>Cockpit+ doesn't use it: no `requires`, no code. The kit's GPU screen path could use it, but Cockpit+'s screens are all iDrive menus.</li><li>Robert publishes it himself from `robertnisipeanu/mgu-store`, one of the sources MGU Store comes with, as a release (`mgu-render@0.6.34`).</li><li>In his `release/release.js` it is one of the `GATED` components (with the Store, Updater and Deploy): published only after a passing `release-check`, because it "draws an app's picture". Our copy was built from his release commit but outside that gate, under the same version number.</li></ul> Cars that installed it from this source keep it, with updates from Robert's source |
+| Rust toolchain step in `release.yml` | Not needed: GitHub's runner has rustup, which installs the pinned toolchain (`rust-toolchain.toml`) by itself; the v0.9.34 release ran upstream's Rust tests |
+| `scripts/configure-waze-pods.sh` removed | Followed: it writes `waze-on-cluster.local.conf`, which the open-source waze-on-cluster doesn't read |
+| **Auto display language** (`HMIContext.currentDisplayLanguage`, `mgu.js`/`i18n.js` detection, `reportSystemLanguage`) | Not included: English or Polski, no Auto (bmw-apps removed it) |
+| Tracked `__pycache__` files and `locales/zh-CN.tsv` removed | Not followed (no effect on the app) |
+| Tests | Ported: sleep guard, Efficiency, Vehicle health and thresholds, media pause/disconnect/AA. Their media-colour test is rewritten for our media card; their language-detection test is replaced by a Polish coverage test |
+
 ### Added since v0.9.24
 
-Details are in `CHANGELOG.md` (v0.9.25–v0.9.34).
+Details are in `CHANGELOG.md` (v0.9.25–v0.9.35).
 
 - **Waze guidance:**
   - Turn cards and ETA from Waze, read off the CarPlay screen by a C++ extractor. The sources are `apps/id7_cockpit_plus/waze_nav.js` and `native/waze_nav/`; the extractor is built into `waze-on-cluster`.
+  - Street names are voted over the last 2 s of turn-card frames (bmw-apps v0.9.31).
   - Two new Waze diagnostics rows, and a setting to cover the stock street name.
   - Navigation over SOME/IP (Google Maps, Apple Maps, BMW) keeps priority over Waze.
 - **Right widget:**
-  - Trip, fuel and media are separate BC pages, with a more stock look.
-  - The trip mode label follows the car's trip computer setting (`ResetLogic`).
-  - Trip distance is shown to 100 m.
-  - A total-mileage font size setting, and an optional black text outline.
-  - Android Auto and FM/DAB/AM radio as media sources.
+  - Efficiency, Media and Vehicle health are separate BC pages (Hyperionism v0.9.29's cards; bmw-apps' Trip and Fuel pages were replaced in v0.9.35).
+  - Android Auto and FM/DAB/AM radio as media sources, an optional album line, and an optional black text outline on the media card.
   - BC page switching without flicker.
 - **Cluster:**
   - A font size setting for the D1–D8 gear display.
   - New options for the corner indicators: engine oil temp, coolant only, engine oil only.
+  - Adjustable red warning temperatures for oil, coolant and gearbox.
+  - The speed readout holds its number until speed is 0.3 km/h past the rounding point (`SpeedDisplayFilter`, bmw-apps v0.9.31).
   - Fixed map centering, and fixed corner clipping in `always_packed` mode (`cluster-render` patch).
+- **Sleep guard** in the kit's diagnostics (Hyperionism v0.9.29).
 - **Native components:**
-  - Rebuilt from a newer `robertnisipeanu/idrive-apps` commit: `8890f56` here, `9da968c` in Hyperionism.
-  - Published as `cluster-render` 2.9.11, `waze-on-cluster` 2.9.11 and `robertn_waze_cluster` 0.6.19. Hyperionism has 2.9.9, 2.9.7 and 0.6.17.
-  - These numbers now live in `COCKPIT_PACKAGE_VERSIONS` in `native/fullview-patch.js`.
+  - Rebuilt from a newer `robertnisipeanu/idrive-apps` commit: `2cafdd6` here, `115018d` in Hyperionism.
+  - Published as `cluster-render` 2.9.12, `waze-on-cluster` 2.9.12 and `robertn_waze_cluster` 0.7.2. Hyperionism has 2.9.11, 2.9.8 and 0.7.1.
+  - These numbers live in `COCKPIT_PACKAGE_VERSIONS` in `native/fullview-patch.js`.
   - How these components are built and how to port upstream changes: see [Native components](#native-components).
 - **Release workflow:**
   - Builds with `--language en`.
@@ -152,9 +202,9 @@ Details are in `CHANGELOG.md` (v0.9.25–v0.9.34).
 
 ### Language options
 
-- **Hyperionism:** a Display language setting with Auto (follow the car), Simplified Chinese, Traditional Chinese and English, defaulting to Auto. Its README and release notes are in Chinese and English.
+- **Hyperionism:** a Display language setting with Auto (follow the car), Simplified Chinese, Traditional Chinese and English, defaulting to Auto. v0.9.29 reads the car's display language from `HMIContext`. Its README and release notes are in Chinese and English.
 - **Here:** English (default) or Polski. bmw-apps removed the Auto and Chinese options.
-  - The Chinese translations and CJK font are still bundled.
+  - The Chinese translations and CJK font are still bundled, with Hyperionism v0.9.29's new strings.
   - The Chinese iDrive string bundles are still built.
   - The cockpit can no longer be switched to Chinese from the menu.
 
@@ -164,7 +214,7 @@ Details are in `CHANGELOG.md` (v0.9.25–v0.9.34).
 | --- | --- | --- |
 | Display language | Auto | English |
 | Media card ambient album backdrop | On | Off |
-| Right widget: Tire pressure & alerts | On | Off |
+| Right widget: Vehicle health & tires | On | Off |
 | Smart anomaly alerts | On | Off |
 | Friction brake indicator | Segments + bar / g | Off |
 | Current gear (1-8 in D) | Below speed | Off |
@@ -181,11 +231,11 @@ Details are in `CHANGELOG.md` (v0.9.25–v0.9.34).
 
 The "Fetch, patch & build" step in `.github/workflows/release.yml`:
 
-1. Clones `idrive-apps` at `UPSTREAM_PINS.idriveAppsCommit` in `native/fullview-patch.js`, now `8890f56`. It also clones `robertnisipeanu/mgu-store` at `mguStoreCommit`, now `272ab8f`, for `mgu-render`.
-2. Runs `node native/fullview-patch.js --idrive-apps <dir> --mgu-store <dir>`. The script edits upstream files by exact search and replace, and stops with an error if a snippet it looks for is missing:
+1. Clones `idrive-apps` at `UPSTREAM_PINS.idriveAppsCommit` in `native/fullview-patch.js`, now `2cafdd6`. (Up to v0.9.34 it also cloned `robertnisipeanu/mgu-store` to build `mgu-render`.)
+2. Runs `node native/fullview-patch.js --idrive-apps <dir>`. The script edits upstream files by exact search and replace, and stops with an error if a snippet it looks for is missing:
    - **cluster-render:** raises the map texture limit to 1632x720 and adds the bezel and dial mask to the video shaders.
    - **waze-on-cluster:**
-     - Sets `tex_size`, `idle_ms` and `stall_ms` in `waze-on-cluster.conf`.
+     - Sets `tex_size`, `idle_ms` and `stall_ms` in `waze-on-cluster.conf`, and bmw-apps' exact-picture settings (`pan_blocks`, `tex_level_bits`, `dirty_threshold`, `dirty_settle_ms`, `target_fps`, `picture_fps`).
      - Patches the native map zoom, the CarPlay screen size in mm, the resolution and safe-area arguments in `patchd.js`, and map-only ShowUI in `carplay_locate.js`.
      - Copies the Waze extractor from `native/waze_nav/` and adds it to `Makefile`, `keys.cpp` and `main.cpp`.
      - Stops the extractor while the car's SOME/IP route box guides (`someip_guided`), but not for the phone's own guidance from the 0.16 guidance hook (`guidance.on_hook()`).
@@ -197,10 +247,9 @@ Each component is published with a version from `COCKPIT_PACKAGE_VERSIONS` in `n
 
 | Component | Upstream version at the pin | Published as |
 | --- | --- | --- |
-| `cluster-render` | 0.9.5 | 2.9.11 |
-| `waze-on-cluster` | 0.16.5 | 2.9.11 |
-| `robertn_waze_cluster` | 0.7.1 | 0.6.19 |
-| `mgu-render` (from `mgu-store`) | 0.6.33 | 0.6.33, its upstream number |
+| `cluster-render` | 0.9.7 | 2.9.12 |
+| `waze-on-cluster` | 0.16.6 | 2.9.12 |
+| `robertn_waze_cluster` | 0.7.1 | 0.7.2 (above Hyperionism's 0.7.1, which uses upstream's number) |
 
 ### How Cockpit+ uses them
 
@@ -208,7 +257,7 @@ Each component is published with a version from `COCKPIT_PACKAGE_VERSIONS` in `n
 - **waze-on-cluster:** only through files. `nav_tracker.js` and `overlay_renderer.js` read `/run/waze-on-cluster/status.json`. `waze_nav.js` reads `/run/waze-on-cluster/waze_nav.json`, which the patched-in Waze extractor writes.
 - **robertn_waze_cluster:** the app does not use it. It is the optional "Maps on cluster" app.
 - **cockpit-fullview** (`tools/cockpit-fullview`): edits the `.local.conf` files of `cluster-render` and `waze-on-cluster`, and restores them when it is deactivated.
-- `requires` in `app.json` and `mgu-repo.json` names `cluster-render` 2.9.11 and `waze-on-cluster` 2.9.11.
+- `requires` in `app.json` and `mgu-repo.json` names `cluster-render` 2.9.12 and `waze-on-cluster` 2.9.12.
 
 ### Porting changes from idrive-apps
 
@@ -220,7 +269,7 @@ The Claude Code skill `update-native-components` (`.claude/skills/update-native-
    - Keep the `COCKPIT_*` markers. They stop a patch from being applied twice.
 3. **Read the upstream changes, not only the failed snippets.** A change can apply cleanly and still clash with what Cockpit+ adds, such as the Waze turn cards.
 4. **Update the numbers:**
-   - `idriveAppsCommit` in `UPSTREAM_PINS`, and `mguStoreCommit` and `mguRenderVersion` for `mgu-render`.
+   - `idriveAppsCommit` in `UPSTREAM_PINS`.
    - In `COCKPIT_PACKAGE_VERSIONS`, the version of each component that changed.
    - `requires` in `apps/id7_cockpit_plus/app.json` and `mgu-repo.json`.
    - The expected versions in `test/run_tests.js` and `test/fullview_companion_test.js`.
@@ -230,42 +279,64 @@ The Claude Code skill `update-native-components` (`.claude/skills/update-native-
 
 Changes that bmw-apps makes to these components arrive with a normal merge of `upstream/main`, as edits to `native/fullview-patch.js`, `native/waze_nav/` and the version numbers. Hyperionism is not in this repository's history, so port its changes to those paths by hand.
 
-### Last port (2026-12-12)
+### Last port (2026-12-13)
 
-- **`idrive-apps`:** from `585571d` to `8890f56` (`release: cluster-render@0.9.5, waze-on-cluster@0.16.5`), 6 commits. `waze-on-cluster` went from upstream 0.16.2 to 0.16.5 and is published as 2.9.11 (was 2.9.10). `cluster-render` went from upstream 0.9.4 to 0.9.5 and is published as 2.9.11 (was 2.9.10). `robertn_waze_cluster` is unchanged.
-- **`mgu-store`:** stays at `272ab8f`. Its 19 newer commits, up to `9af2c49`, change other tools, but nothing in `native/mgu-render` or `release/`. `mgu-render` stays at 0.6.33.
+- **`idrive-apps`:** from `8890f56` to `2cafdd6` (`release: cluster-render@0.9.7, waze-on-cluster@0.16.6`), 5 commits over two releases:
+  - `cluster-render` went from upstream 0.9.5 to 0.9.7;
+  - `waze-on-cluster` went from 0.16.5 to 0.16.6;
+  - `robertn_waze_cluster` (0.7.1) is unchanged upstream.
+- **`mgu-store`:** no longer pinned. `mgu-render` is not built or published from this source any more (as Hyperionism did in v0.9.29). The patch script, the release workflow and the skill's scripts no longer clone `mgu-store`.
+- **Versions:** v0.9.35 is not released yet, so the packages keep the numbers first chosen for it:
+  - `cluster-render` and `waze-on-cluster` 2.9.12 carry both upstream releases (0.9.6 and 0.9.7, 0.16.6) and the patch's changes;
+  - `robertn_waze_cluster` 0.7.2: unchanged content, numbered above Hyperionism's 0.7.1 (your choice, 2026-12-13).
 
 What changed upstream:
 
-- **Shutdown checks (#382, 0.16.3).** `shutdown_mark.sh` checks CarPlay and Android Auto together and waits at most half a second for each service's status.
-- **Android Auto receive buffer (#375, 0.16.4).** On iDrive 7, the in-memory patch (`preload/wocpatch.c`) now also wraps `setsockopt`, so Android Auto's phone connection keeps TCP receive autotuning. It takes effect the next time Android Auto starts.
-- **Save logs for audio glitches (#383, 0.16.5 and cluster-render 0.9.5).**
-  - The `woc-journal` daemon has a new sampler (`daemon/src/sampler.rs`). Once a second it writes the cluster stream, the Wi-Fi interfaces, the map state (from `status.json`), cluster-render's upload (from the new `/run/cluster-render/counters.txt`) and the CPU time of the audio and projection threads to `samples.log`, in RAM only.
-  - `patchd.js` keeps DLT tracing on during a wireless CarPlay or Android Auto session (`projection.js`, `followSync`), raises only that app's Cinemo contexts to INFO, and keeps their audio lines for Save logs. dlt-receive now runs only while that follow or a capture window is open.
-  - `map_feeds.cpp` adds a `pictures:` line to the map's report.
+- **cluster-render 0.9.6:**
+  - On iDrive 7, **Hide BMW's turn box** resumes after seat-belt warnings (#384). BMW's warning display still takes priority.
+  - An invalid upload cap, floor or step is reported at startup instead of silently disabling the limit (#116). An explicit cap of 0 still means no limit.
+- **cluster-render 0.9.7 and waze-on-cluster 0.16.6 (#385, "Reduce cluster map traffic and skip superseded phone frames"):** a new optional layer hint, `map_updates`, which waze-on-cluster now sends by default (`map_updates = 1` in its conf). With it:
+  - exact writes are trimmed to the bytes that changed;
+  - a waiting shared-memory frame is replaced by a newer one without being copied;
+  - the map's writes are paced at least 16 ms apart at 30 fps;
+  - a whole exact refresh can span several flushes;
+  - a **1088x480** map with packed blocks can send a dictionary of distinct 4×4 blocks plus indices, drawn by a new indexed block shader (`crk::map_block_shader()`, `edge_block_shader(true)`, `VideoLayer::dictionary()`).
+  - `picture_fps` now defaults to 30, as bmw-apps already set it.
 
-What the port needed: only the pin and the version numbers. `fullview-patch.js` is unchanged.
+What the port needed in `fullview-patch.js`:
+
+- the pin and the upstream numbers in the comments;
+- **`patchHostVideoMask`, for 0.9.7** (each step keeps working on 0.9.6, checked by applying the patch to `84a4365`):
+  - `video_layer.h`: the mask shader declarations anchor on `kEdgeAtlasFragmentShader`'s declaration, since `kEdgeBlockFragmentShader` became `edge_block_shader(bool)`;
+  - `video_layer.cpp`: `make_block_quads` keeps upstream's new `u_indexed` line; a dictionary layer is never masked (`!dictionary_` in `masked` and `want_mask`), because the mask shaders read direct blocks only;
+  - `compositor.h`: anchors on the lines both shapes share, since `edge_fx_` is now three long;
+  - `compositor.cpp` `arrange()`: a branch for the new shape, which also clears the mask for a dictionary layer (`video->dictionary() || !mask_effects()`).
+  - In practice no masked layer is a dictionary layer: Cockpit+'s FullView map is 1632x720, and bmw-apps' `pan_blocks 0` turns packed blocks off, so the indexed path never starts. The guard only makes sure our shader never meets indexed data.
+- `waze-on-cluster/src/main.cpp`: the config-range edit anchors on `{"always_packed", 0, 1}`, which 0.16.6 follows with `map_updates`;
+- bmw-apps v0.9.31's six `waze-on-cluster.conf` keys, merged from bmw-apps. Their meaning in 0.16.6:
+  - `pan_blocks 0`: every update exact, never the softer 4×4 blocks, which also turns `always_packed` and the dictionary off in cluster-render;
+  - `tex_level_bits 0`: exact levels, which also helps the Waze extractor read the frame;
+  - `dirty_threshold`/`dirty_settle_ms`: a finer noise filter;
+  - `picture_fps 30`: no pictures beyond the 30 a second the cluster takes (now upstream's default too).
+  - `map_updates` stays at upstream's 1: its trimming, coalescing and pacing apply to our exact writes too.
+- one more safe area in `cockpitMigrateKeepArgs`, from Hyperionism.
+- One anchor matches twice in both trees: `blocks_shown_ = parked_ = false;` (`video_layer.cpp`, in attach and in detach). The patch resets `masked_quads_` in both, which is what both places need.
 
 What needed no change:
 
-- Every snippet still matches. In the files the patch edits, upstream changed `Makefile` (a new `projection` node test, a preload test library), `patchd.js` (the DLT follow) and `component.json` (the new `projection.js`), away from the patch's anchors.
-- `main.cpp`, `keys.cpp`, `waze-on-cluster.conf`, `card_choice.h` and `guided_card.h` are unchanged, so `someip_active()` and the Waze extractor mean the same as before.
-- `status.json`'s fields and cluster-render's `status.txt` and protocol are unchanged. `counters.txt` is a new file beside `status.txt`; Cockpit+ does not read it. The new sampler reads `status.json` as JSON, so the patch's extra fields do no harm.
-- Upstream's CI dependencies (Node 22.12.0, the GL libraries, Rust from `rust-toolchain.toml`) and its release tooling are unchanged.
+- `status.json`'s fields, cluster-render's `status.txt`, the `host` op Cockpit+ uses, the release tooling and upstream's CI dependencies are unchanged. PROTOCOL.md only adds the `map_updates` layer key, which Cockpit+ doesn't send (it hosts the map; waze-on-cluster owns the layer).
 
-Validated with `validate-docker.sh --with-mgu-render` on the patched tree:
+Validated with `validate-docker.sh` on the patched tree at `2cafdd6`:
 
-- Upstream's `make test` passes for `cluster-render` and `waze-on-cluster`, including the new `projection` test.
+- Upstream's `make test` passes for `cluster-render` (with 0.9.7's new compositor tests) and `waze-on-cluster`, including bmw-apps v0.9.31's Waze extractor changes and their test.
 - The release build passes. The built versions and `requires` match `COCKPIT_PACKAGE_VERSIONS`, and the `waze-on-cluster` binary contains the Waze extractor.
-- `mgu-render` 0.6.33 builds.
-- The script's extractor check failed at first although the extractor was in. It piped `tar` into `grep -q`, and under `pipefail` tar's broken pipe failed the check. It now extracts the binary to a file first.
+- The patch also still applies, idempotently and with every marker in, at `84a4365` (0.9.6 / 0.16.5).
 
-Still to check:
+Still to check in the car:
 
-- **In the car:**
-  - CarPlay and Android Auto audio and the cluster map should be as smooth as before. During a wireless session the head unit now keeps DLT tracing on, with the CarPlay or Android Auto app's media logs at INFO.
-  - Android Auto's main and cluster map should keep up better while panning (iDrive 7, from the next Android Auto start).
-  - Maps on cluster's Save logs should now include `samples.log` and the `audio` lines in `patchd-logs.json`.
+- The cluster map with bmw-apps' exact-picture settings and 0.9.7's map updates: as smooth as before while panning, and sharper. bmw-apps tested their settings on waze-on-cluster 0.15.2; here they run on 0.16.6.
+- The FullView edge mask after the 0.9.7 shader rework: dials and bezel still fade cleanly.
+- **Hide BMW's turn box** after seat-belt warnings.
 
 ### Checking a new upstream commit
 
@@ -278,14 +349,12 @@ The same by hand:
 
 ```sh
 git clone https://github.com/robertnisipeanu/idrive-apps.git /tmp/idrive-apps
-git clone https://github.com/robertnisipeanu/mgu-store.git /tmp/mgu-store
-git -C /tmp/idrive-apps log --oneline 8890f56..HEAD           # commits since the pin
-git -C /tmp/idrive-apps diff --stat 8890f56 HEAD -- native/cluster-render native/waze-on-cluster apps/robertn_waze_cluster
-git -C /tmp/mgu-store diff --stat 272ab8f HEAD -- native/mgu-render release
-node native/fullview-patch.js --idrive-apps /tmp/idrive-apps --mgu-store /tmp/mgu-store  # stops at the first snippet that moved
+git -C /tmp/idrive-apps log --oneline 2cafdd6..HEAD           # commits since the pin
+git -C /tmp/idrive-apps diff --stat 2cafdd6 HEAD -- native/cluster-render native/waze-on-cluster apps/robertn_waze_cluster
+node native/fullview-patch.js --idrive-apps /tmp/idrive-apps  # stops at the first snippet that moved
 ```
 
-Replace `8890f56` and `272ab8f` with the current `idriveAppsCommit` and `mguStoreCommit` after a port.
+Replace `2cafdd6` with the current `idriveAppsCommit` after a port.
 
 ## Redoing this comparison
 

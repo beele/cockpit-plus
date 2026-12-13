@@ -2,7 +2,7 @@
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
   "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. The whole app is in English, with one Display language setting for English or Polish. Important: Waze guidance (maneuver cards and ETA) only works when Waze is open full-screen on the main CarPlay screen.",
-  "version": "0.9.34",
+  "version": "0.9.35",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -30,8 +30,8 @@
     "ID7"
   ],
   "requires": {
-    "cluster-render": "2.9.11",
-    "waze-on-cluster": "2.9.11",
+    "cluster-render": "2.9.12",
+    "waze-on-cluster": "2.9.12",
     "cockpit-fullview": "1.1.0"
   },
   "signals": {
@@ -95,7 +95,8 @@
     },
     "de.bmw.infrastructure.VehicleCondition": {
       "_optional": "pause UDS polling when car is locked & asleep",
-      "VehicleCondition": "s"
+      "VehicleCondition": "s",
+      "vehicleConditionNoCrc": "s"
     },
     "de.bmw.infotainment.navigation.guiding.Guidance": {
       "_optional": "read BMW navigation route state, turns, lanes, ETA & intersection state for Cluster + HUD navigation",
@@ -167,13 +168,14 @@
       "statusBordcomputerAverage": "rs",
       "statusBordcomputerTravelData": "rs",
       "statusBordcomputerElectricData": "rs",
+      "statusConsumptionAverageElectricVehicle": "rs",
       "statusKombiSelection": "rs",
       "statusDisplayElectricalPowerDistribution": "rs",
       "statusShowTimeDate": "rs",
       "timeDateUTC": "rs"
     },
     "de.bmw.infotainment.resetlogic.ResetLogic3": {
-      "_optional": "active trip computer reset mode (Since Start / Individual / Refuel / Charge / Long-term)",
+      "_optional": "Car Status trip computer period (Since Start / Individual / Refuel / Charge / Long-term) and its averages and distances, for the Efficiency card",
       "bcDataAll": "rs"
     },
     "de.bmw.infotainment.resetlogic.ResetLogic2": {
@@ -181,8 +183,13 @@
       "bcDataAll": "rs"
     },
     "de.bmw.infotainment.resetlogic.ResetLogic": {
-      "_optional": "fallback active trip computer reset mode (Gen1)",
-      "bcDataAll": "rs"
+      "_optional": "fallback trip computer period and averages (Gen1)",
+      "bcDataAll": "rs",
+      "averageConsumption": "rs"
+    },
+    "de.bmw.infotainment.ConsumptionHistory3": {
+      "_optional": "the Car Status period selected for the Efficiency card",
+      "resetOption": "rs"
     },
     "com.harman.infotainment.systeminfrastructure.autotime.autotime.AutoTime": {
       "_optional": "head-unit local clock and timezone offset for charging finish time",
@@ -340,7 +347,10 @@
         "fuelEffUnit",
         "evEffUnit",
         "pressUnit",
-        "coldOilC"
+        "coldOilC",
+        "oilWarnC",
+        "coolantWarnC",
+        "gearboxWarnC"
       ]
     },
     {
@@ -414,9 +424,9 @@
         ],
         "widgetMedia",
         "mediaBackdrop",
-        "widgetTrip",
+        "mediaShowAlbum",
         "rightWidgetTextOutline",
-        "odoFontSize",
+        "widgetTrip",
         "widgetTpms",
         [
           "checkbox",
@@ -673,48 +683,26 @@
       "default": false
     },
     {
+      "key": "mediaShowAlbum",
+      "label": "Media card show album line",
+      "type": "bool",
+      "default": false
+    },
+    {
       "key": "widgetTrip",
-      "label": "Right widget: Trip & fuel",
+      "label": "Right widget: Efficiency & trip",
       "type": "bool",
       "default": true
     },
     {
       "key": "rightWidgetTextOutline",
-      "label": "Subtle black outline on right widget text",
+      "label": "Subtle black outline on media card text",
       "type": "bool",
       "default": true
     },
     {
-      "key": "odoFontSize",
-      "label": "Total mileage font size",
-      "type": "choice",
-      "default": "1",
-      "options": [
-        [
-          "1",
-          "Default (100%)"
-        ],
-        [
-          "1.2",
-          "Larger (+20%)"
-        ],
-        [
-          "1.4",
-          "Large (+40%)"
-        ],
-        [
-          "1.6",
-          "Extra large (+60%)"
-        ],
-        [
-          "2.6",
-          "Huge (+160%)"
-        ]
-      ]
-    },
-    {
       "key": "widgetTpms",
-      "label": "Right widget: Tire pressure & alerts",
+      "label": "Right widget: Vehicle health & tires",
       "type": "bool",
       "default": false
     },
@@ -1287,6 +1275,54 @@
         75,
         80,
         85
+      ]
+    },
+    {
+      "key": "oilWarnC",
+      "label": "Oil red warning temp",
+      "type": "number",
+      "unit": "degC",
+      "default": 118,
+      "steps": [
+        105,
+        110,
+        115,
+        118,
+        120,
+        125,
+        130,
+        135
+      ]
+    },
+    {
+      "key": "coolantWarnC",
+      "label": "Coolant red warning temp",
+      "type": "number",
+      "unit": "degC",
+      "default": 108,
+      "steps": [
+        95,
+        100,
+        105,
+        108,
+        110,
+        115,
+        120
+      ]
+    },
+    {
+      "key": "gearboxWarnC",
+      "label": "Gearbox red warning temp",
+      "type": "number",
+      "unit": "degC",
+      "default": 105,
+      "steps": [
+        95,
+        100,
+        105,
+        110,
+        115,
+        120
       ]
     },
     {

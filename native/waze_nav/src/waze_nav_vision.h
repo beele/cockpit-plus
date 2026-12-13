@@ -144,8 +144,11 @@ public:
     const std::vector<NamedTemplate> &ext_dists() const { return ext_dists_; }
     const std::vector<NamedTemplate> &ext_strs() const { return ext_strs_; }
 
+    /* out_second/out_second_score (optional): the best template of a different
+     * character, so callers can tell a clear match from a near tie. */
     char match_char(const GrayImg &glyph, const char *allowed, float *out_score,
-                    float cap_ratio = 1.0f) const;
+                    float cap_ratio = 1.0f, char *out_second = nullptr,
+                    float *out_second_score = nullptr) const;
 
 private:
     struct CharTpl {
@@ -232,6 +235,17 @@ private:
 
 /* Orchestrates ScreenGrab + Card/ETA readers + Cluster MapArrow/RouteTrace
  * + 2-frame debounce + 3s card hold, producing compact JSON for Cockpit+. */
+/* Street-name consensus over the turn-card frames of the last 2 s (waze_nav_vision.cpp). */
+class RoadConsensus {
+public:
+    std::string feed(const std::string &maneuver, const std::string &road, int64_t now_ms);
+    void reset() { votes_.clear(); shown_.clear(); maneuver_.clear(); }
+private:
+    struct Vote { std::string road; int64_t ms; };
+    std::vector<Vote> votes_;
+    std::string shown_;
+    std::string maneuver_;
+};
 class WazeNavExtractor {
 public:
     WazeNavExtractor(bool enabled = true, int grab_fps = 4,
@@ -267,6 +281,7 @@ private:
     int miss_card_streak_ = 0;
     bool route_confirmed_ = false;
     int64_t route_confirmed_until_ms_ = 0;
+    RoadConsensus road_vote_;
     WazeNavSnapshot snap_;
 };
 

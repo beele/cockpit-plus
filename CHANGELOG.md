@@ -1,5 +1,81 @@
 # Changelog
 
+## v0.9.35
+
+Brings in `bmw-apps/cockpit-plus-pl` v0.9.31 and Hyperionism v0.9.29, and updates the native components.
+
+### Right widget (BC pages)
+
+- **New Efficiency card**, in place of the Trip and Fuel pages (from Hyperionism):
+  - A curved gauge in the style of BMW's own, with the current consumption and a Ø mark for the average.
+  - The average and distances follow the period chosen in the car's trip computer (Since start, Since refuel, Individual, ...), whose name shows at the top left.
+  - A row with coasting distance (or driving time), average speed and trip distance. Plug-in hybrids show the eDrive distance; electric cars the EV range when coasting isn't known.
+  - Electrified cars show eDrive, regeneration and why the engine started. Combustion cars use orange.
+  - The total mileage page and its **Total mileage font size** setting are gone. The setting **Right widget: Trip & fuel** is now **Right widget: Efficiency & trip**.
+- **New Vehicle health & tires card**, in place of **Tire pressure & alerts** (from Hyperionism): a drawing of the car with the four tire pressures and temperatures, and 12V, oil (or the high-voltage battery) and gearbox (or charge level) below it. Anything out of range is highlighted, and alerts show on the same card.
+- **Coloured media card** (from Hyperionism), in place of the grey and red stock look:
+  - The progress bar, the note icon and the glow behind it are orange on combustion cars and cyan on electrified ones, and amber while paused.
+  - The time left shows above the right end of the bar, with "PAUSED" in front of it while paused.
+  - Without art, the note icon sits on a dark tile.
+  - The title, artist and bar sit a little higher, clear of the stock scale below the card.
+  - New setting **Media card show album line** (off by default) adds the album under the artist.
+  - **Subtle black outline** is thinner, and now applies to the media card only; with it off, the text has Hyperionism's soft shadow. The new cards have their own outline.
+
+### Media
+
+- **Pause is shown correctly** (from Hyperionism):
+  - Until playback is confirmed, a track shows as paused, and a paused track stays paused when the head unit sends its details again.
+  - Players that report "idle" or "stopped" are understood. When the head unit's progress stops for a few seconds, the track shows as paused.
+- **After a phone disconnects**, the card shows "No Media Playing" after 5 seconds instead of the last track.
+- "No active entertainment source" and similar texts are no longer shown as a track title.
+- **Android Auto:** the title no longer turns into the album name, and the album comes from the third line.
+- **More album art reaches the card:**
+  - art sent inside the player's own track details;
+  - cover files given as `file://` addresses or with encoded characters;
+  - JPEG files with padding bytes;
+  - single-part covers without a size.
+- **Art inside a player's own track details stays for the whole track,** like Android Auto's cover files since v0.9.34.
+
+### Cluster
+
+- **Adjustable red warning temperatures** for oil, coolant and gearbox, in **Units & Thresholds** (from Hyperionism). The defaults are the same as before (118, 108 and 105 °C).
+  - Hot oil and gearbox now show red, like coolant, instead of amber.
+  - The gearbox warning alert uses the same temperature.
+- **The speed readout no longer flickers** between two numbers (53/54) at a steady speed (from bmw-apps). The calibration is unchanged.
+- **Waze turn cards read street names better:** the name shown is the one most frames of the last 2 seconds agree on (from bmw-apps).
+- **The cluster map is sharper:** waze-on-cluster sends exact pictures instead of softer 4×4 blocks while the map moves, and makes at most 30 pictures a second (from bmw-apps).
+- The status line on the Cockpit+ screen starts with the app version.
+
+### Battery
+
+- **The car can go to sleep** (from Hyperionism): 60 seconds after the car is locked and left, or the head unit goes to sleep, Cockpit+ stops sending diagnostic requests. Before, they could keep the car's body module awake. Everything resumes when the car is unlocked or the head unit wakes.
+
+### Native components
+
+- **`cluster-render`** 2.9.12 (upstream 0.9.7):
+  - **Less map traffic to the instrument cluster:** only the parts of a map picture that changed are written, a newer phone picture replaces one still waiting without being copied first, and the map's writes are spaced evenly. The head unit does less work per map frame.
+  - On iDrive 7, **Hide BMW's turn box** keeps working after repeated seat-belt warnings.
+  - An invalid upload limit in its settings is reported at startup.
+- **`waze-on-cluster`** 2.9.12 (upstream 0.16.6): asks cluster-render for those smaller map updates, on the cluster and the HUD. Also the sharper map settings above, and a CarPlay patch saved with upstream's own 1632x720 safe area is moved to Cockpit+'s FullView safe area.
+- **`robertn_waze_cluster`** 0.7.2 (upstream 0.7.1, unchanged): only the number changed, to stay above Hyperionism's 0.7.1.
+- **`mgu-render` is no longer published here** (as in Hyperionism v0.9.29). Cockpit+ doesn't use it. Robert publishes it himself from `robertnisipeanu/mgu-store`, a source MGU Store comes with, after his own release checks. If you installed it from this source, it stays installed and gets its updates from his.
+
+### To check in the car
+
+- The Efficiency card: the period name matches the one chosen in the car's trip computer, and the Ø average and trip distance match the car's.
+- The Vehicle health card: tire pressures, 12V, oil and gearbox look right, and nothing overlaps the stock range labels under the card.
+- Media: pause and resume show correctly with CarPlay, Android Auto and Bluetooth, and the art stays for the whole track. The coloured progress bar stays clear of the stock scale under the card.
+- The cluster map: as smooth as before while panning, and sharper.
+- After locking the car: the car goes to sleep as it did without Cockpit+.
+
+### Package versions in v0.9.35
+
+- `id7_cockpit_plus`: **0.9.35**
+- `cluster-render`: **2.9.12**
+- `waze-on-cluster`: **2.9.12**
+- `robertn_waze_cluster`: **0.7.2**
+- `cockpit-fullview`: **1.1.0**
+
 ## v0.9.34
 
 - **Album art stays on the media widget.** With Android Auto (seen with Spotify), the art could change to a placeholder a few seconds into a track and stay that way until the next one. The art now stays for the whole track.

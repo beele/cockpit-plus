@@ -3,9 +3,9 @@
 # native/fullview-patch.js, patched, the way .github/workflows/release.yml
 # does, before a release finds out.
 #
-#   validate-docker.sh [--work DIR] [--skip-tests] [--skip-build] [--with-mgu-render]
+#   validate-docker.sh [--work DIR] [--skip-tests] [--skip-build]
 #
-#   1. prepare  clones idrive-apps and mgu-store at the pins, removes the tags
+#   1. prepare  clones idrive-apps at the pin, removes the tags
 #               not merged into them, applies fullview-patch.js, commits it
 #   2. tests    upstream's `make test` for cluster-render and waze-on-cluster,
 #               in a container like upstream's CI, as a non-root user, in the
@@ -15,7 +15,9 @@
 #               builds for the head unit; then checks the catalog's versions
 #               against COCKPIT_PACKAGE_VERSIONS and that the waze-on-cluster
 #               binary carries the Waze extractor
-#   4. mgu-render (only with --with-mgu-render) `release/release.js build mgu-render`
+#
+# mgu-render (robertnisipeanu/mgu-store) is no longer built or published here
+# since v0.9.35; --with-mgu-render is accepted and ignored.
 #
 # Logs go to DIR/logs. Needs Docker, git and node. The work dir must be one
 # Docker can bind-mount (on macOS: under /Users, /Volumes, /private or /tmp).
@@ -29,14 +31,14 @@ SKILL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 REPO_ROOT=$(git -C "$SKILL_DIR" rev-parse --show-toplevel)
 PATCH="$REPO_ROOT/native/fullview-patch.js"
 WORK=/tmp/cockpit-native-upstream
-RUN_TESTS=1 RUN_BUILD=1 RUN_MGU=0
+RUN_TESTS=1 RUN_BUILD=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --work) WORK=$2; shift 2 ;;
     --skip-tests) RUN_TESTS=0; shift ;;
     --skip-build) RUN_BUILD=0; shift ;;
-    --with-mgu-render) RUN_MGU=1; shift ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    --with-mgu-render) echo "note: mgu-render is no longer built here (v0.9.35); ignoring --with-mgu-render" >&2; shift ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -44,7 +46,6 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd -P)
 LOGS=$WORK/logs
 IDRIVE=$WORK/idrive-apps
-MGU=$WORK/mgu-store
 mkdir -p "$LOGS"
 : > "$LOGS/summary.txt"
 PLATFORM_ARGS=()
@@ -67,15 +68,12 @@ clone_at() { # <owner/repo> <dir> <sha>
 }
 
 # ---- 1. prepare -------------------------------------------------------------
-step "prepare: clone at the pins and apply fullview-patch.js"
+step "prepare: clone at the pin and apply fullview-patch.js"
 IDRIVE_SHA=$(js UPSTREAM_PINS.idriveAppsCommit)
-MGU_SHA=$(js UPSTREAM_PINS.mguStoreCommit)
 clone_at "$(js UPSTREAM_PINS.idriveAppsRepo)" "$IDRIVE" "$IDRIVE_SHA"
-clone_at "$(js UPSTREAM_PINS.mguStoreRepo)" "$MGU" "$MGU_SHA"
-node "$PATCH" --idrive-apps "$IDRIVE" --mgu-store "$MGU"
+node "$PATCH" --idrive-apps "$IDRIVE"
 git -C "$IDRIVE" add -A
 git -C "$IDRIVE" -c user.name=ci -c user.email=ci@local commit -q -m "Apply Cockpit+ FullView 1632x720 patch"
-git -C "$MGU" -c user.name=ci -c user.email=ci@local commit -q --allow-empty -am "Prepare mgu-render release"
 for f in native/waze-on-cluster/src/waze_nav_vision.h native/waze-on-cluster/src/waze_nav_vision.cpp \
          native/waze-on-cluster/test/waze_nav_vision_test.cpp; do
   git -C "$IDRIVE" cat-file -e "HEAD:$f" || { echo "missing committed source: $f" >&2; exit 1; }
@@ -85,7 +83,7 @@ if ! "$SKILL_DIR/scripts/check-markers.sh" "$IDRIVE" > "$LOGS/markers.txt"; then
   result "prepare: FAILED, the patch applied but these edits are missing (see $LOGS/markers.txt)"
   exit 1
 fi
-result "prepare: ok, every edit's marker is in (idrive-apps $(git -C "$IDRIVE" rev-parse --short "$IDRIVE_SHA"), mgu-store $(git -C "$MGU" rev-parse --short "$MGU_SHA"))"
+result "prepare: ok, every edit's marker is in (idrive-apps $(git -C "$IDRIVE" rev-parse --short "$IDRIVE_SHA"))"
 
 # The image follows upstream's CI: its Node version and the daemons' Rust toolchain.
 NODE_VERSION=$(sed -n 's/^ *node-version: *\([0-9.]*\).*/\1/p' "$IDRIVE/.github/workflows/test.yml" | head -1)
@@ -134,7 +132,7 @@ release_build() { # <dir> <log> <ids...>
   return 1
 }
 
-if [ $RUN_BUILD -eq 1 ] || [ $RUN_MGU -eq 1 ]; then
+if [ $RUN_BUILD -eq 1 ]; then
   docker image inspect "$TEST_IMAGE" >/dev/null 2>&1 ||
     docker build -q -t "$TEST_IMAGE" --build-arg NODE_VERSION="$NODE_VERSION" --build-arg RUST_VERSION="$RUST_VERSION" \
       -f "$SKILL_DIR/docker/test.Dockerfile" "$SKILL_DIR/docker" >/dev/null
@@ -188,19 +186,6 @@ EOF
     FAILED=1
     result "build: FAILED, see $LOGS/release-build.log"
     tail -20 "$LOGS/release-build.log"
-  fi
-fi
-
-# ---- 4. mgu-render ------------------------------------------------------------
-if [ $RUN_MGU -eq 1 ]; then
-  step "mgu-render: release.js build mgu-render (log: $LOGS/mgu-render-build.log)"
-  : > "$LOGS/mgu-render-build.log"
-  if release_build "$MGU" "$LOGS/mgu-render-build.log" mgu-render; then
-    result "mgu-render build: ok"
-    ls -l "$MGU/release/out" | sed 's/^/    /'
-  else
-    # optional in release.yml too: a failure there is only a warning
-    result "mgu-render build: FAILED (optional component), see $LOGS/mgu-render-build.log"
   fi
 fi
 

@@ -2,13 +2,14 @@
 # check-upstream.sh: what changed upstream since the pins in
 # native/fullview-patch.js, and whether the patch still applies.
 #
-#   check-upstream.sh [--work DIR] [--idrive-ref REF] [--mgu-ref REF]
-#                     [--idrive-from REF] [--mgu-from REF]
+#   check-upstream.sh [--work DIR] [--idrive-ref REF] [--idrive-from REF]
 #
-#   --work        where the upstream clones live (default /tmp/cockpit-native-upstream;
-#                 validate-docker.sh uses the same clones)
-#   --*-ref       the commit to update to (default origin/HEAD, the latest)
-#   --*-from      the commit to compare from (default: the pin in fullview-patch.js)
+#   --work         where the upstream clone lives (default /tmp/cockpit-native-upstream;
+#                  validate-docker.sh uses the same clone)
+#   --idrive-ref   the commit to update to (default origin/HEAD, the latest)
+#   --idrive-from  the commit to compare from (default: the pin in fullview-patch.js)
+#
+# (mgu-render, from robertnisipeanu/mgu-store, is no longer built here since v0.9.35.)
 #
 # Runs no upstream code: it reads the trees and applies fullview-patch.js
 # (this repository's Node script) to them, then resets them.
@@ -18,17 +19,13 @@ REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && git rev-parse --show-toplevel
 PATCH="$REPO_ROOT/native/fullview-patch.js"
 WORK=/tmp/cockpit-native-upstream
 IDRIVE_REF=origin/HEAD
-MGU_REF=origin/HEAD
 IDRIVE_FROM=
-MGU_FROM=
 while [ $# -gt 0 ]; do
   case "$1" in
     --work) WORK=$2; shift 2 ;;
     --idrive-ref) IDRIVE_REF=$2; shift 2 ;;
-    --mgu-ref) MGU_REF=$2; shift 2 ;;
     --idrive-from) IDRIVE_FROM=$2; shift 2 ;;
-    --mgu-from) MGU_FROM=$2; shift 2 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -37,11 +34,8 @@ WORK=$(cd "$WORK" && pwd -P)
 
 pin() { node -e 'console.log(require(process.argv[1]).UPSTREAM_PINS[process.argv[2]])' "$PATCH" "$1"; }
 IDRIVE_REPO=$(pin idriveAppsRepo)
-MGU_REPO=$(pin mguStoreRepo)
 IDRIVE_FROM=${IDRIVE_FROM:-$(pin idriveAppsCommit)}
-MGU_FROM=${MGU_FROM:-$(pin mguStoreCommit)}
 IDRIVE=$WORK/idrive-apps
-MGU=$WORK/mgu-store
 
 sync_repo() { # <owner/repo> <dir>
   if [ ! -d "$2/.git" ]; then
@@ -61,7 +55,7 @@ ver_at() { # <dir> <rev> <path>
 
 # Applies the patch at <rev>; prints the files it changed (one per line) or
 # the error, and returns the patch's status. Leaves the tree clean.
-patch_at() { # <dir> <rev> <--idrive-apps|--mgu-store>
+patch_at() { # <dir> <rev> --idrive-apps
   local out rc=0
   git -C "$1" checkout -q --detach "$2"
   out=$(node "$PATCH" "$3" "$1" 2>&1) || rc=$?
@@ -78,9 +72,7 @@ patch_at() { # <dir> <rev> <--idrive-apps|--mgu-store>
 section() { printf '\n=== %s\n' "$*"; }
 
 sync_repo "$IDRIVE_REPO" "$IDRIVE"
-sync_repo "$MGU_REPO" "$MGU"
 IDRIVE_TO=$(git -C "$IDRIVE" rev-parse "$IDRIVE_REF")
-MGU_TO=$(git -C "$MGU" rev-parse "$MGU_REF")
 
 section "idrive-apps ($IDRIVE_REPO)"
 echo "from  $(git -C "$IDRIVE" log -1 --format='%h %ad %s' --date=short "$IDRIVE_FROM")"
@@ -94,16 +86,12 @@ for c in native/cluster-render/component.json native/waze-on-cluster/component.j
          apps/robertn_waze_cluster/package/package.json; do
   printf '  %-48s %s -> %s\n' "$c" "$(ver_at "$IDRIVE" "$IDRIVE_FROM" "$c")" "$(ver_at "$IDRIVE" "$IDRIVE_TO" "$c")"
 done
-c=native/mgu-render/component.json
-printf '  %-48s %s -> %s\n' "mgu-store/$c" "$(ver_at "$MGU" "$MGU_FROM" "$c")" "$(ver_at "$MGU" "$MGU_TO" "$c")"
 
 section "changelogs (new lines)"
 for c in native/cluster-render native/waze-on-cluster apps/robertn_waze_cluster/package; do
   lines=$(git -C "$IDRIVE" diff "$IDRIVE_FROM" "$IDRIVE_TO" -- "$c/CHANGELOG.md" | grep '^+' | grep -v '^+++' || true)
   [ -n "$lines" ] && printf -- '--- %s\n%s\n' "$c" "$lines"
 done
-lines=$(git -C "$MGU" diff "$MGU_FROM" "$MGU_TO" -- native/mgu-render/CHANGELOG.md | grep '^+' | grep -v '^+++' || true)
-[ -n "$lines" ] && printf -- '--- mgu-store/native/mgu-render\n%s\n' "$lines"
 
 section "upstream changes in the files the patch edits"
 if touched=$(patch_at "$IDRIVE" "$IDRIVE_FROM" --idrive-apps); then
@@ -116,7 +104,6 @@ fi
 section "release tooling and CI that the release workflow depends on"
 git -C "$IDRIVE" diff --stat "$IDRIVE_FROM" "$IDRIVE_TO" -- release .github/workflows/test.yml native/cluster-render/docker \
   native/waze-on-cluster/daemon/rust-toolchain.toml native/waze-on-cluster/daemon/docker | cat
-git -C "$MGU" diff --stat "$MGU_FROM" "$MGU_TO" -- release native/mgu-render/component.json native/mgu-render/docker | cat
 echo "host-test dependencies in upstream CI at the target:"
 git -C "$IDRIVE" show "$IDRIVE_TO:.github/workflows/test.yml" | grep -nE 'apt-get install|rustup toolchain|node-version' | sed 's/^/  /' || true
 
@@ -144,12 +131,8 @@ else
 fi
 git -C "$IDRIVE" reset -q --hard
 git -C "$IDRIVE" clean -qfdx
-rc2=0
-out=$(patch_at "$MGU" "$MGU_TO" --mgu-store) || rc2=$?
-if [ $rc2 -eq 0 ]; then echo "mgu-store: applies"; else echo "mgu-store: FAILS: $out"; fi
 
 git -C "$IDRIVE" checkout -q --detach "$IDRIVE_TO"
-git -C "$MGU" checkout -q --detach "$MGU_TO"
 echo
-echo "Clones left at the target commits in $WORK."
-exit $(( rc != 0 || rc2 != 0 ))
+echo "Clone left at the target commit in $WORK."
+exit $(( rc != 0 ))
