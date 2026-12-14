@@ -425,6 +425,7 @@
         "widgetMedia",
         "mediaBackdrop",
         "mediaShowAlbum",
+        "mediaScrollTitle",
         "rightWidgetTextOutline",
         "widgetTrip",
         "widgetTpms",
@@ -687,6 +688,12 @@
       "label": "Media card show album line",
       "type": "bool",
       "default": false
+    },
+    {
+      "key": "mediaScrollTitle",
+      "label": "Media card scroll long titles",
+      "type": "bool",
+      "default": true
     },
     {
       "key": "widgetTrip",

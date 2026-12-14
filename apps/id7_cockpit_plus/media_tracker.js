@@ -510,11 +510,31 @@ function paginateTitle(cv, title, maxW, sizes, minSize, elapsedMs) {
 }
 
 /**
+ * Longest prefix of `text` that fits `maxW` at `size` with a trailing '...'.
+ * Binary search: this runs on every render tick, so don't measure once per
+ * dropped code point.
+ */
+function truncateTitleToWidth(cv, text, maxW, size) {
+    const cps = Array.from(text);
+    const cutAt = (n) => cps.slice(0, n).join('').trim() + '...';
+    let lo = 3;
+    let hi = cps.length - 1;
+    while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (cv.textWidth(cutAt(mid), size, BOLD_OPTS) <= maxW) lo = mid;
+        else hi = mid - 1;
+    }
+    return cutAt(lo);
+}
+
+/**
  * Smooth back-and-forth horizontal marquee for long titles and lyrics:
  * fits cleanly inside `maxW` across `sizes` if possible; otherwise slides smoothly
  * from start -> end -> start with ease-in-out pauses at both ends.
+ * With `scroll === false` (setting "mediaScrollTitle" off) an overflowing title is
+ * instead truncated with '...' at the smallest size and never scrolls.
  */
-function computeTitleMarquee(cv, title, maxW, sizes, minSize, elapsedMs) {
+function computeTitleMarquee(cv, title, maxW, sizes, minSize, elapsedMs, scroll) {
     const szList = Array.isArray(sizes) && sizes.length ? sizes : [38, 35, 32];
     const minSz = minSize || szList[szList.length - 1] || 32;
     const clean = cleanMediaText(String(title || ''), 220);
@@ -532,6 +552,11 @@ function computeTitleMarquee(cv, title, maxW, sizes, minSize, elapsedMs) {
     const overflow = Math.max(0, Math.ceil(textW - maxW));
     if (overflow <= 2) {
         return { text: clean, size: minSz, scrolling: false, offsetPx: 0, overflow: 0, textW };
+    }
+
+    if (scroll === false) {
+        const cut = truncateTitleToWidth(cv, clean, maxW, minSz);
+        return { text: cut, size: minSz, scrolling: false, offsetPx: 0, overflow: 0, textW: cv.textWidth(cut, minSz, BOLD_OPTS) };
     }
 
     const START_HOLD_MS = 750;

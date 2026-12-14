@@ -3971,6 +3971,20 @@ function inBox(x, y, box) {
         const fastMedia = mt.snapshot(25010, false);
         assert.strictEqual(rBg.renderMediaFast(fastMedia, bgCfg, 25010), true, 'renderMediaFast must immediately repaint right_widget when lyric changes');
         assert.strictEqual(rBg.renderMediaFast(fastMedia, bgCfg, 25020), false, 'renderMediaFast must skip redundant repaint when media unchanged');
+
+        // 7b. mediaScrollTitle: false stops the long-title marquee (and its fast repaint timer), repainting even mid start-hold
+        const longTitle = 'When the streetlights shimmer across the midnight boulevard we keep driving forward together';
+        rBg.render(makeMediaModel(longTitle, 'Artist 2', cov2, 2), bgCfg, 1200);
+        assert.strictEqual(rBg.mediaMarqueeActive, true, 'Long title must scroll by default');
+        const keyScroll = rBg.lastRightWidgetKey;
+        const noScrollCfg = Object.assign({}, bgCfg, { mediaScrollTitle: false });
+        rBg.render(makeMediaModel(longTitle, 'Artist 2', cov2, 2), noScrollCfg, 1300);
+        assert.strictEqual(rBg.mediaMarqueeActive, false, 'mediaScrollTitle=false must not arm the marquee timer');
+        assert.notStrictEqual(rBg.lastRightWidgetKey, keyScroll, 'Toggling mediaScrollTitle must repaint the media card');
+        const longFast = Object.assign({}, makeMediaModel(longTitle, 'Artist 2', cov2, 2).telemetry.media);
+        rBg.renderMediaFast(longFast, noScrollCfg, 5000);
+        assert.strictEqual(rBg.mediaMarqueeActive, false, 'renderMediaFast must honour mediaScrollTitle=false');
+        assert.strictEqual(rBg.renderMediaFast(longFast, noScrollCfg, 6000), false, 'Static truncated title must not repaint as time advances');
         rBg.close();
 
         // 8. NavTracker auto-arrival clearing: empty waypoints clears ETA, 3 empty event polls clear stale turn, 0m arrival auto-expires
@@ -4436,6 +4450,18 @@ function inBox(x, y, box) {
         assert.strictEqual(mq0.scrolling, true);
         assert.strictEqual(mq0.offsetPx, 0, 'Marquee must start at left edge (0px)');
         assert(mqMid.offsetPx > 0 && mqMid.offsetPx <= mq0.overflow, 'Marquee must advance smoothly right');
+        // mediaScrollTitle=false: overflowing title is truncated with '...' and never scrolls
+        const mqStatic = computeTitleMarquee(mqCv, longLyric, 392, [38, 35, 32], 32, 1800, false);
+        assert.strictEqual(mqStatic.scrolling, false, 'Disabled marquee must not scroll');
+        assert.strictEqual(mqStatic.offsetPx, 0);
+        assert.strictEqual(mqStatic.size, 32, 'Truncated title uses the smallest size');
+        assert(mqStatic.text.endsWith('...') && mqStatic.text.length < longLyric.length, 'Disabled marquee must truncate with ...: ' + mqStatic.text);
+        assert(longLyric.startsWith(mqStatic.text.slice(0, -3)), 'Truncation must keep the title start');
+        assert(mqStatic.textW <= 392, 'Truncated title must fit maxW, got ' + mqStatic.textW);
+        const linCps = Array.from(longLyric);
+        while (linCps.length > 3 && mqCv.textWidth(linCps.join('').trim() + '...', 32, { font: 'bold' }) > 392) linCps.pop();
+        assert.strictEqual(mqStatic.text, linCps.join('').trim() + '...', 'Truncation must keep the longest prefix that fits');
+        assert.deepStrictEqual(computeTitleMarquee(mqCv, 'Midnight City', 392, [38, 35, 32], 32, 2000, false), shortMq, 'Short titles are unaffected by the setting');
 
         // 5. BT/USB playback: stale CarPlayMedia PAUSED must not pause advancing BT/USB; lyrics preserved; cover refetch on 1st track (Item 8)
         const mt = new MediaTracker();

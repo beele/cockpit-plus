@@ -1615,6 +1615,7 @@ class OverlayRenderer {
         const speedFontStyle = (s.speedFontStyle === 'oem' || s.speedFontStyle === 'num') ? 'oem' : 'sport';
         const showMediaBackdrop = s.mediaBackdrop !== false;
         const showMediaAlbum = s.mediaShowAlbum === true;
+        const scrollMediaTitle = s.mediaScrollTitle !== false;
         const tempThresh = resolveTempThresholds(s);
         const isIceCar = Boolean(profile && profile.vehicleType === 'ice');
         const turnCardScale = scaleFactorOf(s.turnCardScale);
@@ -2299,17 +2300,17 @@ class OverlayRenderer {
                     const hasAlbumLine = Boolean(showMediaAlbum && media && media.active && media.title && media.album);
                     const tElapsed = media ? Math.max(0, now - (media.titleSinceMs || media.trackSinceMs || 0)) : 0;
                     const titleInfo = (media && media.active && media.title)
-                        ? computeTitleMarquee(lRw.cv, media.title, hasAlbumLine ? 390 : 392, hasAlbumLine ? [33, 30, 28] : [38, 35, 32], hasAlbumLine ? 28 : 32, tElapsed)
+                        ? computeTitleMarquee(lRw.cv, media.title, hasAlbumLine ? 390 : 392, hasAlbumLine ? [33, 30, 28] : [38, 35, 32], hasAlbumLine ? 28 : 32, tElapsed, scrollMediaTitle)
                         : null;
                     this.mediaMarqueeActive = Boolean(titleInfo && titleInfo.scrolling && media.playing !== false);
                     const offKey = titleInfo ? (titleInfo.scrolling ? Math.round(titleInfo.offsetPx / 2) : 0) : 0;
-                    const rwKey = 'M|' + getLanguage() + '|' + rwRect.x + ',' + rwRect.y + '|' + (showMediaBackdrop ? 1 : 0) + '|' + (rightWidgetTextOutline ? 1 : 0) + '|' + (isIceCar ? 1 : 0) + '|' + (hasAlbumLine ? media.album : '') + '|' + (media
+                    const rwKey = 'M|' + getLanguage() + '|' + rwRect.x + ',' + rwRect.y + '|' + (showMediaBackdrop ? 1 : 0) + '|' + (rightWidgetTextOutline ? 1 : 0) + '|' + (scrollMediaTitle ? 1 : 0) + '|' + (isIceCar ? 1 : 0) + '|' + (hasAlbumLine ? media.album : '') + '|' + (media
                         ? [media.active ? 1 : 0, media.playing ? 1 : 0, media.title, media.artist, media.coverRev,
                             media.cover && media.cover.id ? media.cover.id : '',
                             offKey, remKey, totKey].join('|')
                         : 'none');
                     if (rightWidgetPageChanged || rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
-                        this._paintRightMedia(lRw.cv, media, titleInfo, rwRect.x, rwRect.y, showMediaBackdrop, { outlineOn: rightWidgetTextOutline, isIce: isIceCar, showAlbum: hasAlbumLine });
+                        this._paintRightMedia(lRw.cv, media, titleInfo, rwRect.x, rwRect.y, showMediaBackdrop, { outlineOn: rightWidgetTextOutline, isIce: isIceCar, showAlbum: hasAlbumLine, scrollTitle: scrollMediaTitle });
                         this.lastRightWidgetKey = rwKey;
                     }
                     this._lastMediaCtx = { rwRect, showMediaBackdrop, showMediaAlbum, isIce: isIceCar, page: rightWidgetPage, panelAllowed: true };
@@ -2928,7 +2929,7 @@ class OverlayRenderer {
 
     _paintRightMedia(cv, media, titleInfoPre, ox, oy, showBackdropOpt, opts) {
         cv.clear(COL.clear);
-        // opts: { outlineOn, isIce, showAlbum }. A bare boolean is the outline flag (older callers).
+        // opts: { outlineOn, isIce, showAlbum, scrollTitle }. A bare boolean is the outline flag (older callers).
         const o = (opts && typeof opts === 'object') ? opts : { outlineOn: Boolean(opts) };
         const outlineOn = Boolean(o.outlineOn);
         const showBackdrop = showBackdropOpt !== false;
@@ -2993,7 +2994,7 @@ class OverlayRenderer {
         }
 
         const titleSizes = showAlbum ? [33, 30, 28] : [38, 35, 32];
-        const tInfo = titleInfoPre || computeTitleMarquee(cv, media.title, showAlbum ? 390 : 392, titleSizes, titleSizes[titleSizes.length - 1], 0);
+        const tInfo = titleInfoPre || computeTitleMarquee(cv, media.title, showAlbum ? 390 : 392, titleSizes, titleSizes[titleSizes.length - 1], 0, o.scrollTitle !== false);
         if (tInfo && tInfo.text) {
             this._drawMarqueeTitle(cv, tInfo, fgCx, showAlbum ? 316 : 324, showAlbum ? 390 : 392, outlineOn);
         }
@@ -3045,24 +3046,25 @@ class OverlayRenderer {
         const media = mediaSnap || null;
         const showMediaBackdrop = s.mediaBackdrop !== false;
         const showMediaAlbum = s.mediaShowAlbum === true;
+        const scrollMediaTitle = s.mediaScrollTitle !== false;
         const hasAlbumLine = Boolean(showMediaAlbum && media && media.active && media.title && media.album);
         const isIce = Boolean(ctx.isIce);
         const remKey = media && typeof media.remainSec === 'number' ? Math.ceil(media.remainSec) : -1;
         const totKey = media && typeof media.totalSec === 'number' ? Math.floor(media.totalSec) : -1;
         const tElapsed = media ? Math.max(0, now - (media.titleSinceMs || media.trackSinceMs || 0)) : 0;
         const titleInfo = (media && media.active && media.title)
-            ? computeTitleMarquee(lRw.cv, media.title, hasAlbumLine ? 390 : 392, hasAlbumLine ? [33, 30, 28] : [38, 35, 32], hasAlbumLine ? 28 : 32, tElapsed)
+            ? computeTitleMarquee(lRw.cv, media.title, hasAlbumLine ? 390 : 392, hasAlbumLine ? [33, 30, 28] : [38, 35, 32], hasAlbumLine ? 28 : 32, tElapsed, scrollMediaTitle)
             : null;
         this.mediaMarqueeActive = Boolean(titleInfo && titleInfo.scrolling && media.playing !== false);
         const offKey = titleInfo ? (titleInfo.scrolling ? Math.round(titleInfo.offsetPx / 2) : 0) : 0;
         const rightWidgetTextOutline = s.rightWidgetTextOutline !== false;
-        const rwKey = 'M|' + getLanguage() + '|' + ctx.rwRect.x + ',' + ctx.rwRect.y + '|' + (showMediaBackdrop ? 1 : 0) + '|' + (rightWidgetTextOutline ? 1 : 0) + '|' + (isIce ? 1 : 0) + '|' + (hasAlbumLine ? media.album : '') + '|' + (media
+        const rwKey = 'M|' + getLanguage() + '|' + ctx.rwRect.x + ',' + ctx.rwRect.y + '|' + (showMediaBackdrop ? 1 : 0) + '|' + (rightWidgetTextOutline ? 1 : 0) + '|' + (scrollMediaTitle ? 1 : 0) + '|' + (isIce ? 1 : 0) + '|' + (hasAlbumLine ? media.album : '') + '|' + (media
             ? [media.active ? 1 : 0, media.playing ? 1 : 0, media.title, media.artist, media.coverRev,
                 media.cover && media.cover.id ? media.cover.id : '',
                 offKey, remKey, totKey].join('|')
             : 'none');
         if (rwKey === this.lastRightWidgetKey && (!this.cr || lRw.prevBuf)) return false;
-        this._paintRightMedia(lRw.cv, media, titleInfo, ctx.rwRect.x, ctx.rwRect.y, showMediaBackdrop, { outlineOn: rightWidgetTextOutline, isIce, showAlbum: hasAlbumLine });
+        this._paintRightMedia(lRw.cv, media, titleInfo, ctx.rwRect.x, ctx.rwRect.y, showMediaBackdrop, { outlineOn: rightWidgetTextOutline, isIce, showAlbum: hasAlbumLine, scrollTitle: scrollMediaTitle });
         this.lastRightWidgetKey = rwKey;
         this._upload('right_widget');
         return true;

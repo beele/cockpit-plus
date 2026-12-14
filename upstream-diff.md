@@ -19,7 +19,7 @@ beele/cockpit-plus (this repo)                           └─► v0.9.31 … v
 
 Comparison made on 2026-12-13. The commands at the end show how to redo it.
 
-## Compared with bmw-apps/cockpit-plus-pl
+## Compared with bmw-apps/cockpit-plus-pl (forked from Hyperionism/idrive7-cockpit-plus)
 
 bmw-apps v0.9.31 is merged. Beyond it, this fork has:
 
@@ -120,7 +120,7 @@ The release workflow takes the package versions in its release notes from `COCKP
 - **BC pages:** bmw-apps' Trip and Fuel pages (`_paintRightTrip`, `_paintRightFuel`, `tripModeLabelKey`, the `odoFontSize` setting), their Tire pressure page and their media card's look (`_paintRightMedia`) are replaced here. Changes bmw-apps makes to them don't apply; port only what fixes something the Efficiency or Vehicle health card also has.
 - **ResetLogic:** bmw-apps watches ResetLogic3/2/1 all the time for its trip mode. Here those subscriptions are demand-driven (only while the Efficiency page is on), in `syncDemand()`, and one handler (`applyResetLogic`) feeds both decoders. Keep that if bmw-apps changes its decoder.
 
-## Compared with Hyperionism/idrive7-cockpit-plus
+## Compared with Hyperionism/idrive7-cockpit-plus (this is the original repo where bmw-apps/cockpit-plus-pl is forked from)
 
 The two repositories share history up to v0.9.24 (`366ab0f`). Hyperionism's later commits (v0.9.26 `acdd9e6`, v0.9.29 `8459ae5`) are not in this repository's history:
 
