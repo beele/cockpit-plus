@@ -1,13 +1,13 @@
 # Differences from upstream
 
-This repository (`beele/cockpit-plus`, v0.9.35) is a fork of a fork:
+This repository (`beele/cockpit-plus`, v0.9.36) is a fork of a fork:
 
 ```text
 Hyperionism/idrive7-cockpit-plus   v0.9.24 (366ab0f) ──► v0.9.26 (acdd9e6) ──► v0.9.29 (8459ae5)
                                         │                                         ┆ ported by hand
 bmw-apps/cockpit-plus-pl                └─► v0.9.25 … v0.9.30 (5608b5d) ─► v0.9.31 (822e9d1)
                                                          │                  │ merged
-beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.34 ─► v0.9.35
+beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.34 ─► v0.9.35 ─► v0.9.36
 ```
 
 | Repository | Role | Compared at |
@@ -17,7 +17,7 @@ beele/cockpit-plus (this repo)                           └─► v0.9.31 … v
 | [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps) | Source of the native components `cluster-render`, `waze-on-cluster` and `robertn_waze_cluster`, built during each release (see [Native components](#native-components)) | `2cafdd6`, pinned, the latest (2026-12-13) |
 | [`robertnisipeanu/mgu-store`](https://github.com/robertnisipeanu/mgu-store) | Source of `mgu-render`, which this fork published until v0.9.34. No longer built or published here (see [Hyperionism v0.9.29 here](#hyperionism-v0929-here)) | not pinned since v0.9.35 |
 
-Comparison made on 2026-12-13. The commands at the end show how to redo it.
+Comparison made on 2026-12-13, checked again on 2026-12-14 for v0.9.36: none of the three has a newer commit. The commands at the end show how to redo it.
 
 ## Compared with bmw-apps/cockpit-plus-pl (forked from Hyperionism/idrive7-cockpit-plus)
 
@@ -26,6 +26,7 @@ bmw-apps v0.9.31 is merged. Beyond it, this fork has:
 - the [FullView startup fix](#fullview-startup-fix) and the [media cover fix](#media-cover-fix);
 - the [Hyperionism v0.9.29 port](#hyperionism-v0929-here), which replaces bmw-apps' Trip, Fuel and Tire pressure pages with Hyperionism's Efficiency and Vehicle health cards, and bmw-apps' stock-look media card with Hyperionism's coloured one;
 - the [native component update](#native-component-update);
+- the **Media card scroll long titles** setting (v0.9.36, on by default). Off, `computeTitleMarquee()` in `media_tracker.js` cuts a title that doesn't fit to the longest start that fits with "..." (`truncateTitleToWidth()`), at the smallest size, and the marquee timer never starts;
 - language and release changes.
 
 ### FullView startup fix
@@ -67,7 +68,7 @@ New in v0.9.34, extended in v0.9.35. bmw-apps and Hyperionism both have these bu
   - It has `"reset": 2`, so cars updating from bmw-apps switch to English once.
 - **Polish is still available.** `kit/runtime/locales/pl.json` maps each English label this fork added to Polish:
   - for bmw-apps' labels, bmw-apps' own Polish text, so Polski shows the same Polish menu as bmw-apps. The one exception is the setting's own name, now "Język wyświetlania";
-  - for Hyperionism v0.9.29's 7 new labels and 29 card texts (v0.9.35), Polish written for this fork, not by bmw-apps. A native speaker should check them;
+  - for Hyperionism v0.9.29's 7 new labels and 29 card texts (v0.9.35), and the scroll setting's label (v0.9.36), Polish written for this fork, not by bmw-apps. A native speaker should check them;
   - v0.9.35 removed the entries of the settings that went away (Total mileage font size and its options, Trip & fuel, Tire pressure & alerts).
 - **Runtime code:**
   - In `kit/runtime/i18n.js`, `tm()` follows the selected language (`tm = t`). It no longer always translates to Polish.
@@ -79,7 +80,7 @@ New in v0.9.34, extended in v0.9.35. bmw-apps and Hyperionism both have these bu
 
 ### Release and other changes
 
-- Version 0.9.31 and up (now 0.9.35) in `app.json`, `package.json` and `mgu-repo.json`. MGU Store sees an update over bmw-apps 0.9.31 and Hyperionism 0.9.29.
+- Version 0.9.31 and up (now 0.9.36) in `app.json`, `package.json` and `mgu-repo.json`. MGU Store sees an update over bmw-apps 0.9.31 and Hyperionism 0.9.29.
 - The repository link (`repoLink` in `app.json`, the default repo in `release/build_catalog.js`, the README install source) points to `beele/cockpit-plus`.
 - The turn card distance setting marks its real default ("Always show while routing") instead of "350 m before turn". bmw-apps has the same wrong marker.
 - **Tests:**
@@ -169,7 +170,7 @@ Ported in v0.9.35.
 
 ### Added since v0.9.24
 
-Details are in `CHANGELOG.md` (v0.9.25–v0.9.35).
+Details are in `CHANGELOG.md` (v0.9.25–v0.9.36).
 
 - **Waze guidance:**
   - Turn cards and ETA from Waze, read off the CarPlay screen by a C++ extractor. The sources are `apps/id7_cockpit_plus/waze_nav.js` and `native/waze_nav/`; the extractor is built into `waze-on-cluster`.
@@ -281,12 +282,14 @@ Changes that bmw-apps makes to these components arrive with a normal merge of `u
 
 ### Last port (2026-12-13)
 
+Checked again on 2026-12-14 for v0.9.36: `idrive-apps` is still at `2cafdd6`, so the pin and the package versions are unchanged, and the patch still applies with every marker in.
+
 - **`idrive-apps`:** from `8890f56` to `2cafdd6` (`release: cluster-render@0.9.7, waze-on-cluster@0.16.6`), 5 commits over two releases:
   - `cluster-render` went from upstream 0.9.5 to 0.9.7;
   - `waze-on-cluster` went from 0.16.5 to 0.16.6;
   - `robertn_waze_cluster` (0.7.1) is unchanged upstream.
 - **`mgu-store`:** no longer pinned. `mgu-render` is not built or published from this source any more (as Hyperionism did in v0.9.29). The patch script, the release workflow and the skill's scripts no longer clone `mgu-store`.
-- **Versions:** v0.9.35 is not released yet, so the packages keep the numbers first chosen for it:
+- **Versions:** v0.9.35 wasn't released yet, so the packages kept the numbers first chosen for it:
   - `cluster-render` and `waze-on-cluster` 2.9.12 carry both upstream releases (0.9.6 and 0.9.7, 0.16.6) and the patch's changes;
   - `robertn_waze_cluster` 0.7.2: unchanged content, numbered above Hyperionism's 0.7.1 (your choice, 2026-12-13).
 

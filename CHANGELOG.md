@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.9.36
+
+- **New setting: Media card scroll long titles** (on by default). With it off, a title too long for the media card no longer slides back and forth. It shows at the smallest size, cut off with "..." where it stops fitting. Titles that fit are unchanged.
+- No new upstream releases: `bmw-apps/cockpit-plus-pl` is still at v0.9.31, Hyperionism at v0.9.29 and `robertnisipeanu/idrive-apps` at the commit v0.9.35 was built from. The other packages are unchanged.
+- **To check in the car:** with the setting off, a long title stays still and ends in "..." without running into the art or the time left. Lyrics shown as the title behave the same way.
+
+### Package versions in v0.9.36
+
+- `id7_cockpit_plus`: **0.9.36**
+- `cluster-render`: **2.9.12**
+- `waze-on-cluster`: **2.9.12**
+- `robertn_waze_cluster`: **0.7.2**
+- `cockpit-fullview`: **1.1.0**
+
 ## v0.9.35
 
 Brings in `bmw-apps/cockpit-plus-pl` v0.9.31 and Hyperionism v0.9.29, and updates the native components.
