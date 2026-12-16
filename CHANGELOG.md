@@ -1,5 +1,47 @@
 # Changelog
 
+## v0.9.37
+
+### FullView map
+
+- **The map updates faster while it moves.** Since v0.9.35 every map update was a full-quality picture, and the link to the instrument cluster can carry only about four of those a second, so a moving map lagged. A picture that doesn't fit now goes as a lighter version first, and the full-quality one follows as soon as there is room or the map stops. While driving the map is about three times smoother, slightly softer only during fast movement, and just as sharp when it is still (as up to v0.9.34).
+- **Reading Waze's turn card and arrival time no longer holds up the map.** It now happens on its own thread in `waze-on-cluster`, instead of between map frames four times a second.
+
+### Less background work for what is switched off
+
+Cockpit+ no longer reads data or runs timers for features that are off:
+
+- With **Waze turn cards & ETA** off, or with no turn card, ETA capsule or HUD navigation on, `waze-on-cluster` stops capturing the centre screen and reading Waze from it.
+- With the **Media** card off, the media players and album art are no longer followed, even when the Efficiency card is on.
+- In **Pure Stock** map mode, nothing is read for the right widget, cabin temperature or Vehicle health card, which that mode doesn't show.
+- The Efficiency card no longer starts 12V and gearbox diagnostic requests, which only the Vehicle health card and the corner readouts show.
+- The engine's fuel rate is requested only while an efficiency figure is shown (Efficiency card, an "efficiency" line below the speed or on the HUD, or the PHEV engine charge bar).
+- The digital speed refresh, the HUD lane animation and the Cockpit+ menu's status line only run while they are on screen.
+
+### Fixed
+
+- **HUD during navigation: Hide HUD metrics during entire active route** now works when the display target is **HUD only**. Before, the HUD never hid in that combination.
+
+### Native components
+
+- **`waze-on-cluster`** 2.9.13 (upstream 0.16.6, unchanged): the map and Waze changes above. `cluster-render` and `robertn_waze_cluster` are unchanged.
+- Not included yet: upstream `waze-on-cluster` 0.16.7 (14 December), which takes the map off the cluster while BMW's own navigation guides a route.
+
+### To check in the car
+
+- The FullView map moves smoothly while driving and is sharp again within a moment of stopping.
+- Waze turn cards and the ETA capsule still appear during a Waze route.
+- With **Waze turn cards & ETA** off, Waze cards stay away. Switched back on, they return within a few seconds.
+- With the Media card off and the Efficiency card on, pressing BC still cycles the right widget.
+
+### Package versions in v0.9.37
+
+- `id7_cockpit_plus`: **0.9.37**
+- `cluster-render`: **2.9.12**
+- `waze-on-cluster`: **2.9.13**
+- `robertn_waze_cluster`: **0.7.2**
+- `cockpit-fullview`: **1.1.0**
+
 ## v0.9.36
 
 - **New setting: Media card scroll long titles** (on by default). With it off, a title too long for the media card no longer slides back and forth. It shows at the smallest size, cut off with "..." where it stops fitting. Titles that fit are unchanged.

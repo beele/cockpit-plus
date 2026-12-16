@@ -20,7 +20,7 @@ const path = require('path');
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
   clusterRender: '2.9.12',   // upstream cluster-render 0.9.7
-  wazeOnCluster: '2.9.12',   // upstream waze-on-cluster 0.16.6
+  wazeOnCluster: '2.9.13',   // upstream waze-on-cluster 0.16.6 (+ pan_blocks 1, Waze extractor off the map loop, cockpit-waze-nav)
   robertnWazeApp: '0.7.2'    // upstream robertn_waze_cluster 0.7.1 (above Hyperionism's 0.7.1)
 };
 
