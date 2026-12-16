@@ -1992,6 +1992,10 @@ class SignalHub {
         this.opts = opts || {};
         this.ipcDir = this.opts.ipcDir || process.env.CLUSTER_INFO_DIR || IPC_DIR_DEFAULT;
         this.edriveWantedPath = this.opts.edriveWantedPath || process.env.EDRIVE_WANTED_PATH || EDRIVE_WANTED_DEFAULT;
+        // Read by waze-on-cluster's Waze extractor (native/waze_nav): 0 while nothing of Cockpit+ shows its readings
+        this.wazeWantedPath = this.opts.wazeWantedPath || process.env.COCKPIT_WAZE_NAV_PATH ||
+            (fs.existsSync('/dev/shm') ? '/dev/shm/cockpit-waze-nav' : '/tmp/cockpit-waze-nav');
+        this._wazeWantedWritten = null;
         this.edriveSharedPath = this.opts.edriveSharedPath || process.env.EDRIVE_SHARED_PATH || EDRIVE_SHARED_DEFAULT;
         this.probeLogPath = this.opts.probeLogPath || process.env.CLUSTER_METRICS_PROBE_LOG || PROBE_LOG_DEFAULT;
         this.demoGen = new DemoGenerator();
@@ -2033,7 +2037,7 @@ class SignalHub {
         this._navActive = false;
         this._demand = {
             gapAhead: true, climate: true, media: true, nav: true,
-            brakeUds: true, hvUds: true, v12Uds: true, gbxUds: true, iatUds: true,
+            brakeUds: true, hvUds: true, v12Uds: true, gbxUds: true, iatUds: true, fuelUds: true,
         };
         this._demandExtra = {};
         this.timers = [];
@@ -2732,7 +2736,10 @@ class SignalHub {
         const target = s.displayTarget || 'both';
         const wantHud = enabled && (target === 'both' || target === 'hud');
         const wantCluster = enabled && (target === 'both' || target === 'cluster');
-        const wantPanel = wantCluster && (s.clusterSlotMode || 'panel_only') !== 'map_only';
+        // Pure Stock map mode ('native', legacy 'off') releases the panel: the right widget, cabin
+        // temperature and HV gauge are not drawn there (overlay_renderer.js nativePanelReleased).
+        const nativeMap = s.mapHostMode === 'native' || s.mapHostMode === 'off';
+        const wantPanel = wantCluster && (s.clusterSlotMode || 'panel_only') !== 'map_only' && !nativeMap;
 
         const l1 = s.hudLine1 || 'off';
         const l2 = s.hudLine2 || 'off';
@@ -2742,22 +2749,35 @@ class SignalHub {
 
         const wantGapAhead = (enabled && wantHud && ((s.hudHeadway || 'full') !== 'off' || anyHudHeadway)) || forceAll;
         const wantClimate = (enabled && wantPanel && s.cabinTempDisplay !== false) || forceAll;
-        const wantMedia = (enabled && wantPanel && (s.widgetMedia !== false || s.widgetTrip !== false)) || forceAll;
-        const wantClusterNav = (wantPanel || (wantCluster && s.mapHostMode === 'native')) && (
-            s.clusterLaneBar !== false ||
+        // Only the Media card shows what the media players send. The BC button's page cycling comes
+        // from KombiIF (feedKombiSelection) whether or not the media tracker runs.
+        const wantMedia = (enabled && wantPanel && s.widgetMedia !== false) || forceAll;
+        // The cluster's turn card and ETA capsule (panel, or the map slot in Pure Stock mode), and the
+        // Waze street covers on the panel; the HUD in every mode (yield_route needs the route state).
+        const wantClusterNav = wantCluster && (
             s.clusterTurnCard !== false ||
-            s.clusterEtaPill !== false
+            s.clusterEtaPill !== false ||
+            (wantPanel && s.wazeTurnEta !== false)
         );
-        const wantNav = (enabled && ((wantHud && (s.hudNavMode || 'own_nav_minimap') !== 'yield_route') || wantClusterNav)) || forceAll;
+        const wantNav = (enabled && (wantHud || wantClusterNav)) || forceAll;
 
         const crMode = s.cornerRightDisplay || 'oil';
         const clMode = s.cornerLeftDisplay || 'cool_only';
         const smartAlerts = s.smartAlerts !== false;
         const veh = s.vehicle || 'auto';
         const wantConsumption = (enabled && wantPanel && s.widgetTrip !== false) || forceAll;
-        const wantIceReason = (enabled && veh !== 'ice' && (
+        // Why the engine started: only the Efficiency card's status line shows it.
+        const wantIceReason = (enabled && veh !== 'ice' && wantPanel && s.widgetTrip !== false) || forceAll;
+        // The DME's fuel rate feeds the efficiency figures: the Efficiency card, the "efficiency"
+        // below-speed and HUD lines, and the PHEV engine charge bar (its fuel cut-off check).
+        const effLine = (v) => v === 'efficiency' || v === 'efficiency_gear';
+        const iceChargeShown = s.iceChargeBar !== false &&
+            ((wantCluster && (s.brakeIndicator || 'bar_num') !== 'off') || (wantHud && anyHudBrake));
+        const wantFuel = (enabled && (
             (wantPanel && s.widgetTrip !== false) ||
-            (s.iceChargeBar !== false && ((wantCluster && (s.brakeIndicator || 'bar_num') !== 'off') || (wantHud && anyHudBrake)))
+            (wantCluster && (s.belowSpeedLine1 || 'off') === 'efficiency') ||
+            (wantHud && (effLine(l1) || effLine(l2) || effLine(l3))) ||
+            iceChargeShown
         )) || forceAll;
 
         this._demand = {
@@ -2769,12 +2789,19 @@ class SignalHub {
             consumption: wantConsumption,
             brakeUds: (enabled && ((wantCluster && (s.brakeIndicator || 'bar_num') !== 'off') || (wantHud && anyHudBrake))) || forceAll,
             hvUds: (enabled && veh !== 'ice') || forceAll,
-            v12Uds: (enabled && (smartAlerts || (wantPanel && (s.widgetTrip !== false || Boolean(s.widgetTpms))) || (wantCluster && (crMode === 'auto' || crMode === 'v12')))) || forceAll,
-            gbxUds: (enabled && (smartAlerts || (wantPanel && (s.widgetTrip !== false || Boolean(s.widgetTpms))) || (wantCluster && (clMode === 'oil_gbx' || crMode === 'gbx')))) || forceAll,
+            // 12V and gearbox: the Vehicle health card, the corner readouts and smart alerts (the
+            // Efficiency card shows neither)
+            v12Uds: (enabled && (smartAlerts || (wantPanel && Boolean(s.widgetTpms)) || (wantCluster && (crMode === 'auto' || crMode === 'v12')))) || forceAll,
+            gbxUds: (enabled && (smartAlerts || (wantPanel && Boolean(s.widgetTpms)) || (wantCluster && (clMode === 'oil_gbx' || crMode === 'gbx')))) || forceAll,
             iatUds: (enabled && wantCluster && (crMode === 'iat' || crMode === 'auto')) || forceAll,
+            fuelUds: wantFuel,
         };
+        // A stale fuel rate must not stand in for a live one once its reads stop.
+        if (!wantFuel) this.live.dmeFuelLh = undefined;
 
         if (!this._started || this.stopped) return this._demand;
+
+        this._syncWazeWanted(wantNav && s.wazeTurnEta !== false);
 
         const markReal = () => { this.lastRealSignalT = Date.now(); };
 
@@ -2943,6 +2970,21 @@ class SignalHub {
         }
 
         return this._demand;
+    }
+
+    /**
+     * Tells waze-on-cluster's Waze extractor whether Cockpit+ shows its readings: with 0 it stops its
+     * centre-screen grab and the OCR (native/waze_nav WazeNavExtractor). Written on change only.
+     */
+    _syncWazeWanted(want) {
+        const v = want ? '1' : '0';
+        if (this._wazeWantedWritten === v || !this.wazeWantedPath) return;
+        this._wazeWantedWritten = v;
+        try {
+            const tmp = this.wazeWantedPath + '.tmp';
+            fs.writeFileSync(tmp, v + '\n', 'utf8');
+            fs.renameSync(tmp, this.wazeWantedPath);
+        } catch (e) { /* no tmpfs: the extractor keeps its default (on) */ }
     }
 
     activeWatchers() {
@@ -3544,7 +3586,7 @@ class SignalHub {
             const wantSmeFast = this._demand.hvUds && !(this.ipc.active && typeof this.ipc.kw === 'number') && !checkSmeSilence();
             const rpmFast = this.live.rpm || 0;
             const injLiveFast = this.live.injVolumeT && (Date.now() - this.live.injVolumeT) < 3000;
-            const wantDmeFast = (fastTick % 2 === 0) && rpmFast >= 350 && !injLiveFast && !link.silent(dmeCfg.ecu || 18);
+            const wantDmeFast = this._demand.fuelUds && (fastTick % 2 === 0) && rpmFast >= 350 && !injLiveFast && !link.silent(dmeCfg.ecu || 18);
             if (!wantSmeFast && !wantDmeFast) return;
             fastBusy = true;
             try {
@@ -3590,7 +3632,7 @@ class SignalHub {
                     }
                     const injLive = this.live.injVolumeT && (Date.now() - this.live.injVolumeT) < 3000;
                     const fastFresh = (Date.now() - lastFastFuelMs) < 1500;
-                    const wantFuelUds = !fastFresh && (!injLive || dmeFuelCalibReads < 5 || (slowTick % 4 === 0));
+                    const wantFuelUds = this._demand.fuelUds && !fastFresh && (!injLive || dmeFuelCalibReads < 5 || (slowTick % 4 === 0));
                     if (!link.silent(dmeCfg.ecu || 18) && (wantFuelUds || this.live.oilTempC === undefined)) {
                         await exclusive(async () => {
                             if (wantFuelUds) {
@@ -3793,8 +3835,11 @@ class SignalHub {
         const localClockOffsetMin = (typeof l.carClockOffsetMin === 'number' && isFinite(l.carClockOffsetMin))
             ? l.carClockOffsetMin : null;
         const activeSettings = (this.ctx && this.ctx.settings && this.ctx.settings.values) || this._lastSettings || {};
+        // With nothing of Cockpit+ showing navigation (syncDemand), its status and Waze files are not read.
+        const navWanted = this._demand.nav !== false;
         const hudNav = this.navTracker.snapshot(now, undefined, localClockOffsetMin, speedKmh, {
-            wazeTurnEta: activeSettings.wazeTurnEta !== false,
+            wazeTurnEta: navWanted && activeSettings.wazeTurnEta !== false,
+            pollFiles: navWanted,
         });
         const navRouteActive = hudNav.routeActive;
         const navHasLanes = hudNav.hasLanes;

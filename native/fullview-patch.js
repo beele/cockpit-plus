@@ -977,7 +977,10 @@ function patchIdriveApps(rootDir) {
   wocConf = setIniLine(wocConf, 'tex_size', '1632x720');
   wocConf = setIniLine(wocConf, 'idle_ms', '600000');
   wocConf = setIniLine(wocConf, 'stall_ms', '60000');
-  wocConf = setIniLine(wocConf, 'pan_blocks', '0');
+  // pan_blocks 1 (upstream's default): an update the upload budget can't carry exact goes as 4x4 blocks
+  // (a third of the bytes) and the exact picture follows. With 0 (bmw-apps v0.9.31, v0.9.35-0.9.36 here)
+  // every 1632x540 hosted update waited for ~1.3 MB of budget: a moving FullView map managed ~4 updates/s.
+  wocConf = setIniLine(wocConf, 'pan_blocks', '1');
   wocConf = setIniLine(wocConf, 'tex_level_bits', '0');
   wocConf = setIniLine(wocConf, 'dirty_threshold', '4');
   wocConf = setIniLine(wocConf, 'dirty_settle_ms', '250');

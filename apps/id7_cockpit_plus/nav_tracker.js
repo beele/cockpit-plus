@@ -955,7 +955,7 @@ class NavTracker {
     snapshot(nowWallMs, nowMonoMs, localClockOffsetMin, speedKmh, opts) {
         const wall = typeof nowWallMs === 'number' ? nowWallMs : Date.now();
         const mNow = typeof nowMonoMs === 'number' ? nowMonoMs : mono();
-        this._pollStatusFiles(wall);
+        if (!opts || opts.pollFiles !== false) this._pollStatusFiles(wall);
 
         let routeActive = this.routing() && !this.phonesMismatch();
         let show = routeActive ? this.currentManeuver(mNow) : null;

@@ -240,7 +240,9 @@ function createBackgroundRuntime(bg) {
             const now = typeof nowMs === 'number' ? nowMs : Date.now();
             const model = state.computeModel(now);
             renderer.render(model, settings.values, now);
-            const animating = Boolean(model.telemetry && model.telemetry.hudNav && model.telemetry.hudNav.laneAnimating);
+            // The lane promotion is drawn by the HUD's own navigation only.
+            const animating = Boolean(model.telemetry && model.telemetry.hudNav && model.telemetry.hudNav.laneAnimating &&
+                renderer.lastSummary && renderer.lastSummary.showOwnHudNav);
             syncLaneAnimTimer(animating);
             syncMediaMarqueeTimer(Boolean(renderer.mediaMarqueeActive));
             if (typeof state.onUiTick === 'function') {
@@ -307,6 +309,13 @@ function createBackgroundRuntime(bg) {
         } catch (e) { log.warn('speed fast: ' + (e.message || e)); }
     };
     hub.onSpeedChange = (val, nowMs) => {
+        // Only the digital speed overlay takes the fast path; while it is not shown, nothing is scheduled
+        // (the next tick that shows it starts from the current speed).
+        const spCtx = renderer._lastSpeedCtx;
+        if (!spCtx || !spCtx.show) {
+            pendingSpeedKmh = null;
+            return;
+        }
         pendingSpeedKmh = val;
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const elapsed = now - lastSpeedFastAt;
@@ -388,7 +397,9 @@ mgu.run({
         const runtime = ctx.background || createBackgroundRuntime(ctx);
         const { hub, renderer, computeModel, tick } = runtime;
 
-        let mainVisible = true;
+        // The HMI reports a screen when it is shown or hidden: an app started with the car and never
+        // opened has MAIN hidden, so its summary is not rebuilt every second (start() fills it once).
+        let mainVisible = ui && typeof ui.isVisible === 'function' ? Boolean(ui.isVisible('MAIN')) : true;
         let clusterVisible = false;
         let alertsVisible = false;
         let layoutPosVisible = false;

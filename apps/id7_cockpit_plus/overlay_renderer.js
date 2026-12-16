@@ -48,6 +48,8 @@ const { LayoutStore, resolveWidgetRect } = require('./layout_config');
 const DEFAULT_CONF_DIR = '/var/opt/cluster-render';
 const DEFAULT_CR_STATUS = '/run/cluster-render/status.txt';
 const DEFAULT_WAZE_STATUS = '/run/waze-on-cluster/status.json';
+// render() runs 4-30 times a second; the slot config files change only when edited or repaired.
+const SLOT_CONFIG_RECHECK_MS = 2000;
 const ICE_CHARGE_MAX_KW = 15.0;
 const BOLT_ROWS = [
     [4, 3], [3, 4], [3, 3], [2, 4], [1, 4],
@@ -1122,6 +1124,7 @@ class OverlayRenderer {
         this.lastWazeCheck = 0;
         this.lastCrStatusCheck = 0;
         this.slotStatus = inspectClusterSlotConfig(this.confDir);
+        this._slotStatusAt = null; // render() time of the last read; null: read on the next render
         this.bytesSent = 0;
         this.lastHudNavKey = '';
         this.lastHudRoadKey = '';
@@ -1392,6 +1395,7 @@ class OverlayRenderer {
         this.cr = cr;
         cr.on('ready', () => {
             this.ready = true;
+            this._slotStatusAt = null; // cluster-render (re)started: its config may have changed
             this.connected = true;
             this.targets = cr.targets || '';
             this.crHostLayers = Boolean(cr.hostLayers);
@@ -1469,7 +1473,11 @@ class OverlayRenderer {
     render(model, settingsObj, nowMs) {
         const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
         const s = settingsObj || {};
-        this.slotStatus = inspectClusterSlotConfig(this.confDir);
+        // Two config files read and parsed: at most every SLOT_CONFIG_RECHECK_MS, not on every frame.
+        if (this._slotStatusAt === null || now < this._slotStatusAt || now - this._slotStatusAt >= SLOT_CONFIG_RECHECK_MS) {
+            this.slotStatus = inspectClusterSlotConfig(this.confDir);
+            this._slotStatusAt = now;
+        }
         const enabled = s.enabled !== false;
         const targetPref = s.displayTarget || 'both';
         const wantHud = enabled && (targetPref === 'both' || targetPref === 'hud');
@@ -2217,7 +2225,10 @@ class OverlayRenderer {
             const brRect = resolveWidgetRect(layoutState, 'brake_rail', BRAKE_RAIL_BASE, cx, cy, {
                 minX: 1276, maxX: 1288, minY: 599, maxY: 617,
             });
-            const lBr = this._ensureOrLocal('brake_rail', Object.assign({ target: 'panel', visible: showBrakeRail, z: 13 }, brRect));
+            // The layer is made once the indicator is on in the settings (hidden in Park), never while it is off.
+            const lBr = (!safeMinimal && brakeMode !== 'off')
+                ? this._ensureOrLocal('brake_rail', Object.assign({ target: 'panel', visible: showBrakeRail, z: 13 }, brRect))
+                : null;
             if (showBrakeRail) {
                 this._paintBrakeRail(
                     lBr.cv, fg, brakeLit, Boolean(t.absActive),
@@ -2234,8 +2245,8 @@ class OverlayRenderer {
             const clRect = resolveWidgetRect(layoutState, 'corner_left', CORNER_LEFT_BASE, cx, cy, {
                 minX: 6, maxX: 9, minY: 643, maxY: 648,
             });
-            const lCl = this._ensureOrLocal('corner_left', Object.assign({ target: 'panel', visible: cornerLeftMode !== 'off', z: 12 }, clRect));
             if (cornerLeftMode !== 'off') {
+                const lCl = this._ensureOrLocal('corner_left', Object.assign({ target: 'panel', visible: true, z: 12 }, clRect));
                 this._paintCornerLeft(lCl.cv, t, units, cornerLeftMode, tempThresh, isBevCar);
                 this._setVisible('corner_left', true);
                 this._upload('corner_left');
@@ -2247,8 +2258,8 @@ class OverlayRenderer {
             const crRect = resolveWidgetRect(layoutState, 'corner_right', CORNER_RIGHT_BASE, cx, cy, {
                 minX: 1815, maxX: 1820, minY: 644, maxY: 651,
             });
-            const lCr = this._ensureOrLocal('corner_right', Object.assign({ target: 'panel', visible: cornerRightMode !== 'off', z: 12 }, crRect));
             if (cornerRightMode !== 'off') {
+                const lCr = this._ensureOrLocal('corner_right', Object.assign({ target: 'panel', visible: true, z: 12 }, crRect));
                 this._paintCornerRight(lCr.cv, t, units, cornerRightMode, tempThresh);
                 this._setVisible('corner_right', true);
                 this._upload('corner_right');

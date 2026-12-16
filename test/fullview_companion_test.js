@@ -493,7 +493,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     const kv = l.split('=').map((s) => s.trim());
     quality[kv[0]] = kv[1];
   });
-  const wantQuality = { pan_blocks: 0, tex_level_bits: 0, dirty_threshold: 4, dirty_settle_ms: 250, target_fps: 30, picture_fps: 30 };
+  const wantQuality = { pan_blocks: 1, tex_level_bits: 0, dirty_threshold: 4, dirty_settle_ms: 250, target_fps: 30, picture_fps: 30 };
   Object.keys(wantQuality).forEach((k) => assert.strictEqual(quality[k], String(wantQuality[k]), k));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitFullviewResArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitMigrateKeepArgs'));

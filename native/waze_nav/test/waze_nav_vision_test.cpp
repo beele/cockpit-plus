@@ -595,6 +595,8 @@ int main()
         ::chmod(script_p.c_str(), 0755);
 
         WazeScreenGrab grab(fifo_p, 4, script_p);
+        /* The worker reads the Turn Card & ETA itself (off waze-on-cluster's map loop). */
+        grab.set_reader(std::make_shared<const WazeTemplates>(tpls));
         grab.set_enabled(true);
         ScreenCropPair pair;
         bool got_pair = false;
@@ -602,6 +604,12 @@ int main()
             if (grab.take(&pair)) { got_pair = true; break; }
             usleep(50000);
         }
+        TurnCardReading wc;
+        EtaCardReading we;
+        const bool got_readings = grab.take_readings(&wc, &we);
+        TurnCardReading wc_again;
+        EtaCardReading we_again;
+        const bool readings_once = !grab.take_readings(&wc_again, &we_again);
         int grab_st = grab.state();
         grab.set_enabled(false);
         for (int i = 0; i < 30 && grab.state() != 0; i++) usleep(50000);
@@ -633,11 +641,67 @@ int main()
            ge.valid && ge.eta_text == "07:08" && ge.remain_sec == 2340 && ge.remain_m == 11000);
         ok("WazeScreenGrab stops cleanly (state=0) and resumes capture when re-enabled",
            stopped_st == 0 && got_pair2 && restart_st == 6 && gc2.valid && gc2.dist_m == 450);
+        ok("WazeScreenGrab's worker reads the frame's Turn Card + ETA itself, handed over once",
+           got_readings && readings_once && wc == gc && wc.valid && wc.maneuver == "left" && wc.dist_m == 450 &&
+           we == ge && we.valid && we.eta_text == "07:08" && we.remain_sec == 2340 && we.remain_m == 11000);
 
         ::unlink(fifo_p.c_str());
         ::unlink(frame_p.c_str());
         ::unlink(env_p.c_str());
         ::unlink(script_p.c_str());
+    }
+
+    /* WazeNavExtractor end to end: the grab's worker reads both frames, tick() only debounces them */
+    {
+        int pid_id = (int)getpid();
+        std::string pfx = "/tmp/woc_extractor_test_" + std::to_string(pid_id);
+        std::string fifo_p = pfx + ".fifo";
+        std::string frame_p = pfx + ".bgra";
+        std::string script_p = pfx + ".sh";
+        std::string wanted_p = pfx + ".wanted";
+        ::unlink(wanted_p.c_str());   /* no file: on */
+        write_bgra_frame(frame_p, make_card_scene("left", "450 m", "Main St", true),
+                         make_eta_scene("07:08", "39 min 11 km", true));
+        {
+            /* Frames apart, as winston-grabber's --fps sends them: the grab hands over the newest
+             * reading only, so frames written back to back could meet tick() as one. */
+            std::ofstream sfs(script_p.c_str());
+            sfs << "#!/bin/sh\nFIFO=\"\"; for a in \"$@\"; do FIFO=\"$a\"; done\n"
+                << "for i in 1 2 3; do cat " << frame_p << " > \"$FIFO\" 2>/dev/null; sleep 0.4; done\nexec sleep 5\n";
+        }
+        ::chmod(script_p.c_str(), 0755);
+
+        WazeNavExtractor ex(true, 4, "", fifo_p, script_p, {wanted_p});
+        WazeNavSnapshot es;
+        int64_t now = 100000;
+        for (int i = 0; i < 80; i++, now += 50) {
+            ex.tick(true, false, now);
+            es = ex.snapshot();
+            if (es.card_visible && es.eta.valid) break;
+            usleep(50000);
+        }
+        const std::string ej = ex.status_json(now);
+        ok("WazeNavExtractor confirms the worker's two agreeing readings into card, ETA and route",
+           es.route && es.card_visible && es.source == "card" && es.card.maneuver == "left" && es.card.dist_m == 450 &&
+           es.eta.eta_text == "07:08" && es.eta.remain_sec == 2340 && es.capture_frames >= 2 &&
+           ej.find("\"maneuver\":\"left\"") != std::string::npos);
+
+        /* Cockpit+ shows none of it (0): within 500 ms the extractor stands down as if the map were not live */
+        { std::ofstream wf(wanted_p.c_str()); wf << "0\n"; }
+        ex.tick(true, false, now + 600);   /* 500 ms or more after the last check, wherever it fell */
+        const WazeNavSnapshot off = ex.snapshot();
+        { std::ofstream wf(wanted_p.c_str()); wf << "1\n"; }
+        ex.tick(true, false, now + 1200);
+        const WazeNavSnapshot back = ex.snapshot();
+        ex.tick(false, false, now + 1250);   /* not live: the grab stops */
+        ok("WazeNavExtractor stops while Cockpit+ writes 0 (no grab, nothing read) and resumes on 1",
+           !off.live && !off.route && !off.card_visible && !off.card.valid && !off.eta.valid &&
+           back.live);
+
+        ::unlink(fifo_p.c_str());
+        ::unlink(frame_p.c_str());
+        ::unlink(script_p.c_str());
+        ::unlink(wanted_p.c_str());
     }
 
     std::printf(failures ? "%d FAILED\n" : "all waze_nav_vision tests passed\n", failures);

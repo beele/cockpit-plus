@@ -2808,12 +2808,15 @@ function inBox(x, y, box) {
                 return Promise.resolve({ shutdown() { closed = true; }, get closed() { return closed; } });
             },
         };
+        // Only the Efficiency card shows why the engine started; the engine charge bar never reads it
         hub.syncDemand({ enabled: true, vehicle: 'phev', iceChargeBar: true, widgetTrip: false }, {});
-        assert.strictEqual(hub.activeWatchers().effReason, true, 'effReason must watch when iceChargeBar is enabled on PHEV');
+        assert.strictEqual(hub.activeWatchers().effReason, false, 'effReason must not watch for the engine charge bar alone');
+        assert.strictEqual(hub._demand.fuelUds, true, 'the engine charge bar (brake rail) needs the DME fuel rate for its fuel cut-off check');
         hub.syncDemand({ enabled: true, vehicle: 'phev', iceChargeBar: false, widgetTrip: true }, {});
         assert.strictEqual(hub.activeWatchers().effReason, true, 'effReason must watch when Efficiency widget (widgetTrip) is enabled on PHEV');
         hub.syncDemand({ enabled: true, vehicle: 'phev', iceChargeBar: false, widgetTrip: false }, {});
         assert.strictEqual(hub.activeWatchers().effReason, false, 'effReason must tear down when both iceChargeBar and widgetTrip are disabled');
+        assert.strictEqual(hub._demand.fuelUds, false, 'no efficiency figure shown: no DME fuel-rate reads');
         hub.stop();
 
         // 4. OverlayRenderer Option D visual rendering, layout isolation & 0ms brake priority
@@ -5620,6 +5623,156 @@ function inBox(x, y, box) {
         assert.strictEqual(dStop.fuelBarLPer100km, null, 'Stopped (---) transition must update curved bar immediately');
         rDamp.close();
         fs.rmSync(tmpEffD, { recursive: true, force: true });
+    });
+
+    await test('Slot config files are re-read at most every 2 s, and at once after a cluster-render (re)connect', () => {
+        const tmpConf = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-slot-cache-'));
+        const m = {
+            units: unitsMod.US_PRESET,
+            profile: { vehicleType: 'phev', engineOn: false, mode: 'ev_drive', isEv: true, isCold: false, coldCeilingRpm: null, alert: null },
+            efficiency: { evKmPerKwh: 6.1, fuelLPer100km: null, isDfco: false },
+            telemetry: { speedKmh: 50, rpm: 0, hvKw: 10, soc: 68, stage: 'D', program: 'D', gear: 3 },
+        };
+        class FakeCR extends EventEmitter {
+            connect() {}
+            image() { return 1; }
+            set() {}
+            pixels() { return true; }
+            drop() {}
+            host() {}
+            unhost() {}
+            close() {}
+        }
+        let fake = null;
+        const r = new OverlayRenderer({
+            ClusterRender: function () { fake = new FakeCR(); return fake; },
+            allowPanel: false, confDir: tmpConf,
+            wazeStatusPath: path.join(tmpConf, 'w.json'), nativeZoomPath: path.join(tmpConf, 'z'),
+        });
+        r.render(m, { enabled: true }, 10000);
+        assert.strictEqual(r.slotStatus.safe, true);
+        fs.writeFileSync(path.join(tmpConf, 'cluster-render.local.conf'), 'panel_slot = 0x202\n');
+        r.render(m, { enabled: true }, 11000);
+        assert.strictEqual(r.slotStatus.safe, true, 'within 2 s the slot config read last is kept');
+        r.render(m, { enabled: true }, 12000);
+        assert.strictEqual(r.slotStatus.conflictSlot, true, 'after 2 s the edited slot config is read');
+        fs.writeFileSync(path.join(tmpConf, 'cluster-render.local.conf'), 'panel_slot = 0x203\n');
+        r.connect();
+        fake.emit('ready');
+        r.render(m, { enabled: true }, 12100);
+        assert.strictEqual(r.slotStatus.safe, true, 'a cluster-render (re)connect reads the slot config again at once');
+        r.close();
+        fs.rmSync(tmpConf, { recursive: true, force: true });
+    });
+
+    await test('Disabled widgets and modes start no data sources: Pure Stock panel, Media vs Efficiency, 12V/gearbox, nav, fuel rate, Waze extractor', async () => {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-demand-off-'));
+        const wazeWanted = path.join(tmp, 'cockpit-waze-nav');
+        const watched = {};
+        const fakeSignals = {
+            watch(iface) {
+                watched[iface] = (watched[iface] || 0) + 1;
+                return Promise.resolve({ iface, available: true, shutdown() { return Promise.resolve(); } });
+            },
+        };
+        const sv = {
+            enabled: true, demo: 'off', displayTarget: 'both', mapHostMode: 'fullview_dials',
+            widgetMedia: true, widgetTrip: true, widgetTpms: false, cabinTempDisplay: true, smartAlerts: false,
+            cornerLeftDisplay: 'cool_only', cornerRightDisplay: 'oil', brakeIndicator: 'off', iceChargeBar: true,
+            belowSpeedLine1: 'off', hudLine1: 'off', hudLine2: 'off', hudLine3: 'off', hudHeadway: 'off',
+            hudNavMode: 'own_nav_minimap', clusterTurnCard: true, clusterEtaPill: true, wazeTurnEta: true,
+        };
+        const hub = new SignalHub({
+            log: { info: () => {}, warn: () => {}, error: () => {} },
+            spec: JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')),
+            settings: { values: sv, get: (k) => sv[k] },
+            signals: fakeSignals,
+        }, { noDiag: true, ipcDir: path.join(tmp, 'ipc'), wazeWantedPath: wazeWanted });
+        const sync = async (patch) => {
+            Object.assign(sv, patch || {});
+            hub.syncDemand(sv, { diagVisible: false });
+            await new Promise((res) => setTimeout(res, 15));
+            return hub._demand;
+        };
+        hub.start();
+        await new Promise((res) => setTimeout(res, 25));
+        assert.strictEqual(fs.readFileSync(wazeWanted, 'utf8').trim(), '1', 'Waze extractor wanted while turn card / ETA show Waze');
+
+        // Media card off, Efficiency card on: the media players are not watched (BC paging comes from KombiIF)
+        let d = await sync({ widgetMedia: false });
+        assert.strictEqual(d.media, false);
+        assert.strictEqual(hub.activeWatchers().media, false);
+        assert.strictEqual(watched['de.bmw.infotainment.hmi.hmimediastate.HmiMediaState'], 1, 'started once at start(), not again');
+        assert.strictEqual(d.consumption, true);
+        assert.strictEqual(d.fuelUds, true, 'the Efficiency card needs the fuel rate');
+        // The Efficiency card shows no 12V or gearbox
+        assert.strictEqual(d.v12Uds, false, 'no 12V reads for the Efficiency card alone');
+        assert.strictEqual(d.gbxUds, false, 'no gearbox reads for the Efficiency card alone');
+        d = await sync({ widgetTpms: true });
+        assert.strictEqual(d.v12Uds, true, 'the Vehicle health card shows 12V');
+        assert.strictEqual(d.gbxUds, true, 'the Vehicle health card shows the gearbox');
+
+        // Pure Stock map mode releases the panel: no right-widget, cabin or trip sources
+        d = await sync({ mapHostMode: 'native', widgetMedia: true });
+        assert.strictEqual(d.media, false, 'Pure Stock: no media tracker');
+        assert.strictEqual(d.climate, false, 'Pure Stock: no cabin temperature watch');
+        assert.strictEqual(d.consumption, false, 'Pure Stock: no trip computer history');
+        assert.strictEqual(d.v12Uds, false, 'Pure Stock: no Vehicle health 12V reads');
+        assert.strictEqual(d.nav, true, 'Pure Stock: the map slot still shows the turn card and ETA');
+        assert.strictEqual(hub.activeWatchers().climate, false);
+        d = await sync({ cornerRightDisplay: 'v12' });
+        assert.strictEqual(d.v12Uds, true, 'a corner readout on the cluster still reads 12V');
+        sv.cornerRightDisplay = 'oil';
+
+        // Navigation only for what shows it; the HUD's yield_route needs the route state
+        d = await sync({ mapHostMode: 'fullview_dials', displayTarget: 'cluster', clusterTurnCard: false, clusterEtaPill: false, wazeTurnEta: false });
+        assert.strictEqual(d.nav, false, 'no turn card, ETA, Waze covers or HUD: no navigation');
+        assert.strictEqual(fs.readFileSync(wazeWanted, 'utf8').trim(), '0', 'Waze extractor told to stop');
+        let statusPolls = 0;
+        const origPoll = hub.navTracker._pollStatusFiles;
+        hub.navTracker._pollStatusFiles = function () { statusPolls++; return origPoll.apply(this, arguments); };
+        hub.snapshot(Date.now());
+        assert.strictEqual(statusPolls, 0, 'navigation not wanted: its status files are not read');
+        d = await sync({ displayTarget: 'hud', hudNavMode: 'yield_route' });
+        assert.strictEqual(d.nav, true, 'HUD yield_route hides the HUD during a route: it needs the route state');
+        hub.snapshot(Date.now() + 1000);
+        assert.strictEqual(statusPolls, 1, 'navigation wanted: status files read again');
+        hub.navTracker._pollStatusFiles = origPoll;
+        assert.strictEqual(fs.readFileSync(wazeWanted, 'utf8').trim(), '0', 'Waze turn cards & ETA off: extractor stays off');
+        await sync({ wazeTurnEta: true });
+        assert.strictEqual(fs.readFileSync(wazeWanted, 'utf8').trim(), '1', 'Waze turn cards & ETA on: extractor back on');
+
+        // Fuel rate only for an efficiency figure on screen; a stale value is dropped
+        hub.live.dmeFuelLh = 7.5;
+        d = await sync({ displayTarget: 'both', widgetTrip: false, iceChargeBar: false, belowSpeedLine1: 'off', hudLine1: 'off' });
+        assert.strictEqual(d.fuelUds, false);
+        assert.strictEqual(hub.live.dmeFuelLh, undefined, 'no stale fuel rate once its reads stop');
+        assert.strictEqual((await sync({ belowSpeedLine1: 'efficiency' })).fuelUds, true, 'below-speed efficiency line');
+        assert.strictEqual((await sync({ belowSpeedLine1: 'off', hudLine1: 'efficiency_gear' })).fuelUds, true, 'HUD efficiency line');
+        hub.stop();
+
+        // Renderer: no layers for the brake indicator and corner readouts while they are off
+        const r = new OverlayRenderer({ allowPanel: true, wazeStatusPath: path.join(tmp, 'w.json'), nativeZoomPath: path.join(tmp, 'z') });
+        const m = {
+            units: unitsMod.US_PRESET,
+            profile: { vehicleType: 'phev', engineOn: false, mode: 'ev_drive', isEv: true, isCold: false, coldCeilingRpm: null, alert: null },
+            efficiency: { evKmPerKwh: 6.1, fuelLPer100km: null, isDfco: false },
+            telemetry: { speedKmh: 50, rpm: 0, hvKw: 10, soc: 68, stage: 'D', program: 'D', gear: 3, oilTempC: 90, coolantTempC: 85 },
+        };
+        r.render(m, { enabled: true, brakeIndicator: 'off', cornerLeftDisplay: 'off', cornerRightDisplay: 'off' }, 1000);
+        assert.strictEqual(r.layers.brake_rail, undefined, 'brake indicator off: no brake_rail layer');
+        assert.strictEqual(r.layers.corner_left, undefined, 'bottom-left readout off: no corner_left layer');
+        assert.strictEqual(r.layers.corner_right, undefined, 'bottom-right readout off: no corner_right layer');
+        r.render(m, { enabled: true, brakeIndicator: 'bar_num', cornerLeftDisplay: 'cool_only', cornerRightDisplay: 'oil' }, 1250);
+        assert.strictEqual(r.layers.brake_rail.visible, true);
+        assert.strictEqual(r.layers.corner_left.visible, true);
+        assert.strictEqual(r.layers.corner_right.visible, true);
+        r.render(m, { enabled: true, brakeIndicator: 'off', cornerLeftDisplay: 'off', cornerRightDisplay: 'off' }, 1500);
+        assert.strictEqual(r.layers.brake_rail.visible, false, 'turned off again: hidden');
+        assert.strictEqual(r.layers.corner_left.visible, false);
+        assert.strictEqual(r.layers.corner_right.visible, false);
+        r.close();
+        fs.rmSync(tmp, { recursive: true, force: true });
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

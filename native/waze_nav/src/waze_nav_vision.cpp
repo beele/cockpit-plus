@@ -2855,6 +2855,23 @@ bool WazeScreenGrab::take(ScreenCropPair *out)
     return true;
 }
 
+void WazeScreenGrab::set_reader(std::shared_ptr<const WazeTemplates> tpls)
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    reader_ = std::move(tpls);
+    if (!reader_) has_reading_ = false;
+}
+
+bool WazeScreenGrab::take_readings(TurnCardReading *card, EtaCardReading *eta)
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!has_reading_ || !card || !eta) return false;
+    *card = latest_card_;
+    *eta = latest_eta_;
+    has_reading_ = false;
+    return true;
+}
+
 static void reap_grabber_pid(pid_t pid)
 {
     if (pid <= 0) return;
@@ -3063,10 +3080,28 @@ void WazeScreenGrab::worker()
                     dst[x * 3 + 2] = src[x * 4 + 0];
                 }
             }
+            /* The Turn Card & ETA pill OCR runs here, on this thread, so it never holds up
+             * waze-on-cluster's map loop (set_reader); the lock is not held meanwhile. */
+            std::shared_ptr<const WazeTemplates> rd;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                rd = reader_;
+            }
+            TurnCardReading card;
+            EtaCardReading eta;
+            if (rd) {
+                card = read_waze_turn_card_rgb(pair.top, *rd);
+                eta = read_waze_eta_card_rgb(pair.bot, *rd);
+            }
             {
                 std::lock_guard<std::mutex> lock(mu_);
                 latest_ = std::move(pair);
                 has_new_ = true;
+                if (rd && reader_) {
+                    latest_card_ = std::move(card);
+                    latest_eta_ = std::move(eta);
+                    has_reading_ = true;
+                }
             }
         }
         close(fd);
@@ -3084,21 +3119,27 @@ void WazeScreenGrab::worker()
 /* ---- WazeNavExtractor ---- */
 WazeNavExtractor::WazeNavExtractor(bool enabled, int grab_fps,
                                    const std::string &templates_dir,
-                                   const std::string &grab_fifo)
-    : enabled_(enabled), grab_(grab_fifo, grab_fps)
+                                   const std::string &grab_fifo,
+                                   const std::string &grabber_bin,
+                                   std::vector<std::string> wanted_paths)
+    : enabled_(enabled), wanted_paths_(std::move(wanted_paths)), grab_(grab_fifo, grab_fps, grabber_bin)
 {
     if (!templates_dir.empty()) {
         std::string rep;
         int n = tpls_.load_dir(templates_dir, &rep);
         if (n > 0) log_info("waze_nav: loaded %d custom templates from %s", n, templates_dir.c_str());
     }
+    /* The grab's worker reads its own copy, so tpls_ can change while it runs. */
+    grab_.set_reader(std::make_shared<const WazeTemplates>(tpls_));
 }
 
 WazeNavExtractor::~WazeNavExtractor() { grab_.set_enabled(false); }
 
 void WazeNavExtractor::set_templates_dir(const std::string &dir)
 {
-    if (!dir.empty()) tpls_.load_dir(dir);
+    if (dir.empty()) return;
+    tpls_.load_dir(dir);
+    grab_.set_reader(std::make_shared<const WazeTemplates>(tpls_));
 }
 
 void WazeNavExtractor::update_cluster_frame(const uint8_t *atlas, int w, int h, int64_t now_ms)
@@ -3111,8 +3152,32 @@ void WazeNavExtractor::update_cluster_frame(const uint8_t *atlas, int w, int h, 
     snap_.ts_ms = now_ms;
 }
 
+/* The first of the files that exists decides: "0" is off, anything else on; none: on. */
+static bool read_cockpit_wanted(const std::vector<std::string> &paths)
+{
+    for (const std::string &p : paths) {
+        FILE *fp = std::fopen(p.c_str(), "r");
+        if (!fp)
+            continue;
+        const int ch = std::fgetc(fp);
+        std::fclose(fp);
+        return ch != '0';
+    }
+    return true;
+}
+
 void WazeNavExtractor::tick(bool live, bool someip_guided, int64_t now_ms)
 {
+    if (last_wanted_check_ms_ < 0 || now_ms < last_wanted_check_ms_ || now_ms - last_wanted_check_ms_ >= 500) {
+        last_wanted_check_ms_ = now_ms;
+        const bool w = read_cockpit_wanted(wanted_paths_);
+        if (w != wanted_)
+            log_info("waze_nav: Cockpit+ %s Waze's readings: screen grab %s", w ? "shows" : "no longer shows",
+                     w ? "back on" : "and readers off");
+        wanted_ = w;
+    }
+    /* Nothing shows the readings: as with the map not live, the grab stops and the snapshot clears. */
+    if (!wanted_) live = false;
     snap_.live = live;
     snap_.someip_guided = someip_guided;
     snap_.ts_ms = now_ms;
@@ -3143,13 +3208,12 @@ void WazeNavExtractor::tick(bool live, bool someip_guided, int64_t now_ms)
     }
 
     grab_.set_enabled(true);
-    ScreenCropPair crops;
-    if (grab_.take(&crops)) {
+    /* The grab's worker thread has already read the frame (set_reader in the constructor). */
+    TurnCardReading c;
+    EtaCardReading e;
+    if (grab_.take_readings(&c, &e)) {
         last_grab_ms_ = now_ms;
         capture_frames_++;
-
-        TurnCardReading c = read_waze_turn_card_rgb(crops.top, tpls_);
-        EtaCardReading e = read_waze_eta_card_rgb(crops.bot, tpls_);
 
         /* Confirm genuine active Waze navigation before emitting Turn Card / ETA Pill:
          * requires cluster route geometry/arrow OR Turn Card + full ETA Pill (with remaining time/distance)

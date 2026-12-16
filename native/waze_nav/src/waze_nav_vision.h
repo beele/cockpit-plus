@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -216,6 +217,14 @@ public:
     int state() const { return state_.load(); }
     bool take(ScreenCropPair *out);
 
+    /* With templates set, the worker thread also reads each frame's Turn Card and
+     * ETA pill (read_waze_turn_card_rgb / read_waze_eta_card_rgb), so the OCR never
+     * runs on the caller's thread: waze-on-cluster's map loop only picks up the
+     * result. nullptr turns the reading off. Safe to call while the worker runs. */
+    void set_reader(std::shared_ptr<const WazeTemplates> tpls);
+    /* The newest frame's readings once (false: no frame read since the last take). */
+    bool take_readings(TurnCardReading *card, EtaCardReading *eta);
+
 private:
     void worker();
 
@@ -230,6 +239,10 @@ private:
     std::mutex mu_;
     ScreenCropPair latest_;
     bool has_new_ = false;
+    std::shared_ptr<const WazeTemplates> reader_;   /* under mu_ */
+    TurnCardReading latest_card_;                   /* under mu_ */
+    EtaCardReading latest_eta_;                     /* under mu_ */
+    bool has_reading_ = false;                      /* under mu_ */
     bool logged_missing_ = false;
 };
 
@@ -250,7 +263,9 @@ class WazeNavExtractor {
 public:
     WazeNavExtractor(bool enabled = true, int grab_fps = 4,
                      const std::string &templates_dir = "/var/opt/waze-on-cluster/hud-templates",
-                     const std::string &grab_fifo = "/run/waze-on-cluster/grab.bgra");
+                     const std::string &grab_fifo = "/run/waze-on-cluster/grab.bgra",
+                     const std::string &grabber_bin = "/usr/bin/winston-grabber",
+                     std::vector<std::string> wanted_paths = {"/dev/shm/cockpit-waze-nav", "/tmp/cockpit-waze-nav"});
     ~WazeNavExtractor();
 
     void set_templates_dir(const std::string &dir);
@@ -266,6 +281,12 @@ private:
     int64_t last_map_ms_ = -1;
     uint64_t capture_frames_ = 0;
     int64_t card_hold_until_ms_ = 0;
+
+    /* Cockpit+ (signals.js _syncWazeWanted) writes 0 to the first of these files while nothing of it
+     * shows the readings; then the grab and the readers stay off. No file: on. Checked every 500 ms. */
+    std::vector<std::string> wanted_paths_;
+    bool wanted_ = true;
+    int64_t last_wanted_check_ms_ = -1;
 
     WazeTemplates tpls_;
     WazeScreenGrab grab_;
