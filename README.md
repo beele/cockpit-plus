@@ -9,6 +9,12 @@ Cockpit+ to otwarte oprogramowanie do nawigacji FullView i dodatkowych wskazań 
 > [!NOTE]
 > Wersja `0.9.32` dodaje widok mapy Comfort Wings z zakrzywioną maską dopasowaną do paneli Comfort, widżet efektywności OEM z opcją prostego widoku spalania i większą czcionką średniego spalania, ochronę uśpienia i wybudzania BDC, szerszą regulację położenia odstępu HUD oraz poprawki Android Auto, metadanych i okładek albumów. Dodano też wybór samej temperatury płynu chłodzącego dla prawego dolnego wskaźnika. Wersja `0.9.31` naprawiła przeskoki prędkościomierza, poprawiła czytelność widżetów oraz usprawniła odczyt ulic w kartach manewru Waze. Polski pozostaje domyślnym językiem interfejsu, a funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
 
+## Przykładowa konfiguracja widoku FullView:
+<img width="5712" height="4284" alt="IMG_7894" src="https://github.com/user-attachments/assets/b85c74fd-3cc0-4909-a867-1db9bda99470" />
+
+## Przykładowa konfiguracja widoku Comfort Wings:
+<img width="5451" height="3869" alt="IMG_8170" src="https://github.com/user-attachments/assets/9520de14-b1c6-406f-be47-954412b2070c" />
+
 ## Funkcje
 
 - **Cztery tryby mapy zestawu wskaźników:** FullView z płynnym wygaszaniem krawędzi, Center Small Map, Comfort Wings Map z krzywoliniową maską dopasowaną do wewnętrznych rantów paneli oraz tryb fabryczny z mapą i kartą BC BMW.
