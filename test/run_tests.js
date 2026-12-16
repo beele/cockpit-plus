@@ -3307,8 +3307,8 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.9.31');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.10');
+        assert.strictEqual(appSpec.version, '0.9.32');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.11');
         assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.9');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
@@ -3567,6 +3567,14 @@ function inBox(x, y, box) {
             }
         }
 
+        // cluster-render 2.9.10 had host_mask but drew mode 3 as the soft Center mask clipped into
+        // vertical edges; without host_mask_wings >= 2 Comfort Wings must not send mode 3.
+        const hostsBeforeWings = env1.ops.filter((o) => o.op === 'host').length;
+        r1.render(drivingModel, { enabled: true, mapHostMode: 'comfort_wings' }, 3800);
+        await wait(30);
+        assert.strictEqual(r1.lastSummary.hostModeActive, 'native', 'Comfort Wings needs host_mask_wings >= 2');
+        assert.strictEqual(env1.ops.filter((o) => o.op === 'host').length, hostsBeforeWings, 'no host may be sent to a binary without the wings shader');
+        assert.strictEqual(env1.ops.some((o) => o.op === 'host' && Number(o.mask_mode) === 3), false);
         // Disabling Cockpit+ unhosts back to native 0x100
         r1.render(drivingModel, { enabled: false, mapHostMode: 'native' }, 3900);
         await wait(30);
@@ -3587,8 +3595,26 @@ function inBox(x, y, box) {
         assert.strictEqual(env2.ops.some((o) => o.op === 'layer' && o.kind === 'effect'), false);
         assert.strictEqual(env2.ops.some((o) => o.op === 'host'), false, 'fallback must not host over dials');
         assert(env2.ops.some((o) => o.op === 'unhost' && o.target === 'map'));
+        r2.render(model, { enabled: true, mapHostMode: 'comfort_wings' }, 3050);
+        await wait(30);
+        assert.strictEqual(r2.lastSummary.hostModeActive, 'native', 'Comfort Wings must fall back when the renderer cannot apply a curved host mask');
+        assert.strictEqual(env2.ops.some((o) => o.op === 'host'), false, 'Comfort Wings must never fall back to a rectangular host');
         r2.close();
         env2.closeServer();
+        // 3. cluster-render 2.9.11 (host_mask_wings: 2): Comfort Wings goes over the wire as mask_mode 3.
+        const env3 = makeMockCR({ host_layers: 1, host_mask: 1, host_mask_wings: 2, render_state: 1 });
+        const r3 = new OverlayRenderer({ ClusterRender: env3.MockCR, confDir, wazeStatusPath: wazeFile, allowPanel: true });
+        r3.connect();
+        await wait(50);
+        r3.render(model, { enabled: true, mapHostMode: 'comfort_wings' }, 3100);
+        await wait(30);
+        const wingsHost = env3.ops.filter((o) => o.op === 'host').pop();
+        assert(wingsHost, 'Comfort Wings must host on 2.9.11');
+        assert.strictEqual(Number(wingsHost.mask_mode), 3);
+        assert.strictEqual(wingsHost.x, 512);
+        assert.strictEqual(wingsHost.w, 896);
+        r3.close();
+        env3.closeServer();
 
         fs.rmSync(tmpDir, { recursive: true, force: true });
     });
@@ -4469,7 +4495,7 @@ function inBox(x, y, box) {
         const heights = [];
         const scanTopByScale = { '1': 152, '1.2': 146, '1.4': 140, '2.6': 120 };
         for (const scaleKey of ['1', '1.2', '1.4', '2.6']) {
-            rOdo.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true, odoFontSize: scaleKey }, 4000);
+            rOdo.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true, efficiencyWidgetStyle: 'simple', odoFontSize: scaleKey }, 4000);
             const span = inkSpanY(rOdo.layers.right_widget.cv, scanTopByScale[scaleKey], 217);
             heights.push(span.h);
             assert(span.px > 100 && span.maxY < 218, 'odoFontSize=' + scaleKey + ' digits must render cleanly above divider y=218 (got maxY=' + span.maxY + ')');
@@ -4477,6 +4503,71 @@ function inBox(x, y, box) {
         assert(heights[0] < heights[1] && heights[1] < heights[2] && heights[2] < heights[3],
             'odoFontSize scaling must increase odometer height monotonically: ' + JSON.stringify(heights));
         rOdo.close();
+
+        // The OEM/Simple choice belongs to the fuel page; the trip page always keeps total mileage.
+        const rFuelStyle = new OverlayRenderer({ allowPanel: true });
+        const paintCalls = [];
+        rFuelStyle._paintRightFuel = () => paintCalls.push('simple-fuel');
+        rFuelStyle._paintRightTrip = () => paintCalls.push('oem-fuel');
+        rFuelStyle._paintRightTripSimple = () => paintCalls.push('total-mileage');
+        const styleModel = Object.assign({}, odoModel, {
+            telemetry: Object.assign({}, odoModel.telemetry, { media: { active: false, bcStep: 1 } }),
+        });
+        rFuelStyle.render(styleModel, { enabled: true, widgetMedia: false, widgetTrip: true, efficiencyWidgetStyle: 'oem' }, 4300);
+        assert.strictEqual(rFuelStyle.lastSummary.rightWidgetPage, 'fuel');
+        assert.strictEqual(paintCalls[0], 'oem-fuel', 'OEM efficiency style must replace the average/instant fuel card');
+        rFuelStyle.render(styleModel, { enabled: true, widgetMedia: false, widgetTrip: true, efficiencyWidgetStyle: 'simple' }, 4400);
+        assert.strictEqual(paintCalls[1], 'simple-fuel', 'Simple style must keep the average/instant fuel card');
+        styleModel.telemetry.media.bcStep = 0;
+        rFuelStyle.render(styleModel, { enabled: true, widgetMedia: false, widgetTrip: true, efficiencyWidgetStyle: 'oem' }, 4500);
+        assert.strictEqual(paintCalls[2], 'total-mileage', 'Changing fuel style must not replace the total mileage page');
+        styleModel.telemetry.media.bcStep = 1;
+        rFuelStyle.render(styleModel, { enabled: true, widgetMedia: false, widgetTrip: true }, 4600);
+        assert.strictEqual(paintCalls[3], 'simple-fuel', 'Simple is the default fuel card style');
+        const fuelStyleSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')).settings.find((it) => it.key === 'efficiencyWidgetStyle');
+        assert.strictEqual(fuelStyleSpec.default, 'simple');
+        assert.strictEqual(fuelStyleSpec.reset, 2, 'reset bumped once so cars on the OEM default get Simple');
+        rFuelStyle.close();
+        // Simple card while the battery charges (OEM: COASTING + blue battery): blue CHARGING section + battery icon.
+        const rSimple = new OverlayRenderer({ allowPanel: true });
+        const paintSimple = (eff, hvKw) => {
+            const cv = new Canvas(536, 520);
+            const texts = [];
+            const origText = cv.text.bind(cv);
+            cv.text = (str, x, y, size, color, opts) => { texts.push({ str, y, size, color }); return origText(str, x, y, size, color, opts); };
+            rSimple._paintRightFuel(cv, { bcFuelLPer100km: 6.8, hvKw }, unitsMod.METRIC_PRESET, eff, false, { vehicleType: 'phev', isEv: false });
+            return { cv, texts };
+        };
+        const countCyanIcon = (cv) => {
+            let n = 0;
+            for (let y = 366; y < 386; y++) for (let x = 181; x < 207; x++) {
+                const o = (y * 536 + x) * 4;
+                if (cv.d[o] === 56 && cv.d[o + 1] === 199 && cv.d[o + 2] === 255 && cv.d[o + 3] > 0) n++;
+            }
+            return n;
+        };
+        const sNorm = paintSimple({ fuelInstLPer100km: 9.4, isDfco: false }, null);
+        const sDfco = paintSimple({ fuelInstLPer100km: 0, isDfco: true }, null);
+        const sHv = paintSimple({ fuelInstLPer100km: 5.1, isDfco: false }, -4.2);
+        const label = (p, y) => p.texts.find((x) => x.y === y);
+        assert.strictEqual(countCyanIcon(sNorm.cv), 0, 'no battery icon while burning fuel');
+        assert.strictEqual(label(sNorm, 304).color, '#858b92');
+        assert.strictEqual(label(sNorm, 350).color, '#f0f1f2');
+        for (const p of [sDfco, sHv]) {
+            assert.ok(countCyanIcon(p.cv) > 40, 'charging draws the blue OEM battery icon under the value');
+            assert.strictEqual(label(p, 304).color, '#38c7ff', 'charging label is blue');
+            assert.strictEqual(label(p, 350).color, '#38c7ff', 'charging value is blue');
+            assert.notStrictEqual(label(p, 304).str, label(sNorm, 304).str, 'charging label replaces INSTANT FUEL');
+        }
+        assert.strictEqual(label(sDfco, 350).str, label(paintSimple({ fuelInstLPer100km: 0, isDfco: true }, null), 350).str);
+        assert.ok(/^0\.0 /.test(label(sDfco, 350).str), 'value formatted as before (fuel cut: 0.0)');
+        // Top section is 20% larger; the bottom one keeps its size.
+        const avgLabel = sNorm.texts.find((x) => x.y < 200 && x.size < 24);
+        const avgValue = label(sNorm, 226);
+        assert.strictEqual(avgLabel.size, 21, 'AVG. FUEL label 16 -> 21 px (+30%)');
+        assert.ok(avgValue.size >= 29 && avgValue.size <= 39 && avgValue.size > label(sNorm, 350).size, 'AVG. FUEL value larger than the instant one');
+        assert.strictEqual(label(sNorm, 304).size, 16);
+        rSimple.close();
 
         // B. ResetLogic3 / ResetLogic2 / ResetLogic decoding -> dynamic Trip subtitle in pl & en
         assert.strictEqual(normalizeResetOption('INDIVIDUAL'), 'individual');
@@ -4524,18 +4615,25 @@ function inBox(x, y, box) {
         assert.strictEqual(i18nMod.t('INDIVIDUAL'), 'WYBRANY MOMENT');
         assert.strictEqual(i18nMod.t('SINCE REFUEL'), 'TANKOWANIE');
         assert.strictEqual(i18nMod.t('SINCE CHARGE'), 'OD ŁADOWANIA');
+        assert.strictEqual(i18nMod.t('AVG. FUEL'), 'ŚR. SPALANIE');
+        assert.strictEqual(i18nMod.t('INSTANT FUEL'), 'SPALANIE CHWILOWE');
+        assert.strictEqual(i18nMod.t('GAS ENGINE'), 'CHWILOWE');
+        assert.strictEqual(i18nMod.t('COASTING'), 'ŻEGLOWANIE');
+        assert.strictEqual(i18nMod.t('HYBRID DRIVE'), 'NAPĘD HYBRYDOWY');
+        assert.strictEqual(i18nMod.t('EV DRIVE'), 'JAZDA ELEKTRYCZNA');
+        assert.strictEqual(i18nMod.t('EV REGEN'), 'REKUPERACJA');
         i18nMod.setLanguage('en');
 
         // Verify label region (y=236..260) visually updates when tripMode changes from start_of_driving -> individual -> refuel
         const rTripMode = new OverlayRenderer({ allowPanel: true });
         odoModel.telemetry.tripMode = 'start_of_driving';
-        rTripMode.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true }, 5000);
+        rTripMode.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true, efficiencyWidgetStyle: 'simple' }, 5000);
         const bufStart = Buffer.from(rTripMode.layers.right_widget.cv.d);
         odoModel.telemetry.tripMode = 'individual';
-        rTripMode.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true }, 5100);
+        rTripMode.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true, efficiencyWidgetStyle: 'simple' }, 5100);
         const bufInd = Buffer.from(rTripMode.layers.right_widget.cv.d);
         odoModel.telemetry.tripMode = 'refuel';
-        rTripMode.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true }, 5200);
+        rTripMode.render(odoModel, { enabled: true, widgetMedia: false, widgetTrip: true, efficiencyWidgetStyle: 'simple' }, 5200);
         const bufRefuel = Buffer.from(rTripMode.layers.right_widget.cv.d);
         assert(!bufStart.equals(bufInd), 'Changing tripMode to individual must repaint subtitle');
         assert(!bufInd.equals(bufRefuel), 'Changing tripMode to refuel must repaint subtitle');

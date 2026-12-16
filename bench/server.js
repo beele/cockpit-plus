@@ -119,7 +119,7 @@ const ipcServer = net.createServer((socket) => {
         try { cmd = JSON.parse(payload.toString('utf8')); } catch (e) { rpcErrorCount++; return; }
 
         if (cmd.op === 'hello') {
-            sendSocketEvent(socket, { ev: 'hello', backend: 'bench', targets: 'hud panel map', host_layers: 1, proto: 1 });
+            sendSocketEvent(socket, { ev: 'hello', backend: 'bench', targets: 'hud panel map', host_layers: 1, host_mask: 1, host_mask_wings: 2, proto: 1 });
         } else if (cmd.op === 'layer') {
             let ownedCount = 0;
             activeLayers.forEach((l) => { if (l.connId === connId) ownedCount++; });
@@ -163,6 +163,8 @@ const ipcServer = net.createServer((socket) => {
                 y: Number(cmd.y) || 0,
                 w: Number(cmd.w) || 1632,
                 h: Number(cmd.h) || 720,
+                mask_mode: Number(cmd.mask_mode) || 0,
+                mask_feather: Number(cmd.mask_feather) || 0,
                 shown: cmd.shown !== 0,
             };
             pushSse({ t: 'host', host: activeHost, feather: bezelFeatherPx });

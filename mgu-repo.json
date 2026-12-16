@@ -14,12 +14,12 @@
       "id": "id7_cockpit_plus",
       "kind": "app",
       "title": "Cockpit+",
-      "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.30 adds Waze maneuver cards and ETA guidance, in-car Waze diagnostics, and improved Waze guidance source priority.",
-      "version": "0.9.31",
+      "description": "Cockpit+ for BMW iDrive 7 offers FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.32 adds Comfort Wings map view, expanded HUD headway positioning, an OEM efficiency widget with a simple fuel-card option and larger average-consumption text, BDC sleep/wake protection, and Android Auto/media improvements. Waze guidance requires Waze full-screen on the main CarPlay display.",
+      "version": "0.9.32",
       "mguHmi": ["ID7"],
       "path": "apps/id7_cockpit_plus",
       "requires": {
-        "cluster-render": "2.9.10",
+        "cluster-render": "2.9.11",
         "waze-on-cluster": "2.9.9",
         "cockpit-fullview": "1.1.0"
       },
@@ -32,7 +32,7 @@
       "texts": {
         "pl": {
           "title": "Cockpit+",
-          "description": "Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.31 naprawia przeskoki prędkościomierza, poprawia czytelność widżetów oraz usprawnia odczyt ulic w kartach manewru Waze. WAŻNE: wskazówki dojazdu dla Waze działają tylko wtedy, kiedy na głównym ekranie Carplay jest otwarta aplikacja Waze w trybie pełnoekranowym."
+          "description": "Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.32 dodaje widok mapy Comfort Wings, szerszą regulację położenia odstępu HUD, widżet efektywności OEM z opcją prostego widoku spalania i większą czcionką średniego spalania, ochronę uśpienia i wybudzania BDC oraz poprawki Android Auto i multimediów. WAŻNE: wskazówki dojazdu dla Waze działają tylko wtedy, kiedy na głównym ekranie Carplay jest otwarta aplikacja Waze w trybie pełnoekranowym."
         }
       }
     }

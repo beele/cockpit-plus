@@ -199,6 +199,7 @@ class ClusterRender extends EventEmitter {
         this.fpsCapApp = '';
         this.hostLayers = false;
         this.hostMask = false;
+        this.hostMaskWings = 0;
         this.layerHosts = new Map();   /* hosts from this app's layers: hosted target -> { into, msg } */
     }
 
@@ -319,6 +320,7 @@ class ClusterRender extends EventEmitter {
             this.targets = ev.targets;
             this.hostEdge = ev.host_edge === 1;   /* takes a host's edge_* */
             this.hostMask = ev.host_mask === 1;   /* takes a host's mask_mode / mask_feather */
+            this.hostMaskWings = Number(ev.host_mask_wings) || 0;   /* Comfort Wings mask_mode 3 shape revision */
             this.preload = ev.preload === 1;      /* knows a layer's preload */
             this.othersFps = ev.others_fps === 1;   /* knows a layer's others_fps */
             this.renderState = ev.render_state === 1;   /* takes blend factors, depth_func, color_mask */

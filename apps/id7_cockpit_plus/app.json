@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 offers FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.31 fixes speedometer jumps, improves widget readability and improves street-name reading on Waze maneuver cards. IMPORTANT: Waze guidance works only when the Waze app is open full-screen on the main CarPlay screen.",
-  "version": "0.9.31",
+  "description": "Cockpit+ for BMW iDrive 7 offers FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.32 adds the Comfort Wings map view, expanded HUD headway positioning, an OEM efficiency widget with a simple fuel-card option and larger average-consumption text, BDC sleep/wake protection, and Android Auto/media improvements. IMPORTANT: Waze guidance works only when the Waze app is open full-screen on the main CarPlay screen.",
+  "version": "0.9.32",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -30,7 +30,7 @@
     "ID7"
   ],
   "requires": {
-    "cluster-render": "2.9.10",
+    "cluster-render": "2.9.11",
     "waze-on-cluster": "2.9.9",
     "cockpit-fullview": "1.1.0"
   },
@@ -95,7 +95,8 @@
     },
     "de.bmw.infrastructure.VehicleCondition": {
       "_optional": "pause UDS polling when car is locked & asleep",
-      "VehicleCondition": "s"
+      "VehicleCondition": "s",
+      "vehicleConditionNoCrc": "s"
     },
     "de.bmw.infotainment.navigation.guiding.Guidance": {
       "_optional": "read BMW navigation route state, turns, lanes, ETA & intersection state for Cluster + HUD navigation",
@@ -167,6 +168,7 @@
       "statusBordcomputerAverage": "rs",
       "statusBordcomputerTravelData": "rs",
       "statusBordcomputerElectricData": "rs",
+      "statusConsumptionAverageElectricVehicle": "rs",
       "statusKombiSelection": "rs",
       "statusDisplayElectricalPowerDistribution": "rs",
       "statusShowTimeDate": "rs",
@@ -174,15 +176,23 @@
     },
     "de.bmw.infotainment.resetlogic.ResetLogic3": {
       "_optional": "active trip computer reset mode (Since Start / Individual / Refuel / Charge / Long-term)",
+      "_instances": "1",
       "bcDataAll": "rs"
     },
     "de.bmw.infotainment.resetlogic.ResetLogic2": {
       "_optional": "fallback active trip computer reset mode (Gen2)",
+      "_instances": "1",
       "bcDataAll": "rs"
     },
     "de.bmw.infotainment.resetlogic.ResetLogic": {
       "_optional": "fallback active trip computer reset mode (Gen1)",
+      "_instances": "1",
       "bcDataAll": "rs"
+    },
+    "de.bmw.infotainment.ConsumptionHistory3": {
+      "_optional": "active ResetLogic period selection for OEM efficiency card",
+      "_instances": "1",
+      "resetOption": "rs"
     },
     "com.harman.infotainment.systeminfrastructure.autotime.autotime.AutoTime": {
       "_optional": "head-unit local clock and timezone offset for charging finish time",
@@ -414,7 +424,9 @@
         ],
         "widgetMedia",
         "mediaBackdrop",
+        "mediaShowAlbum",
         "widgetTrip",
+        "efficiencyWidgetStyle",
         "rightWidgetTextOutline",
         "odoFontSize",
         "widgetTpms",
@@ -673,10 +685,27 @@
       "default": false
     },
     {
+      "key": "mediaShowAlbum",
+      "label": "Pokaż album w karcie multimedialnej",
+      "type": "bool",
+      "default": false
+    },
+    {
       "key": "widgetTrip",
-      "label": "Prawy widżet: podróż i spalanie",
+      "label": "Prawy widżet: efektywność i podróż",
       "type": "bool",
       "default": true
+    },
+    {
+      "key": "efficiencyWidgetStyle",
+      "label": "Tryb karty spalania",
+      "type": "choice",
+      "default": "simple",
+      "reset": 2,
+      "options": [
+        ["oem", "OEM"],
+        ["simple", "Proste: średnie + chwilowe"]
+      ]
     },
     {
       "key": "rightWidgetTextOutline",
@@ -932,6 +961,10 @@
         [
           "oil",
           "Temp. oleju silnika"
+        ],
+        [
+          "coolant",
+          "Tylko płyn chłodzący"
         ],
         [
           "v12",
@@ -1326,6 +1359,41 @@
       ]
     },
     {
+      "key": "hudHeadwayNudgeX",
+      "label": "Przesunięcie odstępu HUD w poziomie",
+      "type": "number",
+      "unit": "px",
+      "default": 0,
+      "steps": [
+        -284,
+        -200,
+        -100,
+        0,
+        100,
+        200,
+        396
+      ]
+    },
+    {
+      "key": "hudHeadwayNudgeY",
+      "label": "Przesunięcie odstępu HUD w pionie",
+      "type": "number",
+      "unit": "px",
+      "default": 0,
+      "steps": [
+        -139,
+        -100,
+        -50,
+        0,
+        50,
+        100,
+        150,
+        200,
+        250,
+        300
+      ]
+    },
+    {
       "key": "clusterNudgeX",
       "label": "Przesunięcie danych wskaźników X",
       "type": "number",
@@ -1371,6 +1439,10 @@
         [
           "center_panel",
           "Mała mapa pośrodku (OEM 0x100 + widżety i BC)"
+        ],
+        [
+          "comfort_wings",
+          "Comfort Wings Map (szerszy viewport, panele Comfort widoczne)"
         ],
         [
           "native",
@@ -1967,6 +2039,10 @@
         [
           "hud_all",
           "Telemetria i nawigacja HUD"
+        ],
+        [
+          "hud_headway",
+          "Odstęp od auta z przodu (HUD)"
         ]
       ]
     },

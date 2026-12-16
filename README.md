@@ -7,11 +7,11 @@
 Cockpit+ to otwarte oprogramowanie do nawigacji FullView i dodatkowych wskazań kokpitu. Aplikacja odczytuje telemetrię UDS wyłącznie do odczytu. Interfejs aplikacji jest po polsku, a teksty wyświetlane na zestawie wskaźników i HUD są domyślnie po polsku; można je przełączyć na angielski.
 
 > [!NOTE]
-> Wersja `0.9.31` naprawia przeskoki prędkościomierza, poprawia czytelność widżetów oraz usprawnia odczyt ulic w kartach manewru Waze. Wersja `0.9.30` dodała wskazówki dojazdu dla Waze z kartami manewru i ETA, diagnostykę Waze bezpośrednio w zakładce Telemetria i diagnostyka oraz poprawia priorytet źródeł nawigacji. Polski pozostaje domyślnym językiem interfejsu, a funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
+> Wersja `0.9.32` dodaje widok mapy Comfort Wings z zakrzywioną maską dopasowaną do paneli Comfort, widżet efektywności OEM z opcją prostego widoku spalania i większą czcionką średniego spalania, ochronę uśpienia i wybudzania BDC, szerszą regulację położenia odstępu HUD oraz poprawki Android Auto, metadanych i okładek albumów. Dodano też wybór samej temperatury płynu chłodzącego dla prawego dolnego wskaźnika. Wersja `0.9.31` naprawiła przeskoki prędkościomierza, poprawiła czytelność widżetów oraz usprawniła odczyt ulic w kartach manewru Waze. Polski pozostaje domyślnym językiem interfejsu, a funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
 
 ## Funkcje
 
-- **Trzy tryby mapy zestawu wskaźników:** FullView z płynnym wygaszaniem krawędzi, mała mapa w fabrycznym polu `0x100` z widżetami Cockpit+ oraz tryb fabryczny z mapą i kartą BC BMW.
+- **Cztery tryby mapy zestawu wskaźników:** FullView z płynnym wygaszaniem krawędzi, Center Small Map, Comfort Wings Map z krzywoliniową maską dopasowaną do wewnętrznych rantów paneli oraz tryb fabryczny z mapą i kartą BC BMW.
 - **Cyfrowy prędkościomierz GPU:** wybór kroju sportowego lub fabrycznego, cztery rozmiary oraz korekta wskazania względem prędkościomierza BMW.
 - **Prawy widżet BC:** multimedia z wieloma źródłami (CarPlay, Android Auto, Bluetooth, USB, Radio FM/DAB) z okładką albumu/stacji i tekstem, dane podróży (konfigurowalny rozmiar przebiegu całkowitego i dynamiczny tryb podróży) i napędu, ciśnienie oraz temperatura opon, alerty i prognoza końca ładowania hybrydy plug-in.
 - **Karta manewru i ETA:** regulacja rozmiaru, tła, wyrównania, odległości wyświetlenia i położenia.
@@ -25,11 +25,11 @@ Repozytorium buduje paczki z aktualnych źródeł Roberta Nisipeanu z [`robertni
 
 | Komponent | Rodzaj | Wersja | Zastosowanie |
 | --- | --- | --- | --- |
-| `cluster-render` | Narzędzie | `2.9.10` (upstream `0.9.4`) | Renderowanie warstw zestawu wskaźników i HUD, tekst GPU oraz wygaszanie krawędzi mapy |
+| `cluster-render` | Narzędzie | `2.9.11` (upstream `0.9.4`) | Renderowanie warstw zestawu wskaźników i HUD, tekst GPU oraz wygaszanie krawędzi mapy |
 | `waze-on-cluster` | Narzędzie | `2.9.9` (upstream `0.15.2`) | FullView `1632x720`, diagnostyka ekstraktora Waze i projekcja na zestaw wskaźników oraz HUD |
 | `robertn_waze_cluster` | Aplikacja opcjonalna | `0.6.18` (upstream `0.7.0`) | Panel sterowania i diagnostyki „Maps on cluster” |
 | `cockpit-fullview` | Narzędzie | `1.1.0` | Konfiguracja trybu FullView i naprawa konfliktujących ustawień |
-| `id7_cockpit_plus` | Aplikacja | `0.9.31` | Menu, widżety zestawu wskaźników i HUD |
+| `id7_cockpit_plus` | Aplikacja | `0.9.32` | Menu, widżety zestawu wskaźników i HUD |
 
 ## Instalacja z MGU Store
 
