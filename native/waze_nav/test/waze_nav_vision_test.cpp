@@ -9,6 +9,7 @@
 #include <fstream>
 #include <string>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <vector>
 
@@ -638,6 +639,365 @@ int main()
         ::unlink(frame_p.c_str());
         ::unlink(env_p.c_str());
         ::unlink(script_p.c_str());
+    }
+
+    /* ---- Yanosik (iPhone / CarPlay) unit & property-based tests (Task 7.4) ---- */
+
+    /* 1. Text normalization, title matching, color fallback, section control, distance parser */
+    ok("yanosik_normalize_title folds Polish marks, case, whitespace and strips emoji/arrows",
+       yanosik_normalize_title("  \xC5\xB9" "r\xC3\xB3" "d\xC5\x82" "o  \xC4\x84\xC4\x86\xC4\x98\xC5\x81\xC5\x83\xC3\x93\xC5\x9A\xC5\xB9\xC5\xBB "
+                               "\xC4\x85\xC4\x87\xC4\x99\xC5\x82\xC5\x84\xC3\xB3\xC5\x9B\xC5\xBA\xC5\xBC "
+                               "\xE2\x86\x96\xEF\xB8\x8F  300\xC2\xA0m  ") == "zrodlo acelnoszz acelnoszz 300 m");
+
+    ok("yanosik_match_category_by_title matches exact, Polish-folded and OCR-noisy titles (longest wins)",
+       yanosik_match_category_by_title("Fotoradar na \xC5\x9B" "wiat\xC5\x82" "ach") == "speed_camera" &&
+       yanosik_match_category_by_title("fotoradar ma swiatlach") == "speed_camera" &&
+       yanosik_match_category_by_title("Odcinkowy pomiar pr\xC4\x99" "dko\xC5\x9B" "ci") == "section_control" &&
+       yanosik_match_category_by_title("Kontrola") == "speed_check" &&
+       yanosik_match_category_by_title("Inspekcja Transportu Drogowego") == "inspection" &&
+       yanosik_match_category_by_title("Zatrzymany pojazd") == "stopped_vehicle" &&
+       yanosik_match_category_by_title("Nieoznakowany radiowoz") == "unmarked_police" &&
+       yanosik_match_category_by_title("Nieoznakowani") == "unmarked_police" &&
+       yanosik_match_category_by_title("Wypadek") == "accident" &&
+       yanosik_match_category_by_title("Zupelnie nieznany tekst") == "");
+
+    ok("yanosik_classify_icon_color handles saturated colors, white unmarked disk, and neutral grey exclusion",
+       yanosik_classify_icon_color(248, 232, 33) == YANOSIK_COLOR_YELLOW &&
+       yanosik_classify_icon_color(47, 111, 230) == YANOSIK_COLOR_BLUE &&
+       yanosik_classify_icon_color(38, 185, 127) == YANOSIK_COLOR_GREEN &&
+       yanosik_classify_icon_color(254, 93, 0) == YANOSIK_COLOR_ORANGE &&
+       yanosik_classify_icon_color(255, 59, 48) == YANOSIK_COLOR_RED &&
+       yanosik_classify_icon_color(237, 52, 43) == YANOSIK_COLOR_RED &&
+       yanosik_classify_icon_color(218, 218, 218) == YANOSIK_COLOR_WHITE &&
+       yanosik_classify_icon_color(100, 100, 100) == YANOSIK_COLOR_UNKNOWN);
+
+    ok("yanosik_category_from_color implements Req 6.3/6.4 color rule",
+       yanosik_category_from_color(YANOSIK_COLOR_YELLOW) == "speed_camera" &&
+       yanosik_category_from_color(YANOSIK_COLOR_BLUE) == "speed_check" &&
+       yanosik_category_from_color(YANOSIK_COLOR_GREEN) == "inspection" &&
+       yanosik_category_from_color(YANOSIK_COLOR_ORANGE) == "hazard" &&
+       yanosik_category_from_color(YANOSIK_COLOR_WHITE) == "unmarked_police" &&
+       yanosik_category_from_color(YANOSIK_COLOR_RED) == "" &&
+       yanosik_category_from_color(YANOSIK_COLOR_UNKNOWN) == "");
+
+    ok("yanosik_detail_is_section_control detects Ograniczenie/Dlugosc incl. 1-edit OCR slip",
+       yanosik_detail_is_section_control("Ograniczenie: 120 km/hD\xC5\x82" "ugo\xC5\x9B\xC4\x87" ": 3\xE2\x80\xA6") &&
+       yanosik_detail_is_section_control("dtugosc: 4.2 km") &&
+       !yanosik_detail_is_section_control("300 m \xE2\x86\x96\xEF\xB8\x8F"));
+
+    {
+        int dm = -1;
+        bool d_ok = true;
+        d_ok = d_ok && yanosik_read_distance("300 m \xE2\x86\x96\xEF\xB8\x8F", &dm) && dm == 300;
+        d_ok = d_ok && yanosik_read_distance("1,1 km", &dm) && dm == 1100;
+        d_ok = d_ok && yanosik_read_distance("2.5 km", &dm) && dm == 2500;
+        d_ok = d_ok && yanosik_read_distance("650 rn", &dm) && dm == 650;
+        d_ok = d_ok && yanosik_read_distance("1,4 kn", &dm) && dm == 1400;
+        d_ok = d_ok && !yanosik_read_distance("500 ft", &dm);
+        d_ok = d_ok && !yanosik_read_distance("0.5 mi", &dm);
+        d_ok = d_ok && !yanosik_read_distance("120 km/h", &dm);
+        d_ok = d_ok && !yanosik_read_distance("07 m", &dm);
+        d_ok = d_ok && !yanosik_read_distance("0,0 km", &dm);
+        ok("yanosik_read_distance parses m/km ignoring arrows and rejects non-metric or speeds", d_ok);
+    }
+
+    /* 2. Debounce sequences in YanosikReader::feed_reading (Req 7.1-7.7 & D8a) */
+    {
+        YanosikReader yr(nullptr, nullptr);
+        yr.set_enabled(true);
+        yr.step_gate(true, 1000);
+        YanosikPopupReading r;
+        r.valid = true; r.layout = 1; r.category = "speed_camera"; r.dist_m = 650;
+
+        /* 1st frame doesn't publish; missing category/dist never publishes */
+        YanosikPopupReading r_no_cat = r; r_no_cat.category.clear();
+        yr.feed_reading(r_no_cat, true, 1000);
+        yr.feed_reading(r_no_cat, true, 1250);
+        bool deb_ok = yr.snapshot().category.empty() && yr.snapshot().dist_m == -1;
+
+        yr.feed_reading(r, true, 1500);
+        deb_ok = deb_ok && yr.snapshot().category.empty();
+
+        /* 2nd frame within max(100 m, 25%) publishes newer distance (650 -> 600) */
+        r.dist_m = 600;
+        yr.feed_reading(r, true, 1750);
+        deb_ok = deb_ok && yr.snapshot().category == "speed_camera" && yr.snapshot().dist_m == 600;
+
+        /* Single OCR outlier jump (600 -> 50) is rejected and keeps 600; 2 consistent frames update to 550 */
+        r.dist_m = 50;
+        yr.feed_reading(r, true, 2000);
+        deb_ok = deb_ok && yr.snapshot().dist_m == 600;
+        r.dist_m = 580;
+        yr.feed_reading(r, true, 2250);
+        deb_ok = deb_ok && yr.snapshot().dist_m == 600; /* 580 vs pending 50 is outside tolerance */
+        r.dist_m = 550;
+        yr.feed_reading(r, true, 2500);
+        deb_ok = deb_ok && yr.snapshot().dist_m == 550;
+
+        /* Unreadable popup leaves published alert intact (Req 7.5) */
+        YanosikPopupReading r_unreadable; r_unreadable.valid = true; r_unreadable.layout = 1;
+        yr.feed_reading(r_unreadable, true, 2750);
+        deb_ok = deb_ok && yr.snapshot().category == "speed_camera" && yr.snapshot().dist_m == 550;
+
+        /* Different category requires 2 consecutive frames (Req 7.4) */
+        YanosikPopupReading r2; r2.valid = true; r2.layout = 1; r2.category = "inspection"; r2.dist_m = 300;
+        yr.feed_reading(r2, true, 3000);
+        deb_ok = deb_ok && yr.snapshot().category == "speed_camera";
+        yr.feed_reading(r2, true, 3250);
+        deb_ok = deb_ok && yr.snapshot().category == "inspection" && yr.snapshot().dist_m == 300;
+
+        /* CarPlay hidden holds published alert with popup_visible=false (Req 7.7) */
+        YanosikPopupReading r_none;
+        yr.feed_reading(r_none, false, 4000);
+        yr.feed_reading(r_none, false, 10000);
+        deb_ok = deb_ok && yr.snapshot().category == "inspection" && yr.snapshot().dist_m == 300 &&
+                 !yr.snapshot().carplay_visible && !yr.snapshot().popup_visible;
+
+        /* CarPlay visible without popup holds < 2 s and withdraws at >= 2 s (Req 7.6) */
+        yr.feed_reading(r_none, true, 11000);
+        yr.feed_reading(r_none, true, 12999);
+        deb_ok = deb_ok && yr.snapshot().category == "inspection";
+        yr.feed_reading(r_none, true, 13000);
+        deb_ok = deb_ok && yr.snapshot().category.empty() && yr.snapshot().dist_m == -1;
+        ok("YanosikReader debounce handles publish, tolerance update, OCR jump, unreadable hold, replace, and 2 s withdraw", deb_ok);
+    }
+
+    /* 3. Control file lease resolution (D1: missing/unknown -> off, fresh -> word, stale > 10 s -> off) */
+    {
+        bool ctrl_ok = true;
+        ctrl_ok = ctrl_ok && resolve_cockpit_vision_mode(false, "", 0, 50000) == "off";
+        ctrl_ok = ctrl_ok && resolve_cockpit_vision_mode(true, "yanosik\n", 45000, 50000) == "yanosik";
+        ctrl_ok = ctrl_ok && resolve_cockpit_vision_mode(true, "waze\n", 40000, 50000) == "waze";
+        ctrl_ok = ctrl_ok && resolve_cockpit_vision_mode(true, "yanosik_paused", 40000, 50000) == "yanosik_paused";
+        ctrl_ok = ctrl_ok && resolve_cockpit_vision_mode(true, "yanosik", 39999, 50000) == "off";
+        ctrl_ok = ctrl_ok && resolve_cockpit_vision_mode(true, "waze", 39999, 50000) == "off";
+        ctrl_ok = ctrl_ok && resolve_cockpit_vision_mode(true, "garbage", 49000, 50000) == "off";
+
+        /* Real filesystem test for read_cockpit_vision_mode + *stale_out */
+        const std::string tmp_vm = "/tmp/woc_vm_test_" + std::to_string((int)getpid());
+        ::unlink(tmp_vm.c_str());
+        bool stale = false;
+        ctrl_ok = ctrl_ok && read_cockpit_vision_mode(tmp_vm, &stale) == "off" && !stale;
+        {
+            std::ofstream vmfs(tmp_vm.c_str());
+            vmfs << "yanosik\n";
+        }
+        ctrl_ok = ctrl_ok && read_cockpit_vision_mode(tmp_vm, &stale) == "yanosik" && !stale;
+        struct timeval tv[2];
+        tv[0].tv_sec = 1000; tv[0].tv_usec = 0;
+        tv[1].tv_sec = 1000; tv[1].tv_usec = 0;
+        ::utimes(tmp_vm.c_str(), tv);
+        ctrl_ok = ctrl_ok && read_cockpit_vision_mode(tmp_vm, &stale) == "off" && stale;
+        ::unlink(tmp_vm.c_str());
+        ok("cockpit vision mode lease resolves missing->off, fresh->word, stale(>10 s)->off", ctrl_ok);
+    }
+
+    /* 4. YanosikReader pause/backoff/probe state machine (Req 3.17-3.19) */
+    {
+        YanosikReader yr(nullptr, nullptr);
+        yr.set_enabled(true);
+        YanosikPopupReading r_pop;
+        r_pop.valid = true; r_pop.layout = 1; r_pop.category = "speed_camera"; r_pop.dist_m = 650;
+        YanosikPopupReading r_empty;
+
+        /* Publish an alert first */
+        bool gate_ok = yr.step_gate(true, 1000) && yr.grab_wanted();
+        yr.feed_frame(r_pop, true, 1000);
+        yr.step_gate(true, 1250);
+        yr.feed_frame(r_pop, true, 1250);
+        gate_ok = gate_ok && yr.snapshot().category == "speed_camera" && !yr.snapshot().paused;
+
+        /* 3 frames without CarPlay -> backoff, alert held hidden, probe every 5 s */
+        yr.step_gate(true, 2000); yr.feed_frame(r_empty, false, 2000);
+        yr.step_gate(true, 2250); yr.feed_frame(r_empty, false, 2250);
+        yr.step_gate(true, 2500); yr.feed_frame(r_empty, false, 2500);
+        gate_ok = gate_ok && yr.backoff() && !yr.grab_wanted() && yr.next_probe_ms() == 7500;
+        gate_ok = gate_ok && yr.snapshot().paused && yr.snapshot().pause_reason == "carplay_not_on_screen";
+        gate_ok = gate_ok && yr.snapshot().category == "speed_camera" && !yr.snapshot().carplay_visible;
+
+        /* Before 5 s -> no probe; at 5 s -> probe starts */
+        gate_ok = gate_ok && !yr.step_gate(true, 7499) && !yr.grab_wanted() && !yr.probing();
+        gate_ok = gate_ok && yr.step_gate(true, 7500) && yr.grab_wanted() && yr.probing() && yr.probes_started() == 1;
+
+        /* Probe timeout after 3 s -> stops probe and schedules next +5 s */
+        gate_ok = gate_ok && !yr.step_gate(true, 10500) && !yr.grab_wanted() && !yr.probing() &&
+                  yr.probe_timeouts() == 1 && yr.next_probe_ms() == 15500;
+
+        /* Negative probe frame -> stays in backoff */
+        gate_ok = gate_ok && yr.step_gate(true, 15500) && yr.probing() && yr.probes_started() == 2;
+        yr.feed_frame(r_empty, false, 15600);
+        gate_ok = gate_ok && yr.backoff() && !yr.probing() && !yr.grab_wanted() && yr.next_probe_ms() == 20600;
+
+        /* Positive probe frame -> exits backoff and keeps grabber on */
+        gate_ok = gate_ok && yr.step_gate(true, 20600) && yr.probing();
+        yr.feed_frame(r_empty, true, 20700);
+        gate_ok = gate_ok && !yr.backoff() && !yr.snapshot().paused && yr.snapshot().pause_reason.empty() && yr.grab_wanted();
+
+        /* cockpit_paused (yanosik_paused) -> no grab, holds alert, mode="yanosik" in JSON */
+        yr.step_gate(true, 21000);
+        yr.feed_frame(r_pop, true, 21000);
+        yr.step_gate(true, 21250);
+        yr.feed_frame(r_pop, true, 21250);
+        yr.set_cockpit_paused(true);
+        gate_ok = gate_ok && !yr.step_gate(true, 21500) && !yr.grab_wanted();
+        gate_ok = gate_ok && yr.snapshot().paused && yr.snapshot().pause_reason == "cockpit_paused";
+        gate_ok = gate_ok && yr.snapshot().category == "speed_camera" && !yr.snapshot().carplay_visible;
+        const std::string pjson = yr.status_json(21500);
+        gate_ok = gate_ok && pjson.find("\"mode\":\"yanosik\"") != std::string::npos &&
+                  pjson.find("\"pause_reason\":\"cockpit_paused\"") != std::string::npos;
+
+        /* Unpausing resumes immediately; carplay_session=false withdraws alert */
+        yr.set_cockpit_paused(false);
+        gate_ok = gate_ok && yr.step_gate(true, 22000) && yr.grab_wanted();
+        gate_ok = gate_ok && !yr.step_gate(false, 22250) && !yr.grab_wanted();
+        gate_ok = gate_ok && yr.snapshot().paused && yr.snapshot().pause_reason == "carplay_disconnected" &&
+                  !yr.snapshot().carplay_session && yr.snapshot().category.empty() && yr.snapshot().dist_m == -1;
+        ok("YanosikReader pause/backoff/probe FSM handles offscreen backoff, 5 s probe, 3 s timeout, cockpit_paused, and disconnect", gate_ok);
+    }
+
+    /* 5. Native deterministic PBT loops (xorshift128+, >= 1000 iterations each) */
+    struct Xor128Plus {
+        uint64_t s[2];
+        uint64_t next() {
+            uint64_t x = s[0], y = s[1];
+            s[0] = y;
+            x ^= x << 23;
+            s[1] = x ^ y ^ (x >> 17) ^ (y >> 26);
+            return s[1] + y;
+        }
+        uint32_t bound(uint32_t n) { return n ? (uint32_t)(next() % n) : 0; }
+    };
+
+    /* P-CTRL (D1 / Req 3.10) */
+    {
+        const uint64_t seed0 = 0x9E3779B97F4A7C15ULL, seed1 = 0xD1B54A32D192ED03ULL;
+        Xor128Plus rng{{seed0, seed1}};
+        static const char *const kWords[] = {"waze", "yanosik", "yanosik_paused", "off", "WAZE", "Yanosik", "foo", ""};
+        static const char *const kWs = " \t\n\r\v\f";
+        bool pctrl_ok = true;
+        for (int iter = 0; iter < 1500; iter++) {
+            std::string raw;
+            if (iter % 3 == 0) {
+                const char *w = kWords[rng.bound(8)];
+                uint32_t lw = rng.bound(4), rw = rng.bound(4);
+                for (uint32_t i = 0; i < lw; i++) raw.push_back(kWs[rng.bound(6)]);
+                raw += w;
+                if (rng.bound(5) == 0) raw.push_back((char)('a' + rng.bound(26)));
+                for (uint32_t i = 0; i < rw; i++) raw.push_back(kWs[rng.bound(6)]);
+            } else {
+                uint32_t len = rng.bound(32);
+                for (uint32_t i = 0; i < len; i++) {
+                    raw.push_back((char)(rng.bound(10) == 0 ? 0 : (1 + rng.bound(126))));
+                }
+            }
+            const std::string got = parse_cockpit_vision_mode(raw);
+            auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; };
+            size_t b = 0, e = raw.size();
+            while (b < e && is_ws(raw[b])) b++;
+            while (e > b && is_ws(raw[e - 1])) e--;
+            const std::string trimmed = raw.substr(b, e - b);
+            std::string expected = "off";
+            if (trimmed == "waze" || trimmed == "yanosik" || trimmed == "yanosik_paused") expected = trimmed;
+            if (got != expected) {
+                std::printf("   P-CTRL fail iter=%d seed=(%llx,%llx) got=%s exp=%s\n",
+                            iter, (unsigned long long)seed0, (unsigned long long)seed1, got.c_str(), expected.c_str());
+                pctrl_ok = false;
+                break;
+            }
+        }
+        ok("P-CTRL PBT (1500 runs): parse_cockpit_vision_mode accepts only exact active words, else off", pctrl_ok);
+    }
+
+    /* P-DIST-RT (Req 5.10, 5.11) */
+    {
+        const uint64_t seed0 = 0x243F6A8885A308D3ULL, seed1 = 0x13198A2E03707344ULL;
+        Xor128Plus rng{{seed0, seed1}};
+        bool pdist_ok = true;
+        static const char *const kBad[] = {"", "0 m", "10000 m", "0,0 km", "100,0 km", "500 ft", "0.5 mi", "120 km/h", "abc", "1,23 km", "300"};
+        for (int iter = 0; iter < 1500; iter++) {
+            const bool as_km = (iter % 2) == 1;
+            const int target_m = as_km ? ((int)(1 + rng.bound(999)) * 100) : (int)(1 + rng.bound(9999));
+            const bool comma = rng.bound(2) == 0;
+            const std::string txt = yanosik_format_distance_text(target_m, as_km, comma);
+            int parsed = -1;
+            if (txt.empty() || !yanosik_read_distance(txt, &parsed) || parsed != target_m) {
+                std::printf("   P-DIST-RT fail iter=%d seed=(%llx,%llx) target=%d txt='%s' parsed=%d\n",
+                            iter, (unsigned long long)seed0, (unsigned long long)seed1, target_m, txt.c_str(), parsed);
+                pdist_ok = false;
+                break;
+            }
+            const char *bad = kBad[rng.bound(11)];
+            int dummy = 777;
+            if (yanosik_read_distance(bad, &dummy) || dummy != 777) {
+                std::printf("   P-DIST-RT bad-string fail iter=%d seed=(%llx,%llx) bad='%s'\n",
+                            iter, (unsigned long long)seed0, (unsigned long long)seed1, bad);
+                pdist_ok = false;
+                break;
+            }
+        }
+        ok("P-DIST-RT PBT (1500 runs): yanosik_read_distance round-trips m/km and rejects invalid strings", pdist_ok);
+    }
+
+    /* P-TITLE (Req 5.2, 5.3, 5.4) */
+    {
+        const uint64_t seed0 = 0xA4093822299F31D0ULL, seed1 = 0x082EFA98EC4E6C89ULL;
+        Xor128Plus rng{{seed0, seed1}};
+        const std::vector<YanosikDictEntry> &dict = yanosik_dictionary();
+        bool ptitle_ok = !dict.empty();
+        for (int iter = 0; iter < 1500 && ptitle_ok; iter++) {
+            const YanosikDictEntry &e = dict[rng.bound((uint32_t)dict.size())];
+            /* Start from normalized base or raw UTF-8 title, apply random case and <= floor(len/5) edits */
+            std::string cand = (rng.bound(2) == 0) ? e.title : e.title_norm;
+            if (rng.bound(2) == 0) {
+                /* Random ASCII case toggles on the normalized string */
+                cand = e.title_norm;
+                for (size_t i = 0; i < cand.size(); i++) {
+                    if (cand[i] >= 'a' && cand[i] <= 'z' && rng.bound(2) == 0) {
+                        cand[i] = (char)(cand[i] - 'a' + 'A');
+                    }
+                }
+            }
+            const int len = (int)e.title_norm.size();
+            const int max_edits = len / 5;
+            if (max_edits > 0 && cand == e.title_norm) {
+                /* Inject <= max_edits OCR-like substitutions on non-space positions */
+                std::string mut = e.title_norm;
+                const int edits = (int)rng.bound((uint32_t)(max_edits + 1));
+                for (int k = 0; k < edits; k++) {
+                    const size_t pos = rng.bound((uint32_t)mut.size());
+                    if (mut[pos] != ' ') mut[pos] = (char)('a' + rng.bound(26));
+                }
+                cand = mut;
+            } else if (max_edits > 0 && rng.bound(3) == 0) {
+                /* Also test trailing garbage after the title (prefix matching, Req 5.3) */
+                cand += " extra123";
+            }
+            const std::string got = yanosik_match_category_by_title(cand);
+            /* If a strictly longer dictionary entry also happens to match the mutated prefix, verify
+             * the result is non-empty and matches an entry at least as long as e (longest wins). */
+            bool ok_cat = (got == e.category);
+            if (!ok_cat && !got.empty()) {
+                for (const YanosikDictEntry &other : dict) {
+                    if (other.category == got && other.title_norm.size() >= e.title_norm.size()) {
+                        ok_cat = true;
+                        break;
+                    }
+                }
+            }
+            if (!ok_cat) {
+                std::printf("   P-TITLE fail iter=%d seed=(%llx,%llx) title='%s' cand='%s' got='%s' exp='%s'\n",
+                            iter, (unsigned long long)seed0, (unsigned long long)seed1,
+                            e.title.c_str(), cand.c_str(), got.c_str(), e.category.c_str());
+                ptitle_ok = false;
+                break;
+            }
+        }
+        /* Explicit longest-match tie-breaker checks */
+        ptitle_ok = ptitle_ok &&
+            yanosik_match_category_by_title("Fotoradar na swiatlach") == "speed_camera" &&
+            yanosik_match_category_by_title("Kontrola predkosci") == "speed_check" &&
+            yanosik_match_category_by_title("Inspekcja Transportu Drogowego") == "inspection";
+        ok("P-TITLE PBT (1500 runs): title matching handles case, diacritics, <=floor(len/5) edits, and longest match", ptitle_ok);
     }
 
     std::printf(failures ? "%d FAILED\n" : "all waze_nav_vision tests passed\n", failures);

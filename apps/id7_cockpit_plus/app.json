@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 offers FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.32 adds the Comfort Wings map view, expanded HUD headway positioning, an OEM efficiency widget with a simple fuel-card option and larger average-consumption text, BDC sleep/wake protection, and Android Auto/media improvements. IMPORTANT: Waze guidance works only when the Waze app is open full-screen on the main CarPlay screen.",
-  "version": "0.9.32",
+  "description": "Cockpit+ for BMW iDrive 7 offers FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.33 adds: Yanosik Alerts (for CarPlay) on the instrument cluster and a Comfort Wings improvement for gauges (Standard / M Style). IMPORTANT: Yanosik Alerts cannot run simultaneously with Waze Turn Card OCR due to CPU limits. For these features to work properly: 1) for Yanosik Alerts, keep Yanosik running in the background with CarPlay visible on the main screen; 2) for Waze Turn Cards, keep the Waze app open full-screen on the main CarPlay screen.",
+  "version": "0.9.33",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -30,8 +30,9 @@
     "ID7"
   ],
   "requires": {
-    "cluster-render": "2.9.11",
-    "waze-on-cluster": "2.9.9",
+    "cluster-render": "2.9.12",
+    "waze-on-cluster": "2.9.10",
+    "robertn_waze_cluster": "0.6.18",
     "cockpit-fullview": "1.1.0"
   },
   "signals": {
@@ -455,6 +456,7 @@
       "repoLink": false,
       "settings": [
         "mapHostMode",
+        "comfortWingsGaugeType",
         "nativeMapZoom",
         "mapBezelFeather",
         "mapBezelFeatherCustomPx",
@@ -468,6 +470,7 @@
         "etaPillScale",
         "etaPillPlate",
         "wazeTurnEta",
+        "yanosikAlerts",
         "wazeStreetMask",
         "clusterSpeedOverlay",
         "speedDisplayOffset",
@@ -579,6 +582,11 @@
           "tworow",
           "DIAG_WAZE_CAPTURE",
           "Ekstraktor Waze: przechwytywanie i rozpoznawanie"
+        ],
+        [
+          "tworow",
+          "DIAG_YANOSIK",
+          "Diagnostyka Yanosik: odczyt ostrzeżeń"
         ],
         [
           "tworow",
@@ -700,7 +708,7 @@
       "key": "efficiencyWidgetStyle",
       "label": "Tryb karty spalania",
       "type": "choice",
-      "default": "simple",
+      "default": "oem",
       "reset": 2,
       "options": [
         ["oem", "OEM"],
@@ -1451,6 +1459,22 @@
       ]
     },
     {
+      "key": "comfortWingsGaugeType",
+      "label": "Comfort Wings: rodzaj zegarów:",
+      "type": "choice",
+      "default": "standard_260",
+      "options": [
+        [
+          "standard_260",
+          "Standardowe zegary 260 km/h"
+        ],
+        [
+          "m_style_330",
+          "Zegary M Style 330 km/h"
+        ]
+      ]
+    },
+    {
       "key": "nativeMapZoom",
       "label": "Powiększenie małej mapy",
       "type": "choice",
@@ -1718,7 +1742,15 @@
       "key": "wazeTurnEta",
       "label": "Karty manewru i ETA dla Waze",
       "type": "bool",
-      "default": true
+      "default": false,
+      "reset": 1
+    },
+    {
+      "key": "yanosikAlerts",
+      "label": "Ostrzeżenia Yanosik (dla iPhone)",
+      "type": "bool",
+      "default": true,
+      "reset": 1
     },
     {
       "key": "wazeStreetMask",
@@ -1937,6 +1969,38 @@
       ]
     },
     {
+      "key": "yanosikBarNudgeX",
+      "label": "Przesunięcie paska Yanosik X",
+      "type": "number",
+      "unit": "px",
+      "default": 0,
+      "steps": [
+        -160,
+        -80,
+        -30,
+        0,
+        30,
+        80,
+        160
+      ]
+    },
+    {
+      "key": "yanosikBarNudgeY",
+      "label": "Przesunięcie paska Yanosik Y",
+      "type": "number",
+      "unit": "px",
+      "default": 0,
+      "steps": [
+        0,
+        10,
+        20,
+        40,
+        80,
+        120,
+        200
+      ]
+    },
+    {
       "key": "speedOverlayNudgeX",
       "label": "Przesunięcie prędkościomierza X",
       "type": "number",
@@ -2019,6 +2083,10 @@
         [
           "turn_card_text",
           "Przesunięcie tekstu karty"
+        ],
+        [
+          "yanosik_bar",
+          "Ostrzeżenie Yanosik"
         ],
         [
           "eta_pill",

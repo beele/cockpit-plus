@@ -7,7 +7,7 @@
 Cockpit+ to otwarte oprogramowanie do nawigacji FullView i dodatkowych wskazań kokpitu. Aplikacja odczytuje telemetrię UDS wyłącznie do odczytu. Interfejs aplikacji jest po polsku, a teksty wyświetlane na zestawie wskaźników i HUD są domyślnie po polsku; można je przełączyć na angielski.
 
 > [!NOTE]
-> Wersja `0.9.32` dodaje widok mapy Comfort Wings z zakrzywioną maską dopasowaną do paneli Comfort, widżet efektywności OEM z opcją prostego widoku spalania i większą czcionką średniego spalania, ochronę uśpienia i wybudzania BDC, szerszą regulację położenia odstępu HUD oraz poprawki Android Auto, metadanych i okładek albumów. Dodano też wybór samej temperatury płynu chłodzącego dla prawego dolnego wskaźnika. Wersja `0.9.31` naprawiła przeskoki prędkościomierza, poprawiła czytelność widżetów oraz usprawniła odczyt ulic w kartach manewru Waze. Polski pozostaje domyślnym językiem interfejsu, a funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
+> Wersja `0.9.33` dodaje funkcję **Ostrzeżenia Yanosik (dla iPhone)** (odczyt dolnego popupu Yanosik z ekranu CarPlay przez zaktualizowany `waze-on-cluster` `2.9.10` i wyświetlanie paska ostrzeżenia pod Kartą Manewru na KOMBI4 wraz z podtrzymaniem w tle, regulacją w Studiu Położenia i diagnostyką; ze względu na obciążenie procesora funkcja jest domyślnie włączona i nie może działać równocześnie z „Karty manewru i ETA dla Waze”, które są domyślnie wyłączone), a także obsługę standardowych zegarów 260 km/h w trybie Comfort Wings. Ograniczenie: wykrywanie CarPlay obsługuje wyłącznie układ z kierownicą po lewej stronie (LHD; samochody RHD z dokiem CarPlay po prawej nie są wspierane). Wcześniejsza wersja `0.9.32` dodała widok mapy Comfort Wings, widżet efektywności OEM z opcją prostego widoku spalania, ochronę uśpienia i wybudzania BDC, szerszą regulację położenia odstępu HUD oraz poprawki Android Auto, metadanych i okładek albumów. Polski pozostaje domyślnym językiem interfejsu, a funkcje obrazu CarPlay, mapy, wskaźników oraz HUD są przeznaczone dla BMW iDrive 7 z MGU i KOMBI4. Przed instalacją lub konfiguracją wykonaj kopię ustawień samochodu. Nie odinstalowuj `mgu-store` ani `mgu-deploy`.
 
 ## Przykładowa konfiguracja widoku FullView:
 <img width="5712" height="4284" alt="IMG_7894" src="https://github.com/user-attachments/assets/b85c74fd-3cc0-4909-a867-1db9bda99470" />
@@ -21,6 +21,7 @@ Cockpit+ to otwarte oprogramowanie do nawigacji FullView i dodatkowych wskazań 
 - **Cyfrowy prędkościomierz GPU:** wybór kroju sportowego lub fabrycznego, cztery rozmiary oraz korekta wskazania względem prędkościomierza BMW.
 - **Prawy widżet BC:** multimedia z wieloma źródłami (CarPlay, Android Auto, Bluetooth, USB, Radio FM/DAB) z okładką albumu/stacji i tekstem, dane podróży (konfigurowalny rozmiar przebiegu całkowitego i dynamiczny tryb podróży) i napędu, ciśnienie oraz temperatura opon, alerty i prognoza końca ładowania hybrydy plug-in.
 - **Karta manewru i ETA:** regulacja rozmiaru, tła, wyrównania, odległości wyświetlenia i położenia.
+- **Ostrzeżenia Yanosik (dla iPhone):** domyślnie aktywny odczyt alertów Yanosik z CarPlay (fotoradar, pomiar odcinkowy, kontrola, inspekcja, zatrzymany pojazd i inne) z paskiem ostrzeżenia pod Kartą Manewru i podtrzymaniem odległości po otwarciu menu BMW. Funkcja wyklucza się wzajemnie z „Karty manewru i ETA dla Waze” i wymaga aut z kierownicą po lewej stronie (LHD).
 - **Studio położenia elementów:** niezależne przesuwanie wskazań zestawu wskaźników i HUD.
 - **HUD:** nawigacja, dane samochodu i odstęp od poprzedzającego pojazdu. Tryb nawigacji może ustąpić fabrycznej mapie skrzyżowania.
 - **Automatyczne dopasowanie do pojazdu:** obsługa BEV, PHEV i aut spalinowych, danych temperatury, biegu, akumulatorów oraz hamowania i rekuperacji.
@@ -31,11 +32,11 @@ Repozytorium buduje paczki z aktualnych źródeł Roberta Nisipeanu z [`robertni
 
 | Komponent | Rodzaj | Wersja | Zastosowanie |
 | --- | --- | --- | --- |
-| `cluster-render` | Narzędzie | `2.9.11` (upstream `0.9.4`) | Renderowanie warstw zestawu wskaźników i HUD, tekst GPU oraz wygaszanie krawędzi mapy |
-| `waze-on-cluster` | Narzędzie | `2.9.9` (upstream `0.15.2`) | FullView `1632x720`, diagnostyka ekstraktora Waze i projekcja na zestaw wskaźników oraz HUD |
-| `robertn_waze_cluster` | Aplikacja opcjonalna | `0.6.18` (upstream `0.7.0`) | Panel sterowania i diagnostyki „Maps on cluster” |
+| `cluster-render` | Narzędzie | `2.9.12` (upstream `0.9.4`) | Renderowanie warstw zestawu wskaźników i HUD, tekst GPU oraz wygaszanie krawędzi mapy |
+| `waze-on-cluster` | Narzędzie | `2.9.10` (upstream `0.15.2`) | FullView `1632x720`, ekstraktor Waze i Ostrzeżenia Yanosik oraz projekcja na zestaw wskaźników i HUD |
+| `robertn_waze_cluster` | Aplikacja | `0.6.18` (upstream `0.7.0`) | Panel sterowania i diagnostyki „Maps on cluster” |
 | `cockpit-fullview` | Narzędzie | `1.1.0` | Konfiguracja trybu FullView i naprawa konfliktujących ustawień |
-| `id7_cockpit_plus` | Aplikacja | `0.9.32` | Menu, widżety zestawu wskaźników i HUD |
+| `id7_cockpit_plus` | Aplikacja | `0.9.33` | Menu, widżety zestawu wskaźników i HUD |
 
 ## Instalacja z MGU Store
 
@@ -46,11 +47,10 @@ Repozytorium buduje paczki z aktualnych źródeł Roberta Nisipeanu z [`robertni
    bmw-apps/cockpit-plus-pl
    ```
 
-3. Zainstaluj **Cockpit+**. MGU Store powinien rozwiązać zależności `cluster-render`, `waze-on-cluster` i `cockpit-fullview`.
-4. Jeśli używasz aplikacji **Maps on cluster**, instaluj ją osobno z jej źródła.
-5. Uruchom ponownie iDrive, przytrzymując pokrętło głośności przez około 30 sekund.
+3. Zainstaluj **Cockpit+**. MGU Store powinien automatycznie rozwiązać zależności `cluster-render`, `waze-on-cluster`, `robertn_waze_cluster` („Maps on cluster” / „Mapy na zegarach”) i `cockpit-fullview`.
+4. Uruchom ponownie iDrive, przytrzymując pokrętło głośności przez około 30 sekund.
 
-Jeśli wcześniej używałeś innego źródła zawierającego `cluster-render` lub `waze-on-cluster`, pozostaw aktywne tylko jedno źródło dostarczające te komponenty na czas aktualizacji. Nie usuwaj `mgu-store` ani `mgu-deploy`.
+Jeśli wcześniej używałeś innego źródła zawierającego `cluster-render`, `waze-on-cluster` lub `robertn_waze_cluster`, pozostaw aktywne tylko jedno źródło dostarczające te komponenty na czas aktualizacji. Nie usuwaj `mgu-store` ani `mgu-deploy`.
 
 ## Język kokpitu
 

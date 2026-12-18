@@ -16,8 +16,8 @@ const path = require('path');
 // Published package versions stay in Cockpit+'s own upgrade stream. The source
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
-  clusterRender: '2.9.11',
-  wazeOnCluster: '2.9.9',
+  clusterRender: '2.9.12',
+  wazeOnCluster: '2.9.10',
   robertnWazeApp: '0.6.18'
 };
 
@@ -80,27 +80,40 @@ function patchMapGeometry(crDir) {
 //   - speed pocket: rounded box x=380..677, y=316..420 left of center, so the stock
 //     digital speed and its "km/h" (drawn by KOMBI below slot 0x203) are never covered;
 //     edges fitted to a photo of the hosted map
-//   - edge fade: mask_feather px (the app sends 50) inward from the whole outline,
+//   - edge fade: mask_feather px (the app sends 75) inward from the whole outline,
 //     pocket included, so the outline itself stays fully transparent; mask_feather
 //     0 or 1 keeps a crisp 2.5px antialiased edge
 // Hosts are told the revision through the
-// hello key host_mask_wings so the app never sends mode 3 to an older binary, whose
-// shader would draw the soft Center mask instead.
-const COMFORT_WINGS_MASK_REVISION = 2;
+// hello key host_mask_wings so the app never sends modes 3 or 4 to an older binary, whose
+// shader would draw the wrong mask shape instead.
+const COMFORT_WINGS_MASK_REVISION = 3;
 const COMFORT_WINGS_MASK_GLSL = [
   '        } else {',
   '            float dWy = wy - 345.0;',
-  '            float sSlope = dWy < 0.0 ? 0.764 : 0.425;',
-  '            float qWy = sqrt(dWy * dWy + 1600.0);',
-  '            float sideW = 446.0 - sSlope * (qWy - 40.0);',
-  '            float sideSlope = sSlope * dWy / qWy;',
-  '            float sd = (ax - sideW) / sqrt(1.0 + sideSlope * sideSlope);',
-  '            float sdCh = (ax - 202.0 - 5.2 * (wy - 112.0)) * 0.18886;',
-  '            sd = -smin_m(-sd, -sdCh, 4.0);',
+  '            float sd;',
+  '            if (u_mask.x < 3.5) {',
+  '                float sSlope = dWy < 0.0 ? 0.764 : 0.425;',
+  '                float qWy = sqrt(dWy * dWy + 1600.0);',
+  '                float sideW = 446.0 - sSlope * (qWy - 40.0);',
+  '                float sideSlope = sSlope * dWy / qWy;',
+  '                sd = (ax - sideW) / sqrt(1.0 + sideSlope * sideSlope);',
+  '                float sdCh = (ax - 202.0 - 5.2 * (wy - 112.0)) * 0.18886;',
+  '                sd = -smin_m(-sd, -sdCh, 4.0);',
+  '            } else {',
+  '                float sSlope = dWy < 0.0 ? 0.79 : 0.435;',
+  '                float qWy = sqrt(dWy * dWy + 4225.0);',
+  '                float sideW = 544.0 - sSlope * (qWy - 65.0);',
+  '                float sideSlope = sSlope * dWy / qWy;',
+  '                sd = (ax - sideW) / sqrt(1.0 + sideSlope * sideSlope);',
+  '                float sdCh = (ax - 320.0 - 4.5 * (wy - 112.0)) * 0.21693;',
+  '                sd = -smin_m(-sd, -sdCh, 8.0);',
+  '            }',
   '            sd = -smin_m(-sd, -(112.0 - wy), 10.0);',
   '            sd = -smin_m(-sd, -(wy - 608.0), 30.0);',
   '            if (wx < 960.0) {',
-  '                vec2 pq = abs(vec2(wx - 528.5, wy - 368.0)) - vec2(120.5, 24.0);',
+  '                vec2 pq = u_mask.x < 3.5',
+  '                    ? abs(vec2(wx - 528.5, wy - 368.0)) - vec2(120.5, 24.0)',
+  '                    : abs(vec2(wx - 468.0, wy - 354.0)) - vec2(128.0, 26.0);',
   '                float box = length(max(pq, 0.0)) + min(max(pq.x, pq.y), 0.0) - 28.0;',
   '                sd = -smin_m(-sd, box, 24.0);',
   '            }',
@@ -608,7 +621,7 @@ function patchHostVideoMask(crDir) {
       ].join('\n'),
       [
         '    static const char *const edge_keys[] = {"edge_top", "edge_bottom", "edge_fade", "edge_dim", "edge_blur", "mask_mode", "mask_feather"};',
-        '    static const double edge_max[] = {720, 720, 360, 4096, 32, 3, 160};',
+        '    static const double edge_max[] = {720, 720, 360, 4096, 32, 4, 160};',
         '    double ev[7] = {0, 0, 0, 0, 0, 0, 52};',
         '    for (size_t i = 0; i < 7; i++)'
       ].join('\n'),
@@ -850,9 +863,20 @@ function patchWazeNavVision(wocDir) {
         '    cfg->define("guidance", "1");',
         '    cfg->define("waze_nav", "1");',
         '    cfg->define("waze_nav_fps", "4");',
-        '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");'
+        '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");',
+        // Vision mode control file written by Cockpit+ (waze | yanosik | yanosik_paused | off).
+        '    cfg->define("vision_mode_path", "/dev/shm/cockpit-vision-mode");'
       ].join('\n'),
       'waze-on-cluster/src/keys.cpp define_keys'
+    );
+    fs.writeFileSync(keysPath, keys, 'utf8');
+  } else if (keys.indexOf('"vision_mode_path"') === -1) {
+    // Tree patched before the Yanosik vision mode existed.
+    keys = replaceExactOrThrow(
+      keys,
+      '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");',
+      '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");\n    cfg->define("vision_mode_path", "/dev/shm/cockpit-vision-mode");',
+      'waze-on-cluster/src/keys.cpp vision_mode_path'
     );
     fs.writeFileSync(keysPath, keys, 'utf8');
   }
@@ -861,8 +885,13 @@ function patchWazeNavVision(wocDir) {
     let conf = fs.readFileSync(confPath, 'utf8');
     if (!/^\s*waze_nav\s*=/m.test(conf)) {
       conf = conf.trimEnd() + '\n\n# --- Waze visual Turn Card & ETA extraction for Cockpit+ ---\nwaze_nav = 1\nwaze_nav_fps = 4\nwaze_templates_dir = /var/opt/waze-on-cluster/hud-templates\n';
-      fs.writeFileSync(confPath, conf, 'utf8');
     }
+    if (!/^\s*vision_mode_path\s*=/m.test(conf)) {
+      // Cockpit+ writes waze | yanosik | yanosik_paused | off here; missing file, unknown word,
+      // or a file not refreshed for over 10 s = off.
+      conf = conf.trimEnd() + '\n# Vision mode file written by Cockpit+ (waze | yanosik | yanosik_paused | off; missing/unknown,\n# or not refreshed for over 10 s = off)\nvision_mode_path = /dev/shm/cockpit-vision-mode\n';
+    }
+    if (conf !== fs.readFileSync(confPath, 'utf8')) fs.writeFileSync(confPath, conf, 'utf8');
   }
 
   let main = fs.readFileSync(mainPath, 'utf8');
@@ -892,7 +921,13 @@ function patchWazeNavVision(wocDir) {
         '    bool map_aa = false;   /* the map is Android Auto\'s, as far as can be told */',
         '    WazeNavExtractor waze_nav(cfg.num("waze_nav") == 1, (int)cfg.num("waze_nav_fps"), cfg.str("waze_templates_dir"));',
         '    std::string last_waze_nav_json;',
-        '    int64_t last_waze_nav_write = -1;'
+        '    int64_t last_waze_nav_write = -1;',
+        '    /* Yanosik popup reader (vision mode "yanosik"): shares waze_nav\'s grabber and templates. */',
+        '    YanosikReader yanosik(&waze_nav.grab(), &waze_nav.templates());',
+        '    std::string vision_mode = "off";    /* waze | yanosik | yanosik_paused | off */',
+        '    int64_t last_vision_mode_read = -1;',
+        '    std::string last_yanosik_key;',
+        '    int64_t last_yanosik_write = -1;'
       ].join('\n'),
       'waze-on-cluster/src/main.cpp WazeNavExtractor init'
     );
@@ -932,7 +967,61 @@ function patchWazeNavVision(wocDir) {
       [
         '        producer.retry_sources(now);',
         '        const bool someip_guided = guided && server.someip_active();',
-        '        waze_nav.tick(live, someip_guided, now);',
+        '        /* Vision mode from Cockpit+\'s control file, polled every 500 ms (switch within 1 s).',
+        '         * Cockpit+ rewrites the file at least every 2 s; missing file, unknown content, or one not',
+        '         * refreshed for over 10 s reads as off (no screen analysis without Cockpit+). With',
+        '         * waze_nav = 0 the extractor keeps its old disabled behaviour (mode waze). */',
+        '        if (last_vision_mode_read < 0 || now - last_vision_mode_read >= 500) {',
+        '            last_vision_mode_read = now;',
+        '            bool vm_stale = false;',
+        '            const std::string vm = cfg.num("waze_nav") == 1 ? read_cockpit_vision_mode(cfg.str("vision_mode_path"), &vm_stale) : std::string("waze");',
+        '            if (vm != vision_mode) {',
+        '                log_info("waze_nav: vision mode %s -> %s%s", vision_mode.c_str(), vm.c_str(),',
+        '                         vm_stale ? " (control file not refreshed by Cockpit+ for over 10 s)" : "");',
+        '                const bool was_yanosik = vision_mode == "yanosik" || vision_mode == "yanosik_paused";',
+        '                if (was_yanosik && vm != "yanosik" && vm != "yanosik_paused") {',
+        '                    /* Leaving yanosik: restore the Waze crops and publish the cleared state',
+        '                     * once, so Cockpit+ drops the alert without waiting for the file to go stale. */',
+        '                    yanosik.set_enabled(false);',
+        '                    YanosikSnapshot ys = yanosik.snapshot();',
+        '                    ys.mode = vm;',
+        '                    ys.ts_ms = wall_clock_ms();',
+        '                    write_sibling_file(cfg.str("fifo_path"), "yanosik_alert.json", serialize_yanosik_json(ys));',
+        '                    last_yanosik_key.clear();',
+        '                    last_yanosik_write = -1;',
+        '                }',
+        '                vision_mode = vm;',
+        '            }',
+        '        }',
+        '        if (vision_mode == "yanosik" || vision_mode == "yanosik_paused") {',
+        '            /* Only the Yanosik reader runs: no turn card, ETA, map arrow or route reading. */',
+        '            waze_nav.suspend(now);',
+        '            yanosik.set_enabled(true);',
+        '            yanosik.set_cockpit_paused(vision_mode == "yanosik_paused");',
+        '            /* The grabber runs only while the car reports an open CarPlay stream: CarPlay\'s',
+        '             * established alternate-screen connection, or, when that cannot be told (tables',
+        '             * unreadable, or carplay on another port), the decoded-frame liveness while the',
+        '             * map is not Android Auto\'s. */',
+        '            const bool carplay_session = alt_state == AltScreen::Connected || (live && !map_aa);',
+        '            yanosik.tick(carplay_session, now);',
+        '            YanosikSnapshot ys = yanosik.snapshot();',
+        '            ys.ts_ms = 0;',
+        '            ys.capture_age_ms = 0;',
+        '            const std::string ykey = serialize_yanosik_json(ys);',
+        '            if (last_yanosik_write < 0 || ykey != last_yanosik_key || now - last_yanosik_write >= 1000) {',
+        '                ys = yanosik.snapshot();',
+        '                ys.ts_ms = wall_clock_ms();   /* Cockpit+ compares ts_ms with Date.now() */',
+        '                write_sibling_file(cfg.str("fifo_path"), "yanosik_alert.json", serialize_yanosik_json(ys));',
+        '                last_yanosik_key = ykey;',
+        '                last_yanosik_write = now;',
+        '            }',
+        '        } else if (vision_mode == "off") {',
+        '            yanosik.set_enabled(false);',
+        '            waze_nav.idle(now);   /* stops the centre-screen grabber */',
+        '        } else {',
+        '            yanosik.set_enabled(false);',
+        '            waze_nav.tick(live, someip_guided, now);',
+        '        }',
         '        if (last_waze_nav_write < 0 || now - last_waze_nav_write >= 250) {',
         '            const std::string wnj = waze_nav.status_json(now);',
         '            if (last_waze_nav_write < 0 || wnj != last_waze_nav_json || (live && now - last_waze_nav_write >= 1000)) {',

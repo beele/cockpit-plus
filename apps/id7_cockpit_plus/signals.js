@@ -17,6 +17,8 @@ const { DidReader } = require('./kit/dids');
 const { decodeCarUnits, resolveUnits } = require('./units');
 const { NavTracker } = require('./nav_tracker');
 const { MediaTracker } = require('./media_tracker');
+const { YanosikTracker } = require('./yanosik_tracker');
+const { reconcileVisionSettings } = require('./vision_settings');
 
 const IPC_STALE_MS = 3000;
 const IPC_DIR_DEFAULT = '/dev/shm/cluster-info';
@@ -1065,7 +1067,8 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
     const fbFuelEnum = fb.fuelEffUnit === 'mpg_us' ? 3 : (fb.fuelEffUnit === 'mpg_uk' ? 2 : (fb.fuelEffUnit === 'km_l' ? 4 : 1));
     const fbEvKind = fb.evEffUnit || 'mi_kwh';
 
-    const list = Array.isArray(v.bcData3) ? v.bcData3 : (Array.isArray(v.bcData) ? v.bcData : null);
+    const list = Array.isArray(v.bcData3) ? v.bcData3
+        : (Array.isArray(v.bcData2) ? v.bcData2 : (Array.isArray(v.bcData) ? v.bcData : null));
     if (list && list.length > 0) {
         const unitsObj = (v.bcUnits && typeof v.bcUnits === 'object') ? v.bcUnits : {};
         const fuelUnitRaw = unitsObj.averageConsumptionCombustion !== undefined
@@ -1077,7 +1080,7 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
             ? unitsObj.averageConsumptionElectric
             : unitsObj.electricConsumption;
         const isMiles = unitsObj.tachoDigital === 2 || unitsObj.tachoDigital === 'MILES';
-        const distScale = isMiles ? (0.1 * 1.609344) : 0.1;
+        const scaleDist = (raw) => isMiles ? ((raw / 10) * 1.609344) : (raw / 10);
 
         const parseEntry = (entry) => {
             if (!entry || typeof entry !== 'object') return null;
@@ -1192,22 +1195,22 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
         let edriveDistKm = null;
         if (typeof entry.counterDistanceEDrive === 'number' && isFinite(entry.counterDistanceEDrive) &&
             entry.counterDistanceEDrive >= 0 && entry.counterDistanceEDrive < 0xFFFFFFF0) {
-            edriveDistKm = entry.counterDistanceEDrive * distScale;
+            edriveDistKm = scaleDist(entry.counterDistanceEDrive);
         }
         let tripDistKm = null;
         if (typeof entry.counterDistance === 'number' && isFinite(entry.counterDistance) &&
             entry.counterDistance >= 0 && entry.counterDistance < 0xFFFFFFF0) {
-            tripDistKm = entry.counterDistance * distScale;
+            tripDistKm = scaleDist(entry.counterDistance);
         }
         let coastingDistKm = null;
         if (typeof entry.counterDistanceCoasting === 'number' && isFinite(entry.counterDistanceCoasting) &&
             entry.counterDistanceCoasting >= 0 && entry.counterDistanceCoasting < 0xFFFFFFF0) {
-            coastingDistKm = entry.counterDistanceCoasting * distScale;
+            coastingDistKm = scaleDist(entry.counterDistanceCoasting);
         }
         let avgSpeedKmh = null;
         if (typeof entry.speedAverage === 'number' && isFinite(entry.speedAverage) &&
             entry.speedAverage > 0 && entry.speedAverage < 65530) {
-            avgSpeedKmh = entry.speedAverage * distScale;
+            avgSpeedKmh = scaleDist(entry.speedAverage);
         }
         let tripMinutes = null;
         const durObj = (entry.drivingTime && typeof entry.drivingTime === 'object')
@@ -1220,6 +1223,15 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
                 tripMinutes = dh * 60 + dm;
             }
         }
+        const ltEntryObj = findByCode(5) || findByCode(6);
+        const ltRaw = (ltEntryObj && ltEntryObj.entry &&
+            typeof ltEntryObj.entry.counterDistance === 'number' &&
+            isFinite(ltEntryObj.entry.counterDistance) &&
+            ltEntryObj.entry.counterDistance >= 0 &&
+            ltEntryObj.entry.counterDistance < 0xFFFFFFF0)
+            ? ltEntryObj.entry.counterDistance : null;
+        const longtermDistKm = ltRaw !== null ? scaleDist(ltRaw) : null;
+        const longtermDistUnscaledKm = ltRaw !== null ? (ltRaw * (isMiles ? 1.609344 : 1)) : null;
         return {
             resetOption: labelMeta ? labelMeta.id : null,
             resetLabel: labelMeta ? labelMeta.label : '',
@@ -1229,6 +1241,8 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
             avgEvKmPerKwh: labelMeta ? pAvgEv : null,
             edriveDistKm,
             tripDistKm,
+            longtermDistKm,
+            longtermDistUnscaledKm,
             coastingDistKm,
             avgSpeedKmh,
             tripMinutes,
@@ -1257,6 +1271,8 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
             avgEvKmPerKwh: bcEvToKmPerKwh(rawE, v.electricUnit, null, true, fbEvKind),
             edriveDistKm: null,
             tripDistKm: null,
+            longtermDistKm: null,
+            longtermDistUnscaledKm: null,
             coastingDistKm: null,
             avgSpeedKmh: null,
             tripMinutes: null,
@@ -1877,7 +1893,11 @@ function scoreResetEntryMatch(entry, live) {
         typeof live.rawWayPassed === 'number' && isFinite(live.rawWayPassed)) {
         const cd = entry.counterDistance;
         const wp = live.rawWayPassed;
-        if (Math.abs(cd - wp) <= 1 || Math.abs(cd / 10 - wp) <= 1 || Math.abs(cd / 1000 - wp) <= 1) score += 1;
+        const matchesWp = (kmVal) => (
+            Math.abs(kmVal - wp) <= 1 ||
+            (kmVal >= 65536 && Math.abs((kmVal % 65536) - wp) <= 1)
+        );
+        if (matchesWp(cd) || matchesWp(cd / 10) || matchesWp(cd / 1000)) score += 1;
     }
     return score;
 }
@@ -1927,6 +1947,56 @@ function decodeResetLogicTripMode(v, live) {
     return null;
 }
 
+/**
+ * Resolve trip computer distance (km) from KombiIF.wayPassed (uint16), KombiIF.odoKm (uint24),
+ * and ResetLogic longterm counterDistance.
+ *
+ * KombiIF.statusBordcomputerTravelData.wayPassed is uint16 (0..65532 km valid; 65533..65535
+ * reserved sentinels). In EX FACTORY (longterm) mode on cars > 65535 km, KOMBI wraps
+ * wayPassed mod 65536 (~65k km too low) or sends a sentinel >= 65533; recover the full
+ * distance using odoKm / ResetLogic3 while keeping < 65533 modes (SINCE START / REFUEL) exact.
+ */
+function resolveTripDistKm(live) {
+    if (!live || typeof live !== 'object') return null;
+    const rawKombi = (typeof live.kombiWayPassedRaw === 'number' && isFinite(live.kombiWayPassedRaw) && live.kombiWayPassedRaw >= 0)
+        ? live.kombiWayPassedRaw : null;
+    const odoKm = (typeof live.odoKm === 'number' && isFinite(live.odoKm) && live.odoKm >= 0)
+        ? live.odoKm : null;
+
+    if (live.tripMode === 'longterm') {
+        if (odoKm !== null) {
+            const withinFactoryRange = (d) => d >= odoKm - 500 && d <= odoKm + 5;
+            if (rawKombi !== null && rawKombi < 65533) {
+                const k = Math.max(0, Math.round((odoKm - rawKombi) / 65536));
+                const unwrapped = rawKombi + k * 65536;
+                if (withinFactoryRange(unwrapped)) {
+                    return { km: unwrapped, wholeKm: true };
+                }
+            }
+            if (typeof live.bcLongtermDistKm === 'number' && isFinite(live.bcLongtermDistKm) &&
+                withinFactoryRange(live.bcLongtermDistKm)) {
+                return { km: live.bcLongtermDistKm, wholeKm: false };
+            }
+            if (typeof live.bcLongtermDistUnscaledKm === 'number' && isFinite(live.bcLongtermDistUnscaledKm) &&
+                withinFactoryRange(live.bcLongtermDistUnscaledKm)) {
+                return { km: live.bcLongtermDistUnscaledKm, wholeKm: true };
+            }
+            return { km: odoKm, wholeKm: true };
+        }
+        if (typeof live.bcLongtermDistKm === 'number' && isFinite(live.bcLongtermDistKm) && live.bcLongtermDistKm >= 0) {
+            return { km: live.bcLongtermDistKm, wholeKm: false };
+        }
+    }
+
+    if (rawKombi !== null) {
+        return { km: rawKombi >= 65533 ? 0 : rawKombi, wholeKm: true };
+    }
+    if (typeof live.tripDistKm === 'number' && isFinite(live.tripDistKm) && live.tripDistKm >= 0) {
+        return { km: live.tripDistKm, wholeKm: Math.abs(live.tripDistKm - Math.round(live.tripDistKm)) <= 0.001 };
+    }
+    return null;
+}
+
 class SignalHub {
     constructor(ctx, opts) {
         this.ctx = ctx;
@@ -1940,6 +2010,13 @@ class SignalHub {
         this.guess = new GearGuess();
         this.fastKw = new FastKw();
         this.navTracker = new NavTracker(this.opts);
+        // Yanosik Alert_State_File sits next to waze-on-cluster's status.json (yanosik_alert.json);
+        // YANOSIK_ALERT_PATH or opts.yanosikAlertPath override it. Language comes from ./kit/i18n.
+        this.yanosikTracker = new YanosikTracker({
+            alertPath: this.opts.yanosikAlertPath,
+            wazeStatusPath: this.navTracker.wazeStatusPath,
+            log: this.log,
+        });
         this.mediaTracker = new MediaTracker();
         this.leadTracker = new LeadVehicleTracker();
         this.onSpeedChange = null;
@@ -2422,11 +2499,11 @@ class SignalHub {
             },
             statusBordcomputerTravelData: (v) => {
                 if (!v || typeof v !== 'object') return;
-                // KombiIF.statusBordcomputerTravelData.wayPassed is always in km (never display miles)
+                // KombiIF.statusBordcomputerTravelData.wayPassed is always in km (never display miles).
+                // Note: wayPassed is uint16 (max 65535; 65533..65535 are sentinels), so distances
+                // > 65535 km (such as EX FACTORY) wrap mod 65536 and are unwrapped in resolveTripDistKm().
                 if (typeof v.wayPassed === 'number' && isFinite(v.wayPassed) && v.wayPassed >= 0) {
-                    // KOMBI uses the top uint16 values as unavailable/uninitialized sentinels.
-                    // In particular, 65533 can appear before the engine starts; don't display it
-                    // as a real trip distance. Present an empty trip as 0 km instead.
+                    this.live.kombiWayPassedRaw = v.wayPassed;
                     const wayPassed = v.wayPassed >= 65533 ? 0 : v.wayPassed;
                     this.live.rawWayPassed = wayPassed;
                     this.live.tripDistKm = wayPassed;
@@ -2508,6 +2585,8 @@ class SignalHub {
                 this.live.rlAvgEvKmPerKwh = decoded.avgEvKmPerKwh;
                 if (decoded.edriveDistKm !== null) this.live.bcEdriveKm = decoded.edriveDistKm;
                 if (decoded.tripDistKm !== null) this.live.bcTripDistKm = decoded.tripDistKm;
+                if (decoded.longtermDistKm !== null) this.live.bcLongtermDistKm = decoded.longtermDistKm;
+                if (decoded.longtermDistUnscaledKm !== null) this.live.bcLongtermDistUnscaledKm = decoded.longtermDistUnscaledKm;
                 if (decoded.coastingDistKm !== null) this.live.bcCoastingKm = decoded.coastingDistKm;
                 if (decoded.avgSpeedKmh !== null) this.live.rlAvgSpeedKmh = decoded.avgSpeedKmh;
                 if (decoded.tripMinutes !== null) this.live.rlTripMinutes = decoded.tripMinutes;
@@ -3563,20 +3642,22 @@ class SignalHub {
     }
 
     tripDistanceForDisplay(now) {
-        const rawKm = this.live.tripDistKm;
-        if (typeof rawKm !== 'number' || !isFinite(rawKm) || rawKm < 0) return null;
+        const resolved = resolveTripDistKm(this.live);
+        if (!resolved) return null;
+        const rawKm = resolved.km;
+        const mode = this.live.tripMode || '';
 
         // Keep BMW's native 100 m precision when it is available. When KombiIF publishes
         // whole kilometres, use that value as the entire-kilometre base and estimate only
         // the fractional 100 m digit from speed. Never let interpolation advance the base.
-        if (Math.abs(rawKm * 10 - Math.round(rawKm * 10)) > 0.001) {
+        if (!resolved.wholeKm) {
             this._tripDistanceEstimate = null;
             return rawKm;
         }
 
         let estimate = this._tripDistanceEstimate;
-        if (!estimate || rawKm < estimate.rawKm) {
-            this._tripDistanceEstimate = { rawKm, fractionKm: 0, updatedAt: now };
+        if (!estimate || estimate.mode !== mode || rawKm < estimate.rawKm) {
+            this._tripDistanceEstimate = { mode, rawKm, fractionKm: 0, updatedAt: now };
             return rawKm;
         }
 
@@ -3629,6 +3710,9 @@ class SignalHub {
             d.callRinging = callRinging;
             d.callEndedAt = callEndedAt;
             d.callHoldActive = callHoldActive;
+            // Demo telemetry has no Yanosik source; the Alert_Bar stays hidden.
+            d.yanosikAlert = null;
+            d.yanosikDiag = this.yanosikTracker.diagnostics(now);
             return d;
         }
 
@@ -3673,10 +3757,15 @@ class SignalHub {
             ? l.carClockOffsetMin : null;
         const activeSettings = (this.ctx && this.ctx.settings && this.ctx.settings.values) || this._lastSettings || {};
         const hudNav = this.navTracker.snapshot(now, undefined, localClockOffsetMin, speedKmh, {
-            wazeTurnEta: activeSettings.wazeTurnEta !== false,
+            wazeTurnEta: activeSettings.wazeTurnEta === true,
         });
         const navRouteActive = hudNav.routeActive;
         const navHasLanes = hudNav.hasLanes;
+        // Yanosik Active_Alert: reconciled toggles, so a stored Waze+Yanosik conflict never shows the
+        // bar; with Yanosik off the tracker resets and skips the file (Req 1.4, 8.3).
+        const visionRec = reconcileVisionSettings(activeSettings);
+        const yanosikAlert = this.yanosikTracker.snapshot(Date.now(), now, speedKmh, visionRec.yanosikEnabled);
+        const yanosikDiag = this.yanosikTracker.diagnostics(now);
         const charging = computeChargingState(this.chargingRaw, {
             speedKmh,
             rpm: l.rpm !== undefined ? l.rpm : 0,
@@ -3750,6 +3839,8 @@ class SignalHub {
             hudNav,
             navRouteActive,
             navHasLanes,
+            yanosikAlert,
+            yanosikDiag,
             media: this.mediaTracker.snapshot(now, false),
             charging,
             localClockOffsetMin,
@@ -3822,7 +3913,7 @@ class SignalHub {
 module.exports = {
     SignalHub, GearGuess, FastKw, DemoGenerator, LeadVehicleTracker,
     decodeStatusBattery2, decodeCabinTemp, decodeCallState,
-    normalizeResetOption, decodeResetLogicTripMode,
+    normalizeResetOption, decodeResetLogicTripMode, resolveTripDistKm,
     createHvacState, feedHvacClimate2, feedHvacClimateMaster, resolveHvacMode,
     calcCarClockOffsetMin, calcFullLocalDateOffsetMin, calcAutoTimeOffsetMin, calcKombiShowTimeOffsetMin, parseHmiTimeZoneOffsetMin,
     computeFrictionBrake, computeChargingState, computeIceBatteryCharge, decodeIceStartReason,

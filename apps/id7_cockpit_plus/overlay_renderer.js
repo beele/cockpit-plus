@@ -43,6 +43,14 @@ const { buildStockBackdrop } = require('./image_decode');
 const { COVER_SIDE, computeTitleMarquee, resolveRightWidgetPage } = require('./media_tracker');
 const { computeIceBatteryCharge } = require('./signals');
 const { LayoutStore, resolveWidgetRect } = require('./layout_config');
+const { reconcileVisionSettings } = require('./vision_settings');
+const { formatYanosikDistance, formatYanosikBarText } = require('./yanosik_format');
+const {
+    shortName: yanosikShortName,
+    getCategory: yanosikGetCategory,
+    iconRgb: yanosikIconRgb,
+    ICON_COLOR: YANOSIK_ICON_COLOR,
+} = require('./yanosik_catalog');
 
 const DEFAULT_CONF_DIR = '/var/opt/cluster-render';
 const DEFAULT_CR_STATUS = '/run/cluster-render/status.txt';
@@ -271,9 +279,9 @@ const HUD_NAV_BASE = { x: 412, y: 140, w: HUD_NAV_W, h: HUD_NAV_H };
 const MAP_SPEED_RECT = { x: 16, y: 325, w: 204, h: 84 };
 // Oldest cluster-render Comfort Wings shader revision (hello host_mask_wings) the app will drive.
 const COMFORT_WINGS_MASK_MIN_REVISION = 2;
-// Comfort Wings edge fade (mask_feather of mask_mode 3): the map fades in over this many px
+// Comfort Wings edge fade (mask_feather of mask_mode 3 and 4): the map fades in over this many px
 // inward from its whole outline, speed pocket included.
-const COMFORT_WINGS_FEATHER_PX = 50;
+const COMFORT_WINGS_FEATHER_PX = 75;
 // Once FullView / Comfort Wings goes off while still selected (a phone call, or the KOMBI taking
 // the panel or the hosted map off screen for a stock pop-up such as Traffic Camera Information or
 // the audio source list), the map stays in its own slot 0x100 for at least this long before it is
@@ -296,15 +304,18 @@ const MAP_RIGHT_RECT = { x: 680, y: 374, w: 228, h: 74 };
 // Slot 0x100 (1088x480) Pure Native mode navigation cards (centered at x=544, contend: false)
 const MAP_TURN_CARD_BASE = { x: 354, y: 12, w: 380, h: 90 };
 const MAP_ETA_PILL_BASE = { x: 364, y: 422, w: 360, h: 44 };
+// Slot 0x100 surface; the Yanosik map_yanosik_alert_bar is clamped into it.
+const NATIVE_MAP_BOUNDS = Object.freeze({ w: 1088, h: 480 });
 
 const CLUSTER_LAYER_NAMES = ['below_speed', 'gear_d', 'brake_rail', 'corner_left', 'corner_right'];
 const PANEL_ALL_LAYERS = [
     'below_speed', 'gear_d', 'gear_badge', 'cabin_temp', 'brake_rail', 'corner_left', 'corner_right',
     'hv_soc_gauge', 'right_widget', 'speed', 'nav_top_scrim', 'nav_bot_scrim', 'guidance_turn_card', 'eta_pill',
+    'yanosik_alert_bar',
     'host_anchor',
 ];
 const MAP_LAYER_NAMES = ['map_speed', 'map_left', 'map_right'];
-const MAP_NAV_LAYER_NAMES = ['map_turn_card', 'map_eta_pill'];
+const MAP_NAV_LAYER_NAMES = ['map_turn_card', 'map_eta_pill', 'map_yanosik_alert_bar'];
 
 const COL = {
     clear: [0, 0, 0, 0],
@@ -346,6 +357,425 @@ function scaleFactorOf(v) {
     if (v === 'large') return 1.15;
     if (v === 'xlarge') return 1.30;
     return 1.0;
+}
+
+/**
+ * Turn_Card_Slot on the KOMBI4 panel (1920x720): the rect the top-center turn card
+ * occupies at the current scale and nudges, whether or not the card is shown.
+ * Same arithmetic as the 'guidance_turn_card' layer (custom layout file aware).
+ */
+function computePanelTurnCardSlot(s, layoutState, turnCardScale, cx, cy) {
+    const st = s || {};
+    const tcNx = clamp(Number(st.turnCardNudgeX) || 0, -520, 520);
+    const tcNy = clamp(Number(st.turnCardNudgeY) || 0, -18, 500);
+    const tcCustom = Boolean(layoutState && layoutState.customKeys && layoutState.customKeys.guidance_turn_card);
+    const tcW = Math.round(TURN_CARD_BASE.w * turnCardScale);
+    const tcH = Math.round(TURN_CARD_BASE.h * turnCardScale);
+    const tcScaledBase = {
+        x: 960 - Math.round(tcW / 2),
+        y: TURN_CARD_BASE.y,
+        w: tcW,
+        h: tcH,
+    };
+    return resolveWidgetRect(layoutState, 'guidance_turn_card', tcCustom ? TURN_CARD_BASE : tcScaledBase, cx + tcNx, cy + tcNy, {
+        minX: 220, maxX: 1740 - tcScaledBase.w, minY: 0, maxY: 540,
+    });
+}
+
+/**
+ * Turn_Card_Slot on the pure native map slot 0x100 (1088x480): same arithmetic as the
+ * 'map_turn_card' layer, computed independently of the card's visibility.
+ */
+function computeNativeMapTurnCardSlot(s, turnCardScale, cx, cy) {
+    const st = s || {};
+    const tcNx = clamp(Number(st.turnCardNudgeX) || 0, -520, 520);
+    const tcNy = clamp(Number(st.turnCardNudgeY) || 0, -18, 500);
+    const tcW = Math.min(1080, Math.round(MAP_TURN_CARD_BASE.w * turnCardScale));
+    const tcH = Math.min(220, Math.round(MAP_TURN_CARD_BASE.h * turnCardScale));
+    return {
+        x: clamp(544 - Math.round(tcW / 2) + cx + tcNx, 4, 1084 - tcW),
+        y: clamp(MAP_TURN_CARD_BASE.y + cy + tcNy, 0, 480 - tcH),
+        w: tcW,
+        h: tcH,
+    };
+}
+
+// Position_Studio range for the Yanosik Alert_Bar nudge (Req 10.3).
+const ALERT_BAR_NUDGE_X_MIN = -520;
+const ALERT_BAR_NUDGE_X_MAX = 520;
+const ALERT_BAR_NUDGE_Y_MIN = 0;
+const ALERT_BAR_NUDGE_Y_MAX = 400;
+
+/** Clamp a requested Alert_Bar nudge into X [-520,520], Y [0,400]; non-numeric -> 0. Idempotent. */
+function clampAlertBarNudge(x, y) {
+    const nx = Number(x);
+    const ny = Number(y);
+    return {
+        x: Math.round(clamp(isFinite(nx) ? nx : 0, ALERT_BAR_NUDGE_X_MIN, ALERT_BAR_NUDGE_X_MAX)),
+        y: Math.round(clamp(isFinite(ny) ? ny : 0, ALERT_BAR_NUDGE_Y_MIN, ALERT_BAR_NUDGE_Y_MAX)),
+    };
+}
+
+/**
+ * Yanosik Alert_Bar layout metrics at turnCardScale 1.0 (bar height 92 px, 2x scale-up, Req 9.11).
+ * Content from the left (Req 9.4): padX | source mark | gap | Event_Icon | gap | separator | gap | text | padX.
+ * Shared by measureYanosikBarContentW (bar width) and the painter, so both use the same numbers.
+ */
+const ALERT_BAR_MIN_W = 600;
+const ALERT_BAR_MAX_W = 1280;
+const ALERT_BAR_GAP = 8;
+
+const YANOSIK_BAR_METRICS = Object.freeze({
+    height: 92,
+    padX: 28,
+    markSize: 52,
+    iconSize: 60,
+    gap: 20,
+    sepW: 4,
+    sepH: 56,
+    fontSize: 44,
+    radius: 28,
+});
+
+/**
+ * Yanosik Alert_Bar rect relative to a Turn_Card_Slot (Req 9.11, 9.12, 9.14, 9.15, 10.2, 10.3).
+ *
+ * - h = round(92*scale); w = contentW auto-fit into [round(600*scale), round(1280*scale)]
+ *   (non-finite contentW -> min width), never wider than bounds.w.
+ * - Preferred placement 'below': top edge round(8*scale) + nudgeY under the slot bottom,
+ *   nudged bars stop at the bottom screen edge.
+ * - If the bar cannot fit below the slot inside bounds.h (card nudged low), placement
+ *   flips to 'above': bottom edge round(8*scale) over the slot top. The Y nudge only
+ *   moves the bar further down, so it is not applied in the 'above' placement.
+ * - Horizontal: centered on the slot, then + nudgeX, then clamped to [0, bounds.w - w].
+ *   Before nudges on the un-nudged default panel slot (center x=960) the edge clamp never
+ *   engages (margin >= 128 px even at turnCardScale 1.3 and maxW 1664 px); when the turn
+ *   card is nudged toward a side edge or on the 1088 px native map, edge clamp keeps it on-screen.
+ *
+ * @param {{x:number,y:number,w:number,h:number}} slotRect Turn_Card_Slot
+ * @param {number} scale turnCardScale factor
+ * @param {number} contentW desired content width in px (already scaled)
+ * @param {number} nudgeX Position_Studio X nudge (clamped to [-520,520])
+ * @param {number} nudgeY Position_Studio Y nudge (clamped to [0,400])
+ * @param {{w:number,h:number}} [bounds] target surface, default panel 1920x720
+ * @returns {{x:number,y:number,w:number,h:number,placement:string}}
+ */
+function computeAlertBarRect(slotRect, scale, contentW, nudgeX, nudgeY, bounds) {
+    const sc = (typeof scale === 'number' && isFinite(scale) && scale > 0) ? scale : 1;
+    const bw = (bounds && typeof bounds.w === 'number' && isFinite(bounds.w) && bounds.w > 0) ? bounds.w : 1920;
+    const bh = (bounds && typeof bounds.h === 'number' && isFinite(bounds.h) && bounds.h > 0) ? bounds.h : 720;
+    const slot = slotRect || { x: 0, y: 0, w: 0, h: 0 };
+    const nudge = clampAlertBarNudge(nudgeX, nudgeY);
+
+    const h = Math.round(YANOSIK_BAR_METRICS.height * sc);
+    const minW = Math.round(ALERT_BAR_MIN_W * sc);
+    const maxW = Math.round(ALERT_BAR_MAX_W * sc);
+    const cw = Number(contentW);
+    const w = Math.min(bw, clamp(isFinite(cw) ? Math.round(cw) : minW, minW, maxW));
+    const gap = Math.round(ALERT_BAR_GAP * sc);
+
+    const slotTop = slot.y;
+    const slotBottom = slot.y + slot.h;
+    const belowMinY = slotBottom + gap;
+    const aboveY = slotTop - gap - h;
+    const fitsBelow = belowMinY + h <= bh;
+    const fitsAbove = aboveY >= 0;
+
+    let placement;
+    let y;
+    // Neither side fits only for slots taller than allowed: pick the side with more room.
+    if (fitsBelow || (!fitsAbove && (bh - slotBottom) >= slotTop)) {
+        placement = 'below';
+        y = clamp(belowMinY + nudge.y, belowMinY, bh - h);
+    } else {
+        placement = 'above';
+        y = aboveY;
+    }
+    // Final screen clamp; only moves the bar when neither side has room.
+    y = clamp(y, 0, Math.max(0, bh - h));
+
+    const centeredX = slot.x + Math.round(slot.w / 2) - Math.round(w / 2);
+    const x = clamp(centeredX + nudge.x, 0, Math.max(0, bw - w));
+
+    return { x, y, w, h, placement };
+}
+
+/** YANOSIK_BAR_METRICS scaled by turnCardScale (each value rounded, at least 1 px). */
+function scaledYanosikBarMetrics(scale) {
+    const sc = (typeof scale === 'number' && isFinite(scale) && scale > 0) ? scale : 1;
+    const out = {};
+    Object.keys(YANOSIK_BAR_METRICS).forEach((k) => {
+        out[k] = Math.max(1, Math.round(YANOSIK_BAR_METRICS[k] * sc));
+    });
+    return out;
+}
+
+/** Alert_Bar text for an Active_Alert in the Cockpit language ("Fotoradar za 650 m" / "Speed camera in 650 m"). */
+function yanosikBarTextOf(alert, lang) {
+    if (!alert) return '';
+    const name = yanosikShortName(alert.category, lang);
+    return formatYanosikBarText(name, Number(alert.distM) || 0, lang);
+}
+
+/**
+ * The Alert_Bar text split into the white lead (Short_Name + connector word) and the amber
+ * distance (Req 9.7, 9.8). lead + dist === formatYanosikBarText(name, distM, lang).
+ */
+function yanosikBarTextParts(alert, lang) {
+    if (!alert) return null;
+    const name = yanosikShortName(alert.category, lang);
+    const connector = lang === 'pl' ? ' za ' : ' in ';
+    const dist = formatYanosikDistance(Number(alert.distM) || 0, lang);
+    return { name, connector, dist, lead: name + connector };
+}
+
+const YANOSIK_TEXT_OPTS = Object.freeze({ font: 'bold', literal: true });
+
+/**
+ * Alert_Bar layout shared by measureYanosikBarContentW (bar width) and the painter.
+ * X offsets are relative to the bar box left edge (Req 9.4):
+ *   padX | source mark | gap | Event_Icon | gap | separator | gap | lead text + distance | padX.
+ * With `maxW` (the box width) the font shrinks (down to 70 % of the bar size) and then the
+ * Short_Name is truncated with '...' so the text never overflows the box.
+ */
+function layoutYanosikBar(cv, alert, scale, lang, maxW) {
+    const m = scaledYanosikBarMetrics(scale);
+    const mc = (cv && typeof cv.textWidth === 'function') ? cv : new Canvas(16, 16);
+    const markX = m.padX;
+    const iconX = markX + m.markSize + m.gap;
+    const sepX = iconX + m.iconSize + m.gap;
+    const textX = sepX + m.sepW + m.gap;
+    const fixedW = textX + m.padX;
+    const parts = yanosikBarTextParts(alert, lang);
+    let fontSize = m.fontSize;
+    let name = parts ? parts.name : '';
+    const connector = parts ? parts.connector : '';
+    const dist = parts ? parts.dist : '';
+    const width = (str, sz) => (str ? mc.textWidth(str, sz, YANOSIK_TEXT_OPTS) : 0);
+    let lead = parts ? parts.lead : '';
+    let leadW = width(lead, fontSize);
+    let distW = width(dist, fontSize);
+    if (parts && typeof maxW === 'number' && isFinite(maxW)) {
+        const avail = Math.max(0, Math.floor(maxW) - fixedW);
+        const minSize = Math.max(10, Math.round(m.fontSize * 0.7));
+        while (leadW + distW > avail && fontSize > minSize) {
+            fontSize--;
+            leadW = width(lead, fontSize);
+            distW = width(dist, fontSize);
+        }
+        if (leadW + distW > avail) {
+            const cps = Array.from(name);
+            while (cps.length > 1 && leadW + distW > avail) {
+                cps.pop();
+                name = cps.join('').trim() + '...';
+                lead = name + connector;
+                leadW = width(lead, fontSize);
+            }
+        }
+    }
+    const textW = leadW + distW;
+    return {
+        m, markX, iconX, sepX, textX, fixedW, fontSize,
+        name, connector, lead, dist, leadW, distW, textW,
+        contentW: fixedW + Math.ceil(textW),
+    };
+}
+
+/**
+ * Desired Alert_Bar width in px for `alert` at `scale`: paddings, source mark, Event_Icon,
+ * separator, gaps and the bold text width at the bar font size. computeAlertBarRect
+ * clamps the result into [round(300*scale), round(640*scale)] (Req 9.12).
+ */
+function measureYanosikBarContentW(cv, alert, scale, lang) {
+    return layoutYanosikBar(cv, alert, scale, lang).contentW;
+}
+
+function rgba4(c) {
+    return [c[0], c[1], c[2], c.length > 3 ? c[3] : 255];
+}
+
+/**
+ * Anti-aliased fill of any simple polygon (even-odd, 4x4 supersampling). Used for the small
+ * non-convex Alert_Bar glyphs (stars, car, dart) where overlapping convex pieces would seam.
+ */
+function fillPolyAA(cv, pts, c) {
+    if (!pts || pts.length < 3) return;
+    const col = rgba4(c);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+        x0 = Math.min(x0, pts[i][0]); x1 = Math.max(x1, pts[i][0]);
+        y0 = Math.min(y0, pts[i][1]); y1 = Math.max(y1, pts[i][1]);
+    }
+    const n = pts.length, S = 4, inv = 1 / (S * S);
+    const px0 = Math.max(0, Math.floor(x0)), px1 = Math.min(cv.w, Math.ceil(x1));
+    const py0 = Math.max(0, Math.floor(y0)), py1 = Math.min(cv.h, Math.ceil(y1));
+    for (let py = py0; py < py1; py++) {
+        for (let px = px0; px < px1; px++) {
+            let hits = 0;
+            for (let sy = 0; sy < S; sy++) {
+                const qy = py + (sy + 0.5) / S;
+                for (let sx = 0; sx < S; sx++) {
+                    const qx = px + (sx + 0.5) / S;
+                    let inside = false;
+                    for (let i = 0, j = n - 1; i < n; j = i++) {
+                        const a = pts[i], b = pts[j];
+                        if ((a[1] > qy) !== (b[1] > qy) &&
+                            qx < (b[0] - a[0]) * (qy - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside;
+                    }
+                    if (inside) hits++;
+                }
+            }
+            if (hits) cv._blend(px, py, col, hits * inv);
+        }
+    }
+}
+
+/** Star polygon points (n tips, outer/inner radius, first tip at angle rotDeg; 0 = up). */
+function starPoints(cx, cy, rOuter, rInner, n, rotDeg) {
+    const pts = [];
+    for (let i = 0; i < n * 2; i++) {
+        const a = ((rotDeg || 0) + i * 180 / n) * Math.PI / 180;
+        const rr = (i % 2 === 0) ? rOuter : rInner;
+        pts.push([cx + Math.sin(a) * rr, cy - Math.cos(a) * rr]);
+    }
+    return pts;
+}
+
+/**
+ * Yanosik source mark (Req 9.4): always rendered in day-mode colors matching the CarPlay
+ * popup icon — a white rounded square with a black ring open at the upper left and a red
+ * two-tone dart pointing through the gap.
+ */
+function drawYanosikSourceMark(cv, x, y, size) {
+    const s = size;
+    const rad = Math.max(3, Math.round(s * 0.24));
+    cv.roundRect(x, y, s, s, rad, [255, 255, 255, 255]);
+    cv.strokeRoundRect(x, y, s, s, rad, Math.max(1, Math.round(s / 30)), [0, 0, 0, 36]);
+    const cx = x + s / 2, cy = y + s / 2;
+    const r1 = s * 0.34;
+    const r0 = r1 - Math.max(1.5, s * 0.085);
+    cv.arc(cx, cy, r0, r1, -15, 285, [20, 20, 24, 255]);
+    const k = Math.SQRT1_2;
+    const P = (along, side) => [cx - k * along * s + k * side * s, cy - k * along * s - k * side * s];
+    const tip = P(0.40, 0), notch = P(-0.02, 0);
+    const wingA = P(-0.10, 0.17), wingB = P(-0.10, -0.17);
+    fillPolyAA(cv, [tip, wingA, notch], [236, 42, 42, 255]);
+    fillPolyAA(cv, [tip, notch, wingB], [172, 22, 30, 255]);
+}
+
+/**
+ * Event_Icon (Req 9.4): circle in the category color (yanosik_catalog iconRgb) with a vector
+ * symbol per iconKind. Dark symbol on yellow, white on the other colors.
+ */
+function drawYanosikEventIcon(cv, cx, cy, r, category) {
+    const cat = yanosikGetCategory(category);
+    const rgb = yanosikIconRgb(cat.category);
+    const bg = [rgb[0], rgb[1], rgb[2], 255];
+    const sym = (cat.colorRule === YANOSIK_ICON_COLOR.YELLOW || cat.colorRule === YANOSIK_ICON_COLOR.WHITE)
+        ? [28, 28, 32, 255]
+        : [255, 255, 255, 255];
+    cv.circle(cx, cy, r, bg);
+    const X = (dx) => cx + dx * r;
+    const Y = (dy) => cy + dy * r;
+    const P = (dx, dy) => [X(dx), Y(dy)];
+    const rr = (dx, dy, w, h, rad, c) => cv.roundRect(X(dx), Y(dy), w * r, h * r, rad * r, c);
+    const ln = (ax, ay, bx, by, w, c) => cv.line(X(ax), Y(ay), X(bx), Y(by), Math.max(1, w * r), c);
+    const outline = (pts, w, c) => {
+        for (let i = 0; i < pts.length; i++) {
+            const a = pts[i], b = pts[(i + 1) % pts.length];
+            ln(a[0], a[1], b[0], b[1], w, c);
+        }
+    };
+    switch (cat.iconKind) {
+        case 'camera':
+            rr(-0.56, -0.30, 1.12, 0.72, 0.14, sym);
+            rr(-0.26, -0.48, 0.40, 0.24, 0.08, sym);
+            cv.circle(X(0), Y(0.06), 0.25 * r, bg);
+            cv.circle(X(0), Y(0.06), 0.12 * r, sym);
+            break;
+        case 'section':
+            ln(-0.56, -0.38, -0.56, 0.38, 0.17, sym);
+            ln(0.56, -0.38, 0.56, 0.38, 0.17, sym);
+            ln(-0.52, 0, 0.26, 0, 0.14, sym);
+            fillPolyAA(cv, [P(0.44, 0), P(0.20, -0.20), P(0.20, 0.20)], sym);
+            break;
+        case 'speed_check':
+            rr(-0.60, -0.40, 0.80, 0.32, 0.10, sym);
+            cv.convex([P(-0.40, -0.12), P(-0.14, -0.12), P(-0.28, 0.56), P(-0.54, 0.56)], sym);
+            cv.arc(X(0.22), Y(-0.24), 0.16 * r, 0.26 * r, 50, 130, sym);
+            cv.arc(X(0.22), Y(-0.24), 0.36 * r, 0.46 * r, 50, 130, sym);
+            break;
+        case 'police':
+            fillPolyAA(cv, starPoints(X(0), Y(0.04), 0.64 * r, 0.27 * r, 5, 0), sym);
+            break;
+        case 'unmarked': {
+            const k = 0.85, oy = 0.24;
+            const C = (dx, dy) => P(dx * k, dy * k + oy);
+            fillPolyAA(cv, [C(-0.62, 0.30), C(-0.62, 0.05), C(-0.45, -0.02), C(-0.28, -0.30),
+                C(0.28, -0.30), C(0.45, -0.02), C(0.62, 0.05), C(0.62, 0.30)], sym);
+            [-0.36, 0.36].forEach((wx) => {
+                const w = C(wx, 0.34);
+                cv.circle(w[0], w[1], 0.17 * k * r, bg);
+                cv.circle(w[0], w[1], 0.10 * k * r, sym);
+            });
+            cv.text('?', X(0), Y(-0.20), Math.max(8, Math.round(0.78 * r)), sym, { font: 'bold', literal: true, align: 'center' });
+            break;
+        }
+        case 'inspection':
+            cv.arc(X(-0.12), Y(-0.12), 0.27 * r, 0.44 * r, 0, 360, sym);
+            ln(0.20, 0.20, 0.52, 0.52, 0.20, sym);
+            break;
+        case 'stopped_vehicle':
+            outline([[0, -0.56], [0.60, 0.44], [-0.60, 0.44]], 0.13, sym);
+            outline([[0, -0.12], [0.25, 0.27], [-0.25, 0.27]], 0.10, sym);
+            break;
+        case 'accident':
+            // Two-car collision glyph matching Yanosik CarPlay "Wypadek" icon: left car
+            // (side profile), three impact rays, and oncoming right car front half.
+            fillPolyAA(cv, [
+                P(-0.62, 0.20), P(-0.62, -0.32), P(-0.34, -0.32),
+                P(-0.16, -0.06), P(0.04, -0.02), P(0.04, 0.20),
+            ], sym);
+            fillPolyAA(cv, [
+                P(-0.54, -0.23), P(-0.38, -0.23), P(-0.24, -0.06), P(-0.54, -0.06),
+            ], bg);
+            cv.circle(X(-0.24), Y(0.20), 0.16 * r, bg);
+            cv.circle(X(-0.24), Y(0.20), 0.12 * r, sym);
+            cv.circle(X(-0.24), Y(0.20), 0.055 * r, bg);
+            ln(-0.18, -0.33, -0.02, -0.14, 0.075, sym);
+            ln(-0.04, -0.37, 0.02, -0.16, 0.07, sym);
+            ln(0.10, -0.32, 0.06, -0.16, 0.07, sym);
+            fillPolyAA(cv, [
+                P(0.38, -0.32), P(0.62, -0.32), P(0.62, 0.22),
+                P(0.34, 0.22), P(0.34, 0.30), P(0.18, 0.30),
+                P(0.14, 0.22), P(0.14, 0.02), P(0.24, -0.14),
+            ], sym);
+            fillPolyAA(cv, [
+                P(0.41, -0.22), P(0.62, -0.22), P(0.62, -0.03), P(0.31, -0.03),
+            ], bg);
+            cv.circle(X(0.30), Y(0.09), 0.075 * r, bg);
+            break;
+        case 'roadworks':
+            cv.convex([P(-0.12, -0.58), P(0.12, -0.58), P(0.36, 0.36), P(-0.36, 0.36)], sym);
+            rr(-0.56, 0.34, 1.12, 0.18, 0.06, sym);
+            cv.convex([P(-0.30, -0.20), P(0.30, -0.20), P(0.34, -0.06), P(-0.34, -0.06)], bg);
+            cv.convex([P(-0.36, 0.06), P(0.36, 0.06), P(0.40, 0.20), P(-0.40, 0.20)], bg);
+            break;
+        case 'jam':
+            rr(-0.26, -0.50, 0.52, 0.24, 0.10, sym);
+            rr(-0.40, -0.14, 0.80, 0.24, 0.10, sym);
+            rr(-0.54, 0.22, 1.08, 0.26, 0.11, sym);
+            break;
+        case 'hazard':
+            fillPolyAA(cv, [P(0, -0.62), P(0.64, 0.46), P(-0.64, 0.46)], sym);
+            rr(-0.07, -0.24, 0.14, 0.40, 0.07, bg);
+            cv.circle(X(0), Y(0.30), 0.08 * r, bg);
+            break;
+        default: // 'warning' (category other)
+            rr(-0.11, -0.58, 0.22, 0.72, 0.11, sym);
+            cv.circle(X(0), Y(0.42), 0.12 * r, sym);
+            break;
+    }
 }
 
 function gearFontScaleOf(v) {
@@ -1002,15 +1432,16 @@ class OverlayRenderer {
         };
     }
 
-    comfortWingsViewport() {
-        // The host is the bounding box of the mask_mode 3 aperture (revision 2): the
-        // widest point of the fitted wing rims is 446px half-width at y=345, so the box
-        // never clips the curve into a vertical edge. The shader trims everything else
-        // (wing rims, top chamfers, stock speed pocket).
+    comfortWingsViewport(gaugeType) {
+        // The host is the bounding box of the active Comfort Wings aperture:
+        //   - 'm_style_330' (mask_mode 3): 446px half-width at y=345 (dst 512..1408)
+        //   - 'standard_260' (mask_mode 4, default): 544px half-width at y=345 (dst 400..1520,
+        //     with a 16px pad on each side so the curve never clips into a vertical edge)
+        const isMStyle = gaugeType === 'm_style_330';
         const ms = this._parseMapTargetSize();
-        const dstX = 512;
+        const dstX = isMStyle ? 512 : 400;
         const dstY = 112;
-        const dstW = 896;
+        const dstW = isMStyle ? 896 : 1120;
         const dstH = 496;
         const srcX = Math.max(0, Math.min(ms.w - 32, Math.floor((ms.w * (dstX - 144)) / 1632) & ~1));
         const srcY = Math.max(0, Math.min(ms.h - 32, Math.floor((ms.h * dstY) / 720) & ~1));
@@ -1044,25 +1475,28 @@ class OverlayRenderer {
         } catch (e) { /* non-fatal on read-only / Windows test paths */ }
     }
 
-    _syncMapHost(mode, featherMode, standbyCenter, panelAllowed, customFeatherPx) {
+    _syncMapHost(mode, featherMode, standbyCenter, panelAllowed, customFeatherPx, wingsGaugeType) {
         const cleanMode = (mode === 'native' || mode === 'off')
             ? 'native'
             : (mode === 'comfort_wings' ? 'comfort_wings'
                 : ((mode === 'center_panel' || mode === 'center') ? 'center_panel' : 'fullview_dials'));
         this.userMapMode = cleanMode;
+        const wantStd260 = wingsGaugeType !== 'm_style_330';
         const canHostViewport = Boolean(panelAllowed) && (!this.ready || this.crHostLayers);
         const canShaderHost = canHostViewport && (!this.ready || this.crHostMask);
         // cluster-render <= 2.9.10 accepts mask_mode 3 but draws the soft Center mask for it,
         // clipped by the host rect into hard vertical edges. Only hosts that advertise the
-        // fitted Comfort Wings shape (host_mask_wings >= 2) get mode 3.
+        // fitted Comfort Wings shape (host_mask_wings >= 2) get mode 3, and host_mask_wings >= 3
+        // unlocks mask_mode 4 (wider Standard 260 km/h wing opening & left-shifted speed pocket).
         const canWingsHost = canShaderHost && (!this.ready || this.crHostMaskWings >= COMFORT_WINGS_MASK_MIN_REVISION);
+        const canStd260Wings = canWingsHost && (!this.ready || this.crHostMaskWings >= 3);
+        const activeGauge = (wantStd260 && canStd260Wings) ? 'standard_260' : 'm_style_330';
         let effectiveMode = 'native';
         let maskModeNum = 0;
         if (canWingsHost && cleanMode === 'comfort_wings') {
             effectiveMode = 'comfort_wings';
-            // Mode 3 is a dedicated curved aperture following the Comfort Wings' inner rims,
-            // with a pocket that keeps the stock digital speed visible. Thin antialiased edge only.
-            maskModeNum = 3;
+            // Mode 3 = M Style 330 km/h aperture, mode 4 = wider Standard 260 km/h aperture.
+            maskModeNum = activeGauge === 'standard_260' ? 4 : 3;
         } else if (canShaderHost && cleanMode === 'fullview_dials') {
             effectiveMode = 'fullview_dials';
             maskModeNum = this.crHostMask ? 1 : 0;
@@ -1074,7 +1508,7 @@ class OverlayRenderer {
             : (featherMode === 'wide' ? 84
                 : (featherMode === 'custom' ? clamp(Math.round(Number(customFeatherPx) || 160), 28, 160) : 52));
         this.mapFeatherPx = featherPx;
-        this.bezelMaskMode = maskModeNum === 1 ? 'dials' : (maskModeNum === 2 ? 'center' : (maskModeNum === 3 ? 'comfort_wings' : 'off'));
+        this.bezelMaskMode = maskModeNum === 1 ? 'dials' : (maskModeNum === 2 ? 'center' : ((maskModeNum === 3 || maskModeNum === 4) ? 'comfort_wings' : 'off'));
         if (!this.cr) return;
 
         const key = effectiveMode + '|' + maskModeNum + '|' + featherPx + '|' + (this.crHostMask ? '1' : '0') + '|' + this.crHostMaskWings;
@@ -1084,7 +1518,7 @@ class OverlayRenderer {
         if (wantsHost) {
             if (typeof this.cr.host === 'function') {
                 const hostOpts = effectiveMode === 'comfort_wings'
-                    ? Object.assign(this.comfortWingsViewport(), { mask_mode: maskModeNum, mask_feather: COMFORT_WINGS_FEATHER_PX })
+                    ? Object.assign(this.comfortWingsViewport(activeGauge), { mask_mode: maskModeNum, mask_feather: COMFORT_WINGS_FEATHER_PX })
                     : (maskModeNum > 0
                         ? Object.assign(this._fullviewHostRect(), { mask_mode: maskModeNum, mask_feather: featherPx })
                         : this._fullviewHostRect());
@@ -1421,7 +1855,7 @@ class OverlayRenderer {
         if (!wideSelected || this._wideMapGuardUntil > now + WIDE_MAP_REHOST_GUARD_MS) this._wideMapGuardUntil = -1;
         const wideMapGuardLeftMs = wideSelected && this._wideMapGuardUntil > now ? this._wideMapGuardUntil - now : 0;
         if (wideMapGuardLeftMs > 0) wantHostMode = 'native';
-        this._syncMapHost(wantHostMode, s.mapBezelFeather || 'custom', false, panelAllowed && !isOuterOnlyMode, s.mapBezelFeatherCustomPx);
+        this._syncMapHost(wantHostMode, s.mapBezelFeather || 'custom', false, panelAllowed && !isOuterOnlyMode, s.mapBezelFeatherCustomPx, s.comfortWingsGaugeType);
         this._syncNativeMapZoom(s.nativeMapZoom);
 
         let hudYieldedToNav = false;
@@ -1442,7 +1876,7 @@ class OverlayRenderer {
         const isWazeNav = Boolean(
             hn && (hn.guide === 'WAZE' || (hn.show && hn.show.src === 'waze') || (hn.eta && hn.eta.src === 'waze'))
         );
-        const blockWazeNav = Boolean(isWazeNav && s.wazeTurnEta === false);
+        const blockWazeNav = Boolean(isWazeNav && s.wazeTurnEta !== true);
         const showHud = wantHud && !hudYieldedToNav;
         const showOwnHudNav = showHud && !wocHudOn && !blockWazeNav && hudNavMode !== 'yield_route' && hudNavMode !== 'keep' &&
             Boolean(hn && hn.show);
@@ -1505,6 +1939,9 @@ class OverlayRenderer {
         const turnCardScale = scaleFactorOf(s.turnCardScale);
         const turnCardAlign = (s.turnCardAlign === 'center' || s.turnCardAlign === 'left') ? s.turnCardAlign : 'auto_fit';
         const turnCardTextOffsetX = clamp(Math.round(Number(s.turnCardTextOffsetX) || 0), -80, 80);
+        // Turn_Card_Slot rects, computed even while the card is hidden (Yanosik Alert_Bar anchors to them, Req 9.14).
+        const panelTurnCardSlot = computePanelTurnCardSlot(s, layoutState, turnCardScale, cx, cy);
+        const mapTurnCardSlot = computeNativeMapTurnCardSlot(s, turnCardScale, cx, cy);
         const etaPillScale = scaleFactorOf(s.etaPillScale);
         const speedPlate = resolvePlateStyle(s.speedPlate, 'none');
         const belowSpeedPlate = resolvePlateStyle(s.belowSpeedPlate, 'none');
@@ -1735,13 +2172,35 @@ class OverlayRenderer {
         const showNativeMapEtaPill = Boolean(allowNativeMapNav && clusterEtaEnabled && !blockWazeNav && clusterEtaObj);
         const showClusterTurnCard = Boolean(showPanelTurnCard || showNativeMapTurnCard);
         const showClusterEtaPill = Boolean(showPanelEtaPill || showNativeMapEtaPill);
+        // Yanosik Alert_Bar (Req 1.4, 9.1-9.3, 10.5): reconciled setting (a stored Waze+Yanosik
+        // conflict counts as Yanosik off), an Active_Alert from YanosikTracker and Card_Context.
+        // Independent of routeOn, the turn-card toggle and the Waze block. When Position_Studio
+        // is open with yanosik_bar selected and no Active_Alert exists, renders the sample bar.
+        const yanosikEnabled = reconcileVisionSettings(s).yanosikEnabled;
+        const rawYanAlert = t.yanosikAlert;
+        const yanosikAlert = (yanosikEnabled && rawYanAlert && typeof rawYanAlert === 'object' &&
+            typeof rawYanAlert.distM === 'number' && isFinite(rawYanAlert.distM)) ? rawYanAlert : null;
+        const previewYanosikBar = Boolean(model && model.previewYanosikBar && !yanosikAlert);
+        const renderYanAlert = yanosikAlert || (previewYanosikBar ? {
+            category: 'speed_camera',
+            shortName: yanosikShortName('speed_camera', getLanguage()),
+            distM: 650,
+            carplayVisible: true,
+            popupVisible: true,
+            mode: 'preview',
+            src: 'yanosik',
+        } : null);
+        const showPanelYanosikBar = Boolean(panelAllowed && renderYanAlert);
+        const showNativeMapYanosikBar = Boolean(allowNativeMapNav && renderYanAlert);
+        const yanosikBarNudgeX = Number(s.yanosikBarNudgeX) || 0;
+        const yanosikBarNudgeY = Number(s.yanosikBarNudgeY) || 0;
         if (isWazeNav && this.log && typeof this.log.info === 'function') {
             const diag = {
                 guide: hn.guide || '',
                 routeOn,
                 cardEnabled: clusterTurnCardEnabled,
                 etaEnabled: clusterEtaEnabled,
-                settingEnabled: s.wazeTurnEta !== false,
+                settingEnabled: s.wazeTurnEta === true,
                 panelAllowed,
                 nativeMapAllowed: allowNativeMapNav,
                 turnAvailable: Boolean(activeGuide),
@@ -1775,6 +2234,7 @@ class OverlayRenderer {
             showHud, showHudMain, showOwnHudNav, showHudRoad, showHudHeadway, hudHeadwayMode,
             showHvSocGauge, showCabinTemp,
             showClusterSpeed, showClusterTurnCard, showClusterEtaPill, showNativeMapTurnCard, showNativeMapEtaPill,
+            yanosikEnabled, yanosikAlert, previewYanosikBar, showPanelYanosikBar, showNativeMapYanosikBar,
             nativeMapZoomPct: this.nativeMapZoomPct, turnDistMeters,
             hostModeActive: this.hostModeActive,
             userMapMode: this.userMapMode,
@@ -1943,20 +2403,7 @@ class OverlayRenderer {
 
             // 1a3. Top-Center 5AU Pocket iOS Turn Card (760..1160, 18..114 by default; scalable & alignable above GEAR_WIN)
             if (showPanelTurnCard) {
-                const tcNx = clamp(Number(s.turnCardNudgeX) || 0, -520, 520);
-                const tcNy = clamp(Number(s.turnCardNudgeY) || 0, -18, 500);
-                const tcCustom = Boolean(layoutState && layoutState.customKeys && layoutState.customKeys.guidance_turn_card);
-                const tcW = Math.round(TURN_CARD_BASE.w * turnCardScale);
-                const tcH = Math.round(TURN_CARD_BASE.h * turnCardScale);
-                const tcScaledBase = {
-                    x: 960 - Math.round(tcW / 2),
-                    y: TURN_CARD_BASE.y,
-                    w: tcW,
-                    h: tcH,
-                };
-                const tcRect = resolveWidgetRect(layoutState, 'guidance_turn_card', tcCustom ? TURN_CARD_BASE : tcScaledBase, cx + tcNx, cy + tcNy, {
-                    minX: 220, maxX: 1740 - tcScaledBase.w, minY: 0, maxY: 540,
-                });
+                const tcRect = panelTurnCardSlot;
                 const lTc = this._ensureOrLocal('guidance_turn_card', Object.assign({ target: 'panel', visible: true, z: 15 }, tcRect));
                 const tk = [hudNavKey(turnCardGuide), turnCardPlate, turnCardAlign, turnCardTextOffsetX, tcRect.w + 'x' + tcRect.h, getLanguage()].join('|');
                 if (tk !== lTc._renderedKey || (this.cr && !lTc.prevBuf)) {
@@ -1967,6 +2414,14 @@ class OverlayRenderer {
                 this._upload('guidance_turn_card');
             } else {
                 this._setVisible('guidance_turn_card', false);
+            }
+
+            // 1a4. Yanosik Alert_Bar under the Turn_Card_Slot (anchored to the slot even while the card is hidden)
+            if (showPanelYanosikBar) {
+                this._renderYanosikBarLayer('yanosik_alert_bar', { target: 'panel', z: 16 },
+                    panelTurnCardSlot, null, renderYanAlert, turnCardScale, turnCardPlate, yanosikBarNudgeX, yanosikBarNudgeY);
+            } else {
+                this._setVisible('yanosik_alert_bar', false);
             }
 
             // 1a5. Bottom-Center iOS Arrival ETA Capsule (760..1160, 628..674 by default; scalable with GEAR_WIN guard)
@@ -2221,7 +2676,7 @@ class OverlayRenderer {
                     const rwKey = rightWidgetPage === 'fuel'
                         ? 'F|' + getLanguage() + '|' + [
                             units.system, units.fuelEffUnit,
-                            s.efficiencyWidgetStyle === 'oem' ? 'oem' : 'simple',
+                            s.efficiencyWidgetStyle === 'simple' ? 'simple' : 'oem',
                             Math.round((t.bcFuelLPer100km || -1) * 10),
                             Math.round((eff && eff.tripAvgFuelL100 || -1) * 10),
                             Math.round((eff && eff.fuelInstLPer100km || -1) * 10), eff && eff.isDfco ? 1 : 0,
@@ -2234,13 +2689,13 @@ class OverlayRenderer {
                         Math.round((t.tripDistKm || -1) * 10), t.tripMinutes || -1,
                         t.tripMode || '',
                         Math.round((t.odoKm || -1) * 10),
-                        s.efficiencyWidgetStyle === 'oem' ? 'oem' : 'simple',
+                        s.efficiencyWidgetStyle === 'simple' ? 'simple' : 'oem',
                         Math.round((t.avgFuelL100 || t.bcFuelLPer100km || -1) * 10),
                         Math.round((t.avgEvKmPerKwh || -1) * 10),
                         odoFontScale,
                         rightWidgetTextOutline ? 1 : 0,
                     ].join('|');
-                    const oemFuel = rightWidgetPage === 'fuel' && s.efficiencyWidgetStyle === 'oem';
+                    const oemFuel = rightWidgetPage === 'fuel' && s.efficiencyWidgetStyle !== 'simple';
                     // Advance smoothing every tick so the bar target stays continuous.
                     const effSmooth = oemFuel ? this._smoothTripEfficiency(eff, profile, now) : null;
                     if (oemFuel) this._lastEffCtx = { t, profile, units, eff: effSmooth };
@@ -2429,12 +2884,10 @@ class OverlayRenderer {
 
         // 3b. PURE NATIVE MODE (0x100, 1088x480, contend: false) TURN CARD & ETA PILL
         if (showNativeMapTurnCard) {
-            const tcNx = clamp(Number(s.turnCardNudgeX) || 0, -520, 520);
-            const tcNy = clamp(Number(s.turnCardNudgeY) || 0, -18, 500);
-            const tcW = Math.min(1080, Math.round(MAP_TURN_CARD_BASE.w * turnCardScale));
-            const tcH = Math.min(220, Math.round(MAP_TURN_CARD_BASE.h * turnCardScale));
-            const tcX = clamp(544 - Math.round(tcW / 2) + cx + tcNx, 4, 1084 - tcW);
-            const tcY = clamp(MAP_TURN_CARD_BASE.y + cy + tcNy, 0, 480 - tcH);
+            const tcX = mapTurnCardSlot.x;
+            const tcY = mapTurnCardSlot.y;
+            const tcW = mapTurnCardSlot.w;
+            const tcH = mapTurnCardSlot.h;
             const lMtc = this._ensureOrLocal('map_turn_card', {
                 target: 'map', klass: 'overlay', contend: false,
                 x: tcX, y: tcY, w: tcW, h: tcH, visible: true, z: 22,
@@ -2448,6 +2901,13 @@ class OverlayRenderer {
             this._upload('map_turn_card');
         } else {
             this._setVisible('map_turn_card', false);
+        }
+
+        if (showNativeMapYanosikBar) {
+            this._renderYanosikBarLayer('map_yanosik_alert_bar', { target: 'map', klass: 'overlay', contend: false, z: 23 },
+                mapTurnCardSlot, NATIVE_MAP_BOUNDS, renderYanAlert, turnCardScale, turnCardPlate, yanosikBarNudgeX, yanosikBarNudgeY);
+        } else {
+            this._setVisible('map_yanosik_alert_bar', false);
         }
 
         if (showNativeMapEtaPill) {
@@ -2473,6 +2933,72 @@ class OverlayRenderer {
         } else {
             this._setVisible('map_eta_pill', false);
         }
+    }
+
+    /**
+     * Places, paints (when its render key changes) and shows one Yanosik Alert_Bar layer.
+     * The layer is allocated at the maximum bar width (round(ALERT_BAR_MAX_W*scale), capped to the surface)
+     * so distance changes never reallocate it; the auto-fit bar box from computeAlertBarRect
+     * is painted inside it. The bar rect itself is kept in `layer.barRect` and lastSummary.
+     */
+    _renderYanosikBarLayer(name, layerOpts, slotRect, bounds, alert, scale, plate, nudgeX, nudgeY) {
+        const bw = bounds ? bounds.w : 1920;
+        const lang = getLanguage();
+        if (!this._yanosikMeasureCv) this._yanosikMeasureCv = new Canvas(16, 16);
+        const contentW = measureYanosikBarContentW(this._yanosikMeasureCv, alert, scale, lang);
+        const bar = computeAlertBarRect(slotRect, scale, contentW, nudgeX, nudgeY, bounds || undefined);
+        const layerW = Math.max(bar.w, Math.min(bw, Math.round(ALERT_BAR_MAX_W * scale)));
+        const layerX = clamp(bar.x + Math.round(bar.w / 2) - Math.round(layerW / 2), 0, Math.max(0, bw - layerW));
+        const layerRect = { x: layerX, y: bar.y, w: layerW, h: bar.h };
+        const l = this._ensureOrLocal(name, Object.assign({ visible: true }, layerOpts, layerRect));
+        if (!l) return null;
+        const box = { x: clamp(bar.x - layerX, 0, Math.max(0, layerW - bar.w)), y: 0, w: bar.w, h: bar.h };
+        const key = [alert.category, formatYanosikDistance(alert.distM, lang), lang, plate, box.x, bar.w, bar.h].join('|');
+        if (key !== l._renderedKey || (this.cr && !l.prevBuf)) {
+            this._paintYanosikAlertBar(l.cv, alert, { scale, plate, lang, box });
+            l._renderedKey = key;
+        }
+        l.barRect = { x: bar.x, y: bar.y, w: bar.w, h: bar.h, placement: bar.placement };
+        if (this.lastSummary) {
+            if (name === 'yanosik_alert_bar') this.lastSummary.yanosikBarRect = l.barRect;
+            else this.lastSummary.mapYanosikBarRect = l.barRect;
+        }
+        this._setVisible(name, true);
+        this._upload(name);
+        return l;
+    }
+
+    /**
+     * Yanosik Alert_Bar painter (Req 9.4, 9.7, 9.8, 9.13). Clears the whole canvas (outside
+     * `box` stays transparent), draws the turnCardPlate plate in `box` and, left to right and
+     * vertically centred: Yanosik source mark, Event_Icon, vertical separator, white
+     * "<Short_Name> za|in " and the amber distance. Layout comes from layoutYanosikBar, the
+     * same helper measureYanosikBarContentW uses for the bar width.
+     * opts: { scale, plate, lang, box:{x,y,w,h} } (box defaults to the whole canvas).
+     */
+    _paintYanosikAlertBar(cv, alert, opts) {
+        cv.clear(COL.clear);
+        if (!alert) return false;
+        const o = opts || {};
+        const lang = o.lang || getLanguage();
+        const box = o.box || { x: 0, y: 0, w: cv.w, h: cv.h };
+        const L = layoutYanosikBar(cv, alert, o.scale, lang, box.w);
+        const m = L.m;
+        const plateStyle = resolvePlateStyle(o.plate, 'glass_light');
+        const plateOn = plateStyle !== 'none' && plateStyle !== 'outline_only';
+        if (plateStyle !== 'none') {
+            paintNaturalGlassPlate(cv, Math.min(m.radius, Math.floor(box.h / 2)), { style: plateStyle, box });
+        }
+        const midY = box.y + box.h / 2;
+        drawYanosikSourceMark(cv, box.x + L.markX, Math.round(midY - m.markSize / 2), m.markSize);
+        drawYanosikEventIcon(cv, box.x + L.iconX + m.iconSize / 2, midY, m.iconSize / 2, alert.category);
+        cv.fillRect(box.x + L.sepX, Math.round(midY - m.sepH / 2), m.sepW, m.sepH, [255, 255, 255, 90]);
+        const drawTxt = plateOn ? drawTextClean : drawTextOutline;
+        const baseline = box.y + Math.round(box.h / 2 + L.fontSize * 0.36);
+        const tx = box.x + L.textX;
+        drawTxt(cv, L.lead, tx, baseline, L.fontSize, COL.white, { font: 'bold', align: 'left' });
+        drawTxt(cv, L.dist, tx + L.leadW, baseline, L.fontSize, COL.amber, { font: 'bold', align: 'left' });
+        return true;
     }
 
     _ensureOrLocal(name, opts) {
@@ -4370,6 +4896,20 @@ module.exports = {
     RIGHT_WIDGET_BASE,
     SPEED_BASE,
     TURN_CARD_BASE,
+    MAP_TURN_CARD_BASE,
+    computePanelTurnCardSlot,
+    computeNativeMapTurnCardSlot,
+    computeAlertBarRect,
+    clampAlertBarNudge,
+    YANOSIK_BAR_METRICS,
+    scaledYanosikBarMetrics,
+    measureYanosikBarContentW,
+    layoutYanosikBar,
+    yanosikBarTextOf,
+    yanosikBarTextParts,
+    drawYanosikEventIcon,
+    drawYanosikSourceMark,
+    NATIVE_MAP_BOUNDS,
     ETA_PILL_BASE,
     HUD_BASE,
     HUD_HEADWAY_BASE,
@@ -4383,4 +4923,5 @@ module.exports = {
     PANEL_ALL_LAYERS,
     HOST_ANCHOR_RECT,
     MAP_LAYER_NAMES,
+    MAP_NAV_LAYER_NAMES,
 };

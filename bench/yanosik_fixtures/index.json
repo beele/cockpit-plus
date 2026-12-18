@@ -1,0 +1,223 @@
+[
+  {
+    "id": "yanosik_inspekcja_300m",
+    "file": "inspekcja.JPG",
+    "format": "jpeg",
+    "title": "Inspekcja za 300 m (Dzień, Google Maps)",
+    "description": "Prawdziwy zrzut CarPlay 1944x728: półprzezroczysty popup Yanosika nad Google Maps na pełnym ekranie. Zielona ikona (lupa), tytuł „Inspekcja”, szczegóły „300 m ↖️”.",
+    "isNegativeControl": false,
+    "background": "translucent",
+    "view": "google_maps_fullscreen",
+    "icon_color": "green",
+    "popup": {
+      "title_row": "Inspekcja",
+      "detail_row": "300 m ↖️"
+    },
+    "expected": {
+      "popup_visible": true,
+      "layout": 1,
+      "category": "inspection",
+      "dist_m": 300,
+      "night": false,
+      "carplay_visible": true
+    }
+  },
+  {
+    "id": "yanosik_kontrola_250m",
+    "file": "kontrolaPredkosci.JPG",
+    "format": "jpeg",
+    "title": "Kontrola za 250 m (Dzień, CarPlay Dashboard)",
+    "description": "Prawdziwy zrzut CarPlay 1944x728: półprzezroczysty popup Yanosika nad CarPlay Dashboard. Niebieska ikona (suszarka), tytuł „Kontrola”, szczegóły „250 m ⬆️”.",
+    "isNegativeControl": false,
+    "background": "translucent",
+    "view": "carplay_dashboard",
+    "icon_color": "blue",
+    "popup": {
+      "title_row": "Kontrola",
+      "detail_row": "250 m ⬆️"
+    },
+    "expected": {
+      "popup_visible": true,
+      "layout": 1,
+      "category": "speed_check",
+      "dist_m": 250,
+      "night": false,
+      "carplay_visible": true
+    }
+  },
+  {
+    "id": "yanosik_zatrzymany_pojazd_700m",
+    "file": "zatrzymanyPojazd.JPG",
+    "format": "jpeg",
+    "title": "Zatrzymany pojazd za 700 m (Dzień, CarPlay Dashboard)",
+    "description": "Prawdziwy zrzut CarPlay 1944x728: półprzezroczysty popup Yanosika nad CarPlay Dashboard. Pomarańczowa ikona (trójkąt ostrzegawczy), tytuł „Zatrzymany pojazd”, szczegóły „700 m ↗️”.",
+    "isNegativeControl": false,
+    "background": "translucent",
+    "view": "carplay_dashboard",
+    "icon_color": "orange",
+    "popup": {
+      "title_row": "Zatrzymany pojazd",
+      "detail_row": "700 m ↗️"
+    },
+    "expected": {
+      "popup_visible": true,
+      "layout": 1,
+      "category": "stopped_vehicle",
+      "dist_m": 700,
+      "night": false,
+      "carplay_visible": true
+    }
+  },
+  {
+    "id": "yanosik_odcinkowy_pomiar_1_1km",
+    "file": "odcinkowyPomiar.JPG",
+    "format": "jpeg",
+    "title": "Odcinkowy pomiar prędkości za 1,1 km (Dzień, CarPlay Dashboard)",
+    "description": "Prawdziwy zrzut CarPlay 1944x728: półprzezroczysty popup Yanosika nad CarPlay Dashboard w układzie Distance_First_Layout. Żółta ikona, tytuł „1,1 km”, szczegóły „Ograniczenie: 120 km/hDługość: 3…”.",
+    "isNegativeControl": false,
+    "background": "translucent",
+    "view": "carplay_dashboard",
+    "icon_color": "yellow",
+    "popup": {
+      "title_row": "1,1 km",
+      "detail_row": "Ograniczenie: 120 km/hDługość: 3…"
+    },
+    "expected": {
+      "popup_visible": true,
+      "layout": 2,
+      "category": "section_control",
+      "dist_m": 1100,
+      "night": false,
+      "carplay_visible": true
+    }
+  },
+  {
+    "id": "yanosik_fotoradar_na_swiatlach_650m_night",
+    "file": "fotoradarNaSwiatlach.PNG",
+    "format": "png",
+    "title": "Fotoradar na światłach za 650 m (Noc, CarPlay Dashboard)",
+    "description": "Prawdziwy zrzut CarPlay 1944x728: ciemny (nocny) popup Yanosika nad CarPlay Dashboard. Żółta ikona (fotoradar), tytuł „Fotoradar na światłach”, szczegóły „650 m ⬆️”.",
+    "isNegativeControl": false,
+    "background": "dark",
+    "view": "carplay_dashboard",
+    "icon_color": "yellow",
+    "popup": {
+      "title_row": "Fotoradar na światłach",
+      "detail_row": "650 m ⬆️"
+    },
+    "expected": {
+      "popup_visible": true,
+      "layout": 1,
+      "category": "speed_camera",
+      "dist_m": 650,
+      "night": true,
+      "carplay_visible": true
+    }
+  },
+  {
+    "id": "yanosik_nieoznakowani_2_9km",
+    "file": "nieoznakowani.JPG",
+    "format": "jpeg",
+    "title": "Nieoznakowani za 2,9 km (Dzień, CarPlay Dashboard)",
+    "description": "Prawdziwy zrzut CarPlay 1944x728: półprzezroczysty popup Yanosika nad CarPlay Dashboard. Biała/jasnoszara ikona (czarny samochód), tytuł „Nieoznakowani”, szczegóły „2,9 km ⬇️”.",
+    "isNegativeControl": false,
+    "background": "translucent",
+    "view": "carplay_dashboard",
+    "icon_color": "white",
+    "popup": {
+      "title_row": "Nieoznakowani",
+      "detail_row": "2,9 km ⬇️"
+    },
+    "expected": {
+      "popup_visible": true,
+      "layout": 1,
+      "category": "unmarked_police",
+      "dist_m": 2900,
+      "night": false,
+      "carplay_visible": true
+    }
+  },
+  {
+    "id": "yanosik_wypadek_450m_sim",
+    "file": "wypadek_sim.png",
+    "format": "png",
+    "title": "Wypadek za 450 m (Symulacja CarPlay)",
+    "description": "Syntetyczny zrzut CarPlay 1920x720 z czerwoną ikoną wypadku (zderzenie dwóch aut), tytułem „Wypadek” i szczegółami „450 m ⬆️”.",
+    "isNegativeControl": false,
+    "background": "translucent",
+    "view": "carplay_dashboard",
+    "icon_color": "red",
+    "popup": {
+      "title_row": "Wypadek",
+      "detail_row": "450 m ⬆️"
+    },
+    "expected": {
+      "popup_visible": true,
+      "layout": 1,
+      "category": "accident",
+      "dist_m": 450,
+      "night": false,
+      "carplay_visible": true
+    }
+  },
+  {
+    "id": "neg_gmaps_green_eta",
+    "file": "../waze_fixtures/gmaps_green_control.png",
+    "format": "png",
+    "title": "Kontrola negatywna: zielona karta i pasek ETA Google Maps",
+    "description": "Syntetyczny zrzut CarPlay 1920x720 z zieloną kartą manewru i zielonym paskiem ETA Google Maps w lewym dolnym rogu. Brak popupu Yanosika.",
+    "isNegativeControl": true,
+    "background": "none",
+    "view": "google_maps_fullscreen",
+    "icon_color": "none",
+    "popup": null,
+    "expected": {
+      "popup_visible": false,
+      "layout": 0,
+      "category": "",
+      "dist_m": -1,
+      "night": false,
+      "carplay_visible": true
+    }
+  },
+  {
+    "id": "neg_real_carplay_waze_eta",
+    "file": "../waze_fixtures/real_carplay_80m.png",
+    "format": "png",
+    "title": "Kontrola negatywna: prawdziwy CarPlay Waze z paskiem ETA",
+    "description": "Autentyczny zrzut CarPlay 1920x720 (Waze, skręt w lewo za 80 m) z półprzezroczystym paskiem ETA „7:08 arrival” w dolnym pasmie. Brak popupu Yanosika.",
+    "isNegativeControl": true,
+    "background": "none",
+    "view": "waze_fullscreen",
+    "icon_color": "none",
+    "popup": null,
+    "expected": {
+      "popup_visible": false,
+      "layout": 0,
+      "category": "",
+      "dist_m": -1,
+      "night": false,
+      "carplay_visible": true
+    }
+  },
+  {
+    "id": "neg_waze_night_eta",
+    "file": "../waze_fixtures/waze_left_200m_night.png",
+    "format": "png",
+    "title": "Kontrola negatywna: ciemny pasek ETA Waze (Noc)",
+    "description": "Syntetyczny nocny zrzut CarPlay 1920x720 z ciemną kartą i ciemnym paskiem ETA Waze w lewym dolnym rogu. Sprawdza, że ciemny prostokąt w dolnym pasmie nie jest brany za nocny popup Yanosika.",
+    "isNegativeControl": true,
+    "background": "none",
+    "view": "waze_fullscreen",
+    "icon_color": "none",
+    "popup": null,
+    "expected": {
+      "popup_visible": false,
+      "layout": 0,
+      "category": "",
+      "dist_m": -1,
+      "night": false,
+      "carplay_visible": true
+    }
+  }
+]

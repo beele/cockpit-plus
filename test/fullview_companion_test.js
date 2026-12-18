@@ -10,6 +10,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const childProcess = require('child_process');
+const http = require('http');
+const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '..');
 const {
@@ -160,9 +162,10 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.9.32');
-  assert.strictEqual(appJson.requires['cluster-render'], '2.9.11');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.9');
+  assert.strictEqual(appJson.version, '0.9.33');
+  assert.strictEqual(appJson.requires['cluster-render'], '2.9.12');
+  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.10');
+  assert.strictEqual(appJson.requires['robertn_waze_cluster'], '0.6.18');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
 
   const dryRes = childProcess.execFileSync(
@@ -185,6 +188,7 @@ function testAppRequiresAndSchema2Catalog() {
   assert.ok(appEntry.texts && appEntry.texts['zh-CN'] && appEntry.texts['zh-CN'].title, 'app catalog entry must include zh-CN texts');
   assert.ok(toolEntry.texts && toolEntry.texts['zh-TW'] && toolEntry.texts['zh-TW'].title, 'tool catalog entry must include zh-TW texts');
   assert.ok(appEntry.texts && appEntry.texts['zh-TW'] && appEntry.texts['zh-TW'].title, 'app catalog entry must include zh-TW texts');
+  assert.strictEqual(appEntry.requires['robertn_waze_cluster'], '0.6.18');
   assert.strictEqual(appEntry.requires['cockpit-fullview'], toolEntry.version);
 
   const toolTgz = path.join(ROOT, 'dist', toolEntry.artifact.name);
@@ -417,8 +421,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
 
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.9.11');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.9.9');
+  assert.strictEqual(res.clusterRenderVersion, '2.9.12');
+  assert.strictEqual(res.wazeOnClusterVersion, '2.9.10');
   assert.strictEqual(res.robertnWazeAppVersion, '0.6.18');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
@@ -433,8 +437,12 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(vlCppOut.includes('vec2(wx - 528.5, wy - 368.0)') && vlCppOut.includes('vec2(120.5, 24.0)') && vlCppOut.includes('sd = -smin_m(-sd, box, 24.0);'), 'mode 3 must keep a pocket for the stock digital speed');
   assert.ok(!vlCppOut.includes('sideW = 465.0 - 275.0 * curve'), 'revision 1 wings curve must be gone');
   assert.strictEqual(vlCppOut.split('float sideW = 446.0 - sSlope').length - 1, 2, 'atlas and block shaders must share the same wings mask');
+  assert.ok(vlCppOut.includes('float sideW = 544.0 - sSlope * (qWy - 65.0);') && vlCppOut.includes('dWy < 0.0 ? 0.79 : 0.435'), 'mode 4 must use the Standard 260 km/h wide Comfort Wings curve');
+  assert.ok(vlCppOut.includes('(ax - 320.0 - 4.5 * (wy - 112.0)) * 0.21693'), 'mode 4 top corners must clear 260 km/h and 6k RPM bezel tips');
+  assert.ok(vlCppOut.includes('vec2(wx - 468.0, wy - 354.0)') && vlCppOut.includes('vec2(128.0, 26.0)'), 'mode 4 must shift speed pocket leftward for Standard 260 km/h');
+  assert.strictEqual(vlCppOut.split('float sideW = 544.0 - sSlope').length - 1, 2, 'atlas and block shaders must share the Standard 260 wings mask');
   assert.strictEqual(vlCppOut.split('ma = fW > 1.5 ? 1.0 - smoothstep(-fW, 0.0, sd) : 1.0 - smoothstep(-1.25, 1.25, sd);').length - 1, 2,
-    'mode 3 fades inward over mask_feather px from the whole outline, crisp when 0');
+    'mode 3 and 4 fade inward over mask_feather px from the whole outline, crisp when 0');
   assert.ok(vlCppOut.includes('float fW = clamp(u_mask.y, 0.0, 160.0);'));
   assert.ok(vlCppOut.includes('VideoLayer::set_mask()'));
   assert.ok(vlCppOut.includes('want_mask != masked_quads_ && (atlas_quad_ || block_quad_)'));
@@ -450,7 +458,9 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('Compositor::mask_effects()'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('h.edge.any()'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'server.cpp'), 'utf8').includes('"host_mask"'));
-  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'server.cpp'), 'utf8').includes('{"host_mask_wings", "2"},'), 'hello must advertise the Comfort Wings mask revision');
+  const srvCpp = fs.readFileSync(path.join(crDir, 'src', 'server.cpp'), 'utf8');
+  assert.ok(srvCpp.includes('{"host_mask_wings", "3"},'), 'hello must advertise Comfort Wings mask revision 3');
+  assert.ok(srvCpp.includes('32, 4, 160}'), 'server.cpp edge_max must allow mask_mode 4');
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(crDir, 'component.json'), 'utf8')).uninstallable, true);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocDir, 'component.json'), 'utf8')).uninstallable, true);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.6.18');
@@ -531,7 +541,7 @@ function testOverlayRendererFullviewMapHost() {
 
   const calls = { hosts: [], unhosts: [], effects: [], sets: [], uniforms: [] };
   class StubCR extends EventEmitter {
-    constructor() { super(); this._next = 1; this.targets = 'map:1088x480,panel:1920x720,hud:800x480'; this.hostLayers = true; this.hostMask = true; this.hostMaskWings = 2; this.renderState = true; }
+    constructor() { super(); this._next = 1; this.targets = 'map:1088x480,panel:1920x720,hud:800x480'; this.hostLayers = true; this.hostMask = true; this.hostMaskWings = 3; this.renderState = true; }
     connect() { this.emit('ready'); }
     close() {}
     image() { return this._next++; }
@@ -584,12 +594,22 @@ function testOverlayRendererFullviewMapHost() {
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials', mapBezelFeather: 'standard' }, 1095);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 52);
 
-  // Comfort Wings gets its own fitted, curved video mask; its map stays inside the inner wing rims.
+  // Comfort Wings defaults to Standard 260 km/h (wider mask_mode 4 aperture) and preserves
+  // M Style 330 km/h (mask_mode 3, 512..1408) when selected explicitly.
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'comfort_wings' }, 1098);
+  const comfortStdHost = calls.hosts[calls.hosts.length - 1];
+  assert.deepStrictEqual(comfortStdHost.opts, {
+    target: 'map', x: 400, y: 112, w: 1120, h: 496, src_x: 170, src_y: 74, src_w: 746, src_h: 330,
+    shown: 1, mask_mode: 4, mask_feather: 75
+  });
+  assert.strictEqual(r.lastSummary.hostModeActive, 'comfort_wings');
+  assert.strictEqual(r.lastSummary.bezelMaskMode, 'comfort_wings');
+
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'comfort_wings', comfortWingsGaugeType: 'm_style_330' }, 1099);
   const comfortHost = calls.hosts[calls.hosts.length - 1];
   assert.deepStrictEqual(comfortHost.opts, {
     target: 'map', x: 512, y: 112, w: 896, h: 496, src_x: 244, src_y: 74, src_w: 596, src_h: 330,
-    shown: 1, mask_mode: 3, mask_feather: 50
+    shown: 1, mask_mode: 3, mask_feather: 75
   });
   assert.strictEqual(r.lastSummary.hostModeActive, 'comfort_wings');
   assert.strictEqual(r.lastSummary.bezelMaskMode, 'comfort_wings');
@@ -658,7 +678,7 @@ function testWideMapRehostGuard() {
   const { resolveUnits } = require(path.join(builtJsDir, 'units.js'));
   const calls = { hosts: [], unhosts: [] };
   class StubCR extends EventEmitter {
-    constructor() { super(); this._next = 1; this.targets = 'map:1088x480,panel:1920x720,hud:800x480'; this.hostLayers = true; this.hostMask = true; this.hostMaskWings = 2; this.renderState = true; }
+    constructor() { super(); this._next = 1; this.targets = 'map:1088x480,panel:1920x720,hud:800x480'; this.hostLayers = true; this.hostMask = true; this.hostMaskWings = 3; this.renderState = true; }
     connect() { this.emit('ready'); }
     close() {}
     image() { return this._next++; }
@@ -738,7 +758,7 @@ function testWideMapRehostGuard() {
   assert.strictEqual(r.lastSummary.hostModeActive, 'native');
   r.render(model, cw, 26000);
   assert.strictEqual(r.lastSummary.hostModeActive, 'comfort_wings');
-  assert.strictEqual(lastHostMode(), 3);
+  assert.strictEqual(lastHostMode(), 4);
 
   // 4. Phone call (the panel yields as before): a short call waits out the 5 s, a long one does not wait.
   goLive(30000, fv);
@@ -789,7 +809,7 @@ function testWideMapHostAnchor() {
   const pixels = [];
   const unhosts = [];
   class StubCR extends EventEmitter {
-    constructor() { super(); this._next = 1; this.targets = 'map:1088x480,panel:1920x720,hud:800x480'; this.hostLayers = true; this.hostMask = true; this.hostMaskWings = 2; this.renderState = true; }
+    constructor() { super(); this._next = 1; this.targets = 'map:1088x480,panel:1920x720,hud:800x480'; this.hostLayers = true; this.hostMask = true; this.hostMaskWings = 3; this.renderState = true; }
     connect() { this.emit('ready'); }
     close() {}
     image(opts) { const ref = this._next++; made.push(Object.assign({ ref }, opts)); return ref; }
@@ -1102,6 +1122,50 @@ async function testBenchWazeVisionExtractorAndFixtures() {
     });
     assert.strictEqual(sJit.snapshot.eta_text, '14:32', '2-frame ETA agreement must commit clock even when Row 2 flickers');
     assert.strictEqual(sJit.snapshot.remain_m, 9400, 'ETA commit preserves previous valid remain_m across noisy frame');
+
+    // Yanosik fixtures (6 real screenshots + 1 synthetic accident + 3 negative controls) + Waze mode isolation
+    const yanFixtures = wazeProbe.listYanosikFixtures();
+    assert.strictEqual(yanFixtures.length, 10, 'Expected 7 positive Yanosik fixtures + 3 negative controls');
+    for (const item of yanFixtures) {
+      const imgPath = path.join(wazeProbe.YANOSIK_FIXTURES_DIR, item.file);
+      assert.ok(fs.existsSync(imgPath), 'Missing Yanosik fixture image: ' + item.file);
+      const yres = await worker.probeYanosikImage(imgPath, { ts_ms: 40000, single_shot: true, live: true, reset: true });
+      assert.strictEqual(yres.raw_popup.valid, Boolean(item.expected.popup_visible), item.id + ' popup_visible');
+      assert.strictEqual(yres.carplay_visible, Boolean(item.expected.carplay_visible), item.id + ' carplay_visible');
+      assert.strictEqual(yres.snapshot.popup_visible, Boolean(item.expected.popup_visible), item.id + ' snap popup_visible');
+      assert.strictEqual(yres.snapshot.carplay_visible, Boolean(item.expected.carplay_visible), item.id + ' snap carplay_visible');
+      assert.strictEqual(yres.snapshot.card_visible, undefined, 'Yanosik snapshot must never emit Waze card fields');
+      if (item.expected.popup_visible) {
+        assert.strictEqual(yres.raw_popup.layout, item.expected.layout, item.id + ' layout');
+        assert.strictEqual(yres.raw_popup.category, item.expected.category, item.id + ' category');
+        assert.strictEqual(yres.raw_popup.dist_m, item.expected.dist_m, item.id + ' dist_m');
+        assert.strictEqual(yres.raw_popup.night, Boolean(item.expected.night), item.id + ' night');
+        assert.strictEqual(yres.snapshot.category, item.expected.category, item.id + ' snap category');
+        assert.strictEqual(yres.snapshot.dist_m, item.expected.dist_m, item.id + ' snap dist_m');
+      } else {
+        assert.strictEqual(yres.snapshot.category, '', item.id + ' negative control clears category');
+        assert.strictEqual(yres.snapshot.dist_m, -1, item.id + ' negative control clears dist_m');
+      }
+    }
+
+    // 2-frame debounce in Yanosik stream mode (single_shot: false)
+    const yanIns = path.join(wazeProbe.YANOSIK_FIXTURES_DIR, 'inspekcja.JPG');
+    const y1 = await worker.probeYanosikImage(yanIns, { ts_ms: 50000, single_shot: false, reset: true });
+    assert.strictEqual(y1.raw_popup.valid, true);
+    assert.strictEqual(y1.snapshot.category, '', '1st Yanosik stream frame waits for 2-frame agree');
+    const y2 = await worker.probeYanosikImage(yanIns, { ts_ms: 50250, single_shot: false, reset: false });
+    assert.strictEqual(y2.snapshot.category, 'inspection', '2nd Yanosik stream frame commits category');
+    assert.strictEqual(y2.snapshot.dist_m, 300, '2nd Yanosik stream frame commits dist_m');
+
+    // Also test a synthetic non-CarPlay frame (BMW menu) -> carplay_visible=false, popup_visible=false
+    const darkYan = Buffer.alloc(1264 * 160 * 3, 18);
+    const darkDock = Buffer.alloc(160 * 720 * 3, 18);
+    const yMenu = await worker.probeYanosikFrame({
+      ts_ms: 51000, yw: 1264, yh: 160, dw: 160, dh: 720,
+      yanRgb: darkYan, dockRgb: darkDock, single_shot: true, live: true, reset: true,
+    });
+    assert.strictEqual(yMenu.carplay_visible, false, 'uniform non-CarPlay dock must report carplay_visible=false');
+    assert.strictEqual(yMenu.raw_popup.valid, false, 'dark menu frame must report popup_visible=false');
   } finally {
     worker.close();
   }
@@ -1196,6 +1260,7 @@ async function testBenchRunAppWazeSync() {
       mapBezelFeather: 'standard',
       mapBezelFeatherCustomPx: 52,
       _reset_mapBezelFeather: 5,
+      wazeTurnEta: true,
     }));
     worker = childProcess.fork(path.join(ROOT, 'bench', 'run-app.js'), [builtDir, workerDataDir], {
       env: Object.assign({}, process.env, { COCKPIT_PLUS_BENCH: '1' }),
@@ -1241,11 +1306,19 @@ async function testBenchRunAppWazeSync() {
     await waitFor(() => workerReady && Boolean(latestSettingsValues), 8000, 'Expected bench/run-app.js worker initialization');
     assert.strictEqual(latestSettingsValues.mapBezelFeather, 'custom', 'reset=6 must force mapBezelFeather to custom');
     assert.strictEqual(latestSettingsValues.mapBezelFeatherCustomPx, 160, 'reset=6 must force mapBezelFeatherCustomPx to 160');
+    assert.strictEqual(latestSettingsValues.wazeTurnEta, false, 'reset=1 must force wazeTurnEta to false');
+    assert.strictEqual(latestSettingsValues.yanosikAlerts, true, 'reset=1 must force yanosikAlerts to true');
     const savedSettings = JSON.parse(fs.readFileSync(legacySettingsPath, 'utf8'));
     assert.strictEqual(savedSettings.mapBezelFeather, 'custom');
     assert.strictEqual(savedSettings.mapBezelFeatherCustomPx, 160);
     assert.strictEqual(savedSettings._reset_mapBezelFeather, 6);
     assert.strictEqual(savedSettings._reset_mapBezelFeatherCustomPx, 6);
+    assert.strictEqual(savedSettings.wazeTurnEta, false);
+    assert.strictEqual(savedSettings.yanosikAlerts, true);
+    assert.strictEqual(savedSettings._reset_wazeTurnEta, 1);
+    assert.strictEqual(savedSettings._reset_yanosikAlerts, 1);
+    worker.send({ t: 'vision_mode', mode: 'waze' });
+    await waitFor(() => latestSettingsValues && latestSettingsValues.wazeTurnEta === true && latestSettingsValues.yanosikAlerts === false, 3000, 'Switching bench worker to waze vision mode failed');
     await new Promise((r) => setTimeout(r, 500));
     worker.send({ t: 'signals', mode: 'manual', values: { speed: 62, rpm: 1850, gear: 5, stage: 'D', program: 'D', navActive: true, navSource: 'someip' } });
     await new Promise((r) => setTimeout(r, 300));
@@ -1274,6 +1347,211 @@ async function testBenchRunAppWazeSync() {
   }
 }
 
+async function testBenchRunAppYanosikSync() {
+  const uiHtml = fs.readFileSync(path.join(ROOT, 'bench', 'ui.html'), 'utf8');
+  const scriptMatch = uiHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'Expected <script> block in bench/ui.html');
+  new vm.Script(scriptMatch[1], { filename: 'bench/ui.html' });
+  ['yanosikFileInput', 'yanosikFixtureBtns', '/yanosik/fixture', '/yanosik/frame', '/vision-mode'].forEach((tok) => {
+    assert.ok(uiHtml.includes(tok), 'Expected Yanosik UI token in bench/ui.html: ' + tok);
+  });
+
+  const wazeProbe = require(path.join(ROOT, 'bench', 'waze_probe_host'));
+  const builtDir = path.join(ROOT, 'dist', 'id7_cockpit_plus');
+  assert.ok(fs.existsSync(path.join(builtDir, 'source', 'javascript', 'app.js')), 'Expected built dist/id7_cockpit_plus bundle');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-yanosik-sim-'));
+  const dataDir = path.join(tmpDir, 'data');
+  const ipcSock = path.join(tmpDir, 'bench-ipc.sock');
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const srv = childProcess.spawn(process.execPath, [path.join(ROOT, 'bench', 'server.js')], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, {
+      PORT: '0',
+      BENCH_SKIP_BUILD: '1',
+      BENCH_STAGE_DIR: builtDir,
+      BENCH_DATA_DIR: dataDir,
+      BENCH_SOCK: ipcSock,
+    }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let listenPort = 0;
+  let outBuf = '';
+  let stderrText = '';
+  let lastYanosikDiag = null;
+  let exited = false;
+  const scanLine = (line) => {
+    const pm = line.match(/bench listening at http:\/\/127\.0\.0\.1:(\d+)/);
+    if (pm) listenPort = Number(pm[1]);
+    const ym = line.match(/yanosik_diag:\s*(\{.*\})/);
+    if (ym) { try { lastYanosikDiag = JSON.parse(ym[1]); } catch (e) {} }
+  };
+  srv.stdout.on('data', (chunk) => {
+    outBuf += chunk.toString('utf8');
+    let nl;
+    while ((nl = outBuf.indexOf('\n')) >= 0) {
+      scanLine(outBuf.slice(0, nl));
+      outBuf = outBuf.slice(nl + 1);
+    }
+  });
+  srv.stderr.on('data', (chunk) => { stderrText += chunk.toString('utf8'); });
+  srv.on('exit', () => { exited = true; });
+
+  const reqHttp = (method, reqPath, body, headers) => new Promise((resolve, reject) => {
+    const r = http.request({
+      host: '127.0.0.1',
+      port: listenPort,
+      path: reqPath,
+      method,
+      headers: headers || {},
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (d) => chunks.push(d));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks),
+      }));
+    });
+    r.on('error', reject);
+    if (body) r.write(body);
+    r.end();
+  });
+
+  const waitFor = async (pred, timeoutMs, msg) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (exited) throw new Error('bench/server.js exited prematurely: ' + stderrText);
+      if (await pred()) return;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    throw new Error(msg + ' (port=' + listenPort + ', diag=' + JSON.stringify(lastYanosikDiag) + ', stderr=' + stderrText + ')');
+  };
+
+  try {
+    await waitFor(async () => {
+      if (listenPort <= 0) return false;
+      try {
+        const stRes = await reqHttp('GET', '/state');
+        if (stRes.status !== 200) return false;
+        const st = JSON.parse(stRes.body.toString('utf8'));
+        return st.running === true && st.layerCount > 0;
+      } catch (e) {
+        return false;
+      }
+    }, 10000, 'Expected bench/server.js startup and running Cockpit+ worker');
+
+    // 1. Fixture list + image serving (JPEG + sibling PNG negative control + traversal guard)
+    const fxRes = await reqHttp('GET', '/yanosik/fixtures');
+    assert.strictEqual(fxRes.status, 200);
+    const fxJson = JSON.parse(fxRes.body.toString('utf8'));
+    assert.strictEqual(fxJson.fixtures.length, 10);
+
+    const jpgRes = await reqHttp('GET', '/yanosik/fixture-img/yanosik_inspekcja_300m');
+    assert.strictEqual(jpgRes.status, 200);
+    assert.strictEqual(jpgRes.headers['content-type'], 'image/jpeg');
+    assert.strictEqual(jpgRes.body[0], 0xff);
+    assert.strictEqual(jpgRes.body[1], 0xd8);
+
+    const pngNegRes = await reqHttp('GET', '/yanosik/fixture-img/neg_gmaps_green_eta');
+    assert.strictEqual(pngNegRes.status, 200);
+    assert.strictEqual(pngNegRes.headers['content-type'], 'image/png');
+    assert.strictEqual(pngNegRes.body.slice(0, 4).toString('hex'), '89504e47');
+
+    const badRes = await reqHttp('GET', '/yanosik/fixture-img/' + encodeURIComponent('../package.json'));
+    assert.strictEqual(badRes.status, 404);
+
+    // 2. Switch out of demo telemetry into manual signals and enable Yanosik vision mode
+    const sigRes = await reqHttp(
+      'POST',
+      '/signals',
+      JSON.stringify({
+        mode: 'manual',
+        values: { speed: 62, rpm: 1850, gear: 5, stage: 'D', program: 'D', navActive: true, navSource: 'someip' },
+      }),
+      { 'content-type': 'application/json' }
+    );
+    assert.strictEqual(sigRes.status, 204);
+    const vmRes = await reqHttp('POST', '/vision-mode', JSON.stringify({ mode: 'yanosik' }), { 'content-type': 'application/json' });
+    assert.strictEqual(vmRes.status, 204);
+    const visionModeFile = path.join(dataDir, 'ipc', 'cockpit-vision-mode');
+    await waitFor(
+      () => fs.existsSync(visionModeFile) && fs.readFileSync(visionModeFile, 'utf8').trim() === 'yanosik' && lastYanosikDiag !== null,
+      5000,
+      'Expected vision mode file to switch to yanosik and YanosikTracker diag to emit'
+    );
+
+    // 3. Submit Yanosik CarPlay PNG fixture through C++ probe -> yanosik_alert.json -> rendered panel bar layer
+    const fotoradarRes = await reqHttp('POST', '/yanosik/fixture', JSON.stringify({ id: 'yanosik_fotoradar_na_swiatlach_650m_night' }), { 'content-type': 'application/json' });
+    assert.strictEqual(fotoradarRes.status, 200);
+    const fotoJson = JSON.parse(fotoradarRes.body.toString('utf8'));
+    assert.strictEqual(fotoJson.raw_popup.category, 'speed_camera');
+    assert.strictEqual(fotoJson.raw_popup.dist_m, 650);
+    assert.strictEqual(fotoJson.carplay_visible, true);
+
+    await waitFor(async () => {
+      if (!lastYanosikDiag || !lastYanosikDiag.active || lastYanosikDiag.category !== 'speed_camera') return false;
+      const stRes = await reqHttp('GET', '/state');
+      const st = JSON.parse(stRes.body.toString('utf8'));
+      return Array.isArray(st.layers) && st.layers.some((l) => l.target === 'panel' && l.z === 16 && l.visible);
+    }, 5000, 'Expected Yanosik fixture to trigger active panel Alert_Bar layer (z=16)');
+
+    // 4. Upload raw JPEG screenshots via POST /yanosik/frame (inspection 300 m + unmarked_police 2.9 km)
+    const insBytes = fs.readFileSync(path.join(wazeProbe.YANOSIK_FIXTURES_DIR, 'inspekcja.JPG'));
+    const upRes = await reqHttp('POST', '/yanosik/frame?single_shot=1&live=1&reset=1&label=test_upload', insBytes, { 'content-type': 'image/jpeg' });
+    assert.strictEqual(upRes.status, 200);
+    const upJson = JSON.parse(upRes.body.toString('utf8'));
+    assert.strictEqual(upJson.raw_popup.category, 'inspection');
+    assert.strictEqual(upJson.raw_popup.dist_m, 300);
+    await waitFor(() => lastYanosikDiag && lastYanosikDiag.category === 'inspection', 3000, 'Expected custom JPEG upload to update YanosikTracker category');
+
+    const nieRes = await reqHttp('POST', '/yanosik/fixture', JSON.stringify({ id: 'yanosik_nieoznakowani_2_9km' }), { 'content-type': 'application/json' });
+    assert.strictEqual(nieRes.status, 200);
+    const nieJson = JSON.parse(nieRes.body.toString('utf8'));
+    assert.strictEqual(nieJson.raw_popup.category, 'unmarked_police');
+    assert.strictEqual(nieJson.raw_popup.dist_m, 2900);
+    assert.strictEqual(nieJson.raw_popup.icon_color, 6);
+    await waitFor(() => lastYanosikDiag && lastYanosikDiag.category === 'unmarked_police' && lastYanosikDiag.distM === 2900, 3000, 'Expected nieoznakowani.JPG to update YanosikTracker to unmarked_police 2900 m');
+
+    const accRes = await reqHttp('POST', '/yanosik/fixture', JSON.stringify({ id: 'yanosik_wypadek_450m_sim' }), { 'content-type': 'application/json' });
+    assert.strictEqual(accRes.status, 200);
+    const accJson = JSON.parse(accRes.body.toString('utf8'));
+    assert.strictEqual(accJson.raw_popup.category, 'accident');
+    assert.strictEqual(accJson.raw_popup.dist_m, 450);
+    assert.strictEqual(accJson.raw_popup.icon_color, 5);
+    await waitFor(() => lastYanosikDiag && lastYanosikDiag.category === 'accident' && lastYanosikDiag.distM === 450, 3000, 'Expected wypadek_sim.png to update YanosikTracker to accident 450 m');
+
+    // 5. Submit binary RGBA crop via POST /yanosik/frame (matching browser video/canvas upload path)
+    const darkRgba = Buffer.alloc((1264 * 160 + 160 * 720) * 4, 18);
+    const binRes = await reqHttp('POST', '/yanosik/frame?yw=1264&yh=160&dw=160&dh=720&fmt=rgba&single_shot=1&live=1&reset=1', darkRgba, { 'content-type': 'application/octet-stream' });
+    assert.strictEqual(binRes.status, 200);
+    const binJson = JSON.parse(binRes.body.toString('utf8'));
+    assert.strictEqual(binJson.carplay_visible, false);
+    assert.strictEqual(binJson.raw_popup.valid, false);
+
+    // 6. Clear Yanosik -> drops active alert and hides z=16 panel bar
+    const clrRes = await reqHttp('POST', '/yanosik/clear');
+    assert.strictEqual(clrRes.status, 200);
+    await waitFor(async () => {
+      if (!lastYanosikDiag || lastYanosikDiag.active || lastYanosikDiag.reason !== 'carplay_disconnected') return false;
+      const stRes = await reqHttp('GET', '/state');
+      const st = JSON.parse(stRes.body.toString('utf8'));
+      return !st.layers.some((l) => l.target === 'panel' && l.z === 16 && l.visible);
+    }, 3000, 'Expected /yanosik/clear to withdraw alert and hide z=16 layer');
+  } finally {
+    if (!exited) {
+      try { srv.kill('SIGTERM'); } catch (e) {}
+      await new Promise((r) => setTimeout(r, 200));
+      if (!exited) {
+        try { srv.kill('SIGKILL'); } catch (e) {}
+      }
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const tests = [
     testBuildCockpitProfileDisablesPodsOnly,
@@ -1288,7 +1566,8 @@ async function main() {
     testFullviewUpstreamPatcherAndExtraCatalog,
     testSimplifiedChineseLocaleAndPackage,
     testBenchWazeVisionExtractorAndFixtures,
-    testBenchRunAppWazeSync
+    testBenchRunAppWazeSync,
+    testBenchRunAppYanosikSync
   ];
   for (const fn of tests) {
     await fn();

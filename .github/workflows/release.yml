@@ -67,6 +67,7 @@ jobs:
         env:
           REQUIRE_DIST: "1"
         run: |
+          npm ci
           node test/run_tests.js
           node test/fullview_companion_test.js
 

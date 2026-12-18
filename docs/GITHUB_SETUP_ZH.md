@@ -9,8 +9,8 @@
 
 无需再购买或依赖国内商家打包的付费闭源全屏地图！在 GitHub **`Actions`** 点击发布后，云端会在 Ubuntu 18.04 Docker 编译环境里从开源上游源码自动编译并发布整套 MGU 组件：
 
-1. **`cluster-render` (`2.9.11`，上游源码 `0.9.4`)**：基于 `robertnisipeanu/idrive-apps`（MPL-2.0/GPL-3.0），已打入 `1632x720` 全屏纹理上限补丁，负责集群 `0x203` + `0x100` + HUD `0x323` 分层合成。Cockpit+ 保留自己的发布版本号以确保已安装版本可正常升级。
-2. **`waze-on-cluster` (`2.9.9`，上游源码 `0.15.2`)**：基于 `robertnisipeanu/idrive-apps`（GPL-3.0），默认启用 **`1632x720` FullView 清晰度 + `--res 1632x720` + 居中 `--safe 560x500+536+110`**（CarPlay 高德 / 百度 / Apple 地图 / Google 地图 / Android Auto），并包含 Waze 转向卡/ETA 提取器诊断。
+1. **`cluster-render` (`2.9.12`，上游源码 `0.9.4`)**：基于 `robertnisipeanu/idrive-apps`（MPL-2.0/GPL-3.0），已打入 `1632x720` 全屏纹理上限补丁，负责集群 `0x203` + `0x100` + HUD `0x323` 分层合成。Cockpit+ 保留自己的发布版本号以确保已安装版本可正常升级。
+2. **`waze-on-cluster` (`2.9.10`，上游源码 `0.15.2`)**：基于 `robertnisipeanu/idrive-apps`（GPL-3.0），默认启用 **`1632x720` FullView 清晰度 + `--res 1632x720` + 居中 `--safe 560x500+536+110`**（CarPlay 高德 / 百度 / Apple 地图 / Google 地图 / Android Auto），并包含 Waze 转向卡/ETA 与 Yanosik 警报提取器诊断。
 3. **`robertn_waze_cluster` (`0.6.18`，上游源码 `0.7.0`)**：车机上的《Maps on cluster》控制面板，用来一键激活/查看 CarPlay/Android Auto 内存补丁、开关 HUD 地图与查看日志。
 4. **`mgu-render` (`0.6.26`，可选组件)**：源自 `robertnisipeanu/mgu-store`（`idrive7-renderd` / `mgu-renderd` 最新开源上游），供其它 60fps OpenGL ES 2 仪表应用共用。
 5. **`cockpit-fullview` (`1.1.0`)**：兼容保留了旧付费版 `waze-on-cluster 2.x` 的车辆（自动切换无 C++ 小窗的 `ID7-cockpit` 配置）；检测到基于上游 `0.15.2` 的开源版本时会自动静默跳过。
@@ -53,7 +53,7 @@
 ## 五、在车机 MGU Store 一键安装全套组件
 
 1. 车机连上热点 -> 打开 **MGU Store -> Sources -> 添加 Releases 源**：`Hyperionism/idrive7-cockpit-plus`。
-2. 直接安装 **`Cockpit+` (`id7_cockpit_plus`)**：MGU Store 会自动按顺序拉取安装 `cluster-render`、`waze-on-cluster`、`cockpit-fullview` 和 `Cockpit+`。
-3. 建议顺便安装同目录里的 **`Maps on cluster` (`robertn_waze_cluster`)**（用于确认/激活 CarPlay & Android Auto 内存补丁与切换 HUD 地图）；如有需要其它 60fps 仪表也可再装 **`mgu-render`**。
+2. 直接安装 **`Cockpit+` (`id7_cockpit_plus`)**：MGU Store 会自动按顺序拉取安装 `cluster-render`、`waze-on-cluster`、`robertn_waze_cluster`（《Maps on cluster》控制面板与日志页面）、`cockpit-fullview` 和 `Cockpit+`。
+3. 如有需要其它 60fps 仪表也可再装 **`mgu-render`**。
 4. 安装完毕后长按音量旋钮 ~30 秒重启一次主机。
 5. 车机开启后如想切换地图模式（`1632x720 全屏` / `1088x480 居中` / `关闭`）或仪表表圈角淡出遮罩，直接在 iDrive 进入 **`Cockpit+ -> Cluster -> Nav & Speed Positions / Trigger...`** 即可实时调整。

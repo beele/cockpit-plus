@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <queue>
 #include <sstream>
 
@@ -1530,6 +1531,349 @@ void parse_waze_eta_remaining(const std::string &raw, int *remain_sec_out, int *
     if (remain_m_out) *remain_m_out = remain_m;
 }
 
+/* ---- Yanosik (iPhone / CarPlay) popup text helpers ---------------------------------- */
+
+/* Normalized rows are capped so the edit-distance work per frame stays bounded. */
+static constexpr int kYanosikMaxTextLen = 96;
+static constexpr size_t kYanosikMaxInputBytes = 512;
+
+/* Native mirror of YANOSIK_CATEGORIES in apps/id7_cockpit_plus/yanosik_catalog.js (the source
+ * of truth: keep titles, order and colors in sync). Titles are UTF-8; the literals are split
+ * after every hex escape so a following letter is never read as another hex digit. */
+struct YanosikCategoryDef {
+    const char *category;
+    int icon_color;
+    const char *titles[4];   /* nullptr-terminated */
+};
+
+static const YanosikCategoryDef kYanosikCategories[] = {
+    {"speed_camera", YANOSIK_COLOR_YELLOW,
+     {"Fotoradar", "Fotoradar na \xC5\x9B" "wiat\xC5\x82" "ach" /* Fotoradar na światłach */,
+      "Fotoradar mobilny", nullptr}},
+    {"section_control", YANOSIK_COLOR_YELLOW,
+     {"Odcinkowy pomiar pr\xC4\x99" "dko\xC5\x9B" "ci" /* Odcinkowy pomiar prędkości */,
+      nullptr, nullptr, nullptr}},
+    {"speed_check", YANOSIK_COLOR_BLUE,
+     {"Kontrola", "Kontrola pr\xC4\x99" "dko\xC5\x9B" "ci" /* Kontrola prędkości */, nullptr, nullptr}},
+    {"police", YANOSIK_COLOR_BLUE, {"Policja", "Patrol policji", nullptr, nullptr}},
+    {"unmarked_police", YANOSIK_COLOR_WHITE,
+     {"Nieoznakowany radiow\xC3\xB3" "z" /* Nieoznakowany radiowóz */, "Nieoznakowani", nullptr, nullptr}},
+    {"inspection", YANOSIK_COLOR_GREEN,
+     {"Inspekcja", "Inspekcja Transportu Drogowego", nullptr, nullptr}},
+    {"stopped_vehicle", YANOSIK_COLOR_ORANGE, {"Zatrzymany pojazd", nullptr, nullptr, nullptr}},
+    {"accident", YANOSIK_COLOR_RED, {"Wypadek", nullptr, nullptr, nullptr}},
+    {"roadworks", YANOSIK_COLOR_ORANGE, {"Roboty drogowe", nullptr, nullptr, nullptr}},
+    {"traffic_jam", YANOSIK_COLOR_RED, {"Korek", nullptr, nullptr, nullptr}},
+    {"hazard", YANOSIK_COLOR_ORANGE,
+     {"Utrudnienie", "Niebezpiecze\xC5\x84" "stwo" /* Niebezpieczeństwo */, "Przeszkoda", nullptr}},
+    {"other", YANOSIK_COLOR_UNKNOWN, {nullptr, nullptr, nullptr, nullptr}},
+};
+
+static bool yanosik_is_space(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+static bool yanosik_is_ascii_letter(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static bool yanosik_is_digit(unsigned char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+/* Lowercase ASCII base letter of a two-byte UTF-8 Polish letter (b0 b1), or 0 when b0 b1 is
+ * not one of ĄąĆćĘęŁłŃńÓóŚśŹźŻż. Continuation bytes (0x80..0xBF) never match as b0. */
+static char yanosik_polish_base(unsigned char b0, unsigned char b1)
+{
+    switch (b0) {
+    case 0xC3:
+        if (b1 == 0x93 || b1 == 0xB3) return 'o';   /* Ó ó */
+        break;
+    case 0xC4:
+        switch (b1) {
+        case 0x84: case 0x85: return 'a';   /* Ą ą */
+        case 0x86: case 0x87: return 'c';   /* Ć ć */
+        case 0x98: case 0x99: return 'e';   /* Ę ę */
+        default: break;
+        }
+        break;
+    case 0xC5:
+        switch (b1) {
+        case 0x81: case 0x82: return 'l';   /* Ł ł */
+        case 0x83: case 0x84: return 'n';   /* Ń ń */
+        case 0x9A: case 0x9B: return 's';   /* Ś ś */
+        case 0xB9: case 0xBA: return 'z';   /* Ź ź */
+        case 0xBB: case 0xBC: return 'z';   /* Ż ż */
+        default: break;
+        }
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+std::string yanosik_normalize_title(const std::string &utf8)
+{
+    const size_t n = std::min(utf8.size(), kYanosikMaxInputBytes);
+    const size_t cap = (size_t)kYanosikMaxTextLen;
+    std::string out;
+    out.reserve(std::min(n, cap));
+    bool pending_space = false;
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)utf8[i];
+        char emit = 0;
+        if (c < 0x80) {
+            if (yanosik_is_space(c)) {
+                pending_space = true;
+                continue;
+            }
+            if (c < 0x20 || c == 0x7F) continue;   /* control bytes */
+            emit = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
+        } else {
+            const unsigned char c1 = i + 1 < n ? (unsigned char)utf8[i + 1] : 0;
+            if (c == 0xC2 && c1 == 0xA0) {   /* no-break space */
+                pending_space = true;
+                i++;
+                continue;
+            }
+            emit = yanosik_polish_base(c, c1);
+            if (!emit) continue;   /* emoji, arrows and other non-ASCII bytes are dropped */
+            i++;
+        }
+        const size_t need = (pending_space && !out.empty()) ? 2 : 1;
+        if (out.size() + need > cap) break;
+        if (need == 2) out.push_back(' ');
+        pending_space = false;
+        out.push_back(emit);
+    }
+    return out;
+}
+
+const std::vector<YanosikDictEntry> &yanosik_dictionary()
+{
+    static const std::vector<YanosikDictEntry> dict = []() {
+        std::vector<YanosikDictEntry> v;
+        for (const YanosikCategoryDef &def : kYanosikCategories) {
+            for (const char *title : def.titles) {
+                if (!title) break;
+                YanosikDictEntry e;
+                e.category = def.category;
+                e.title = title;
+                e.title_norm = yanosik_normalize_title(e.title);
+                e.icon_color = def.icon_color;
+                v.push_back(e);
+            }
+        }
+        return v;
+    }();
+    return dict;
+}
+
+/* Levenshtein distance between a[0..na) and b[0..nb), two-row DP on stack buffers. Returns
+ * limit + 1 as soon as the distance is known to exceed limit. */
+static int yanosik_edit_distance(const char *a, int na, const char *b, int nb, int limit)
+{
+    na = std::min(na, kYanosikMaxTextLen);
+    nb = std::min(nb, kYanosikMaxTextLen);
+    if (std::abs(na - nb) > limit) return limit + 1;
+    int prev[kYanosikMaxTextLen + 1];
+    int cur[kYanosikMaxTextLen + 1];
+    for (int j = 0; j <= nb; j++) prev[j] = j;
+    for (int i = 1; i <= na; i++) {
+        cur[0] = i;
+        int row_min = cur[0];
+        for (int j = 1; j <= nb; j++) {
+            const int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+            const int v = std::min(std::min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + cost);
+            cur[j] = v;
+            if (v < row_min) row_min = v;
+        }
+        if (row_min > limit) return limit + 1;
+        std::memcpy(prev, cur, sizeof(int) * (size_t)(nb + 1));
+    }
+    return std::min(prev[nb], limit + 1);
+}
+
+/* Smallest Levenshtein distance between pat and any substring of txt (semi-global DP: the
+ * match may start and end anywhere in txt). */
+static int yanosik_substring_distance(const char *pat, int np, const char *txt, int nt)
+{
+    np = std::min(np, kYanosikMaxTextLen);
+    nt = std::min(nt, kYanosikMaxTextLen);
+    int prev[kYanosikMaxTextLen + 1];
+    int cur[kYanosikMaxTextLen + 1];
+    for (int j = 0; j <= nt; j++) prev[j] = 0;
+    for (int i = 1; i <= np; i++) {
+        cur[0] = i;
+        for (int j = 1; j <= nt; j++) {
+            const int cost = pat[i - 1] == txt[j - 1] ? 0 : 1;
+            cur[j] = std::min(std::min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + cost);
+        }
+        std::memcpy(prev, cur, sizeof(int) * (size_t)(nt + 1));
+    }
+    int best = np;
+    for (int j = 0; j <= nt; j++) best = std::min(best, prev[j]);
+    return best;
+}
+
+std::string yanosik_match_category_by_title(const std::string &title)
+{
+    const std::string norm = yanosik_normalize_title(title);
+    if (norm.empty()) return std::string();
+    const int nt = (int)norm.size();
+    const YanosikDictEntry *best = nullptr;
+    int best_len = 0;
+    for (const YanosikDictEntry &e : yanosik_dictionary()) {
+        const int len = (int)e.title_norm.size();
+        if (len == 0 || len <= best_len) continue;   /* only a strictly longer title can win */
+        const int tol = len / 5;
+        const int prefix = std::min(len, nt);
+        if (yanosik_edit_distance(e.title_norm.data(), len, norm.data(), prefix, tol) <= tol) {
+            best = &e;
+            best_len = len;
+        }
+    }
+    return best ? best->category : std::string();
+}
+
+bool yanosik_detail_is_section_control(const std::string &detail)
+{
+    /* Each keyword may slip by one OCR edit (e.g. 'ł' read as 't': "dtugosc"); the keyword
+     * may sit anywhere in the row ("Ograniczenie: 120 km/hDługość: 3…"). */
+    static const char *const kWords[] = {"ograniczenie", "dlugosc"};
+    const std::string norm = yanosik_normalize_title(detail);
+    if (norm.empty()) return false;
+    for (const char *w : kWords) {
+        const int nw = (int)std::strlen(w);
+        if (yanosik_substring_distance(w, nw, norm.data(), (int)norm.size()) <= 1) return true;
+    }
+    return false;
+}
+
+int yanosik_classify_icon_color(int r, int g, int b)
+{
+    /* Hue bands calibrated on the Event_Icon disks of bench/yanosik_fixtures (median RGB,
+     * hue p5..p95): green inspekcja (38,185,127) 156-157, blue kontrolaPredkosci
+     * (47,111,230) 217-221, orange zatrzymanyPojazd (254,93,0) 20-23, yellow odcinkowyPomiar /
+     * fotoradarNaSwiatlach (248,232,33) 53-58; red from iOS systemRed (255,59,48) ~3; white/
+     * light-grey neutral disk nieoznakowani (~218,218,218). */
+    r = std::max(0, std::min(255, r));
+    g = std::max(0, std::min(255, g));
+    b = std::max(0, std::min(255, b));
+    const int luma = (r * 77 + g * 150 + b * 29) >> 8;
+    const int mx = std::max(r, std::max(g, b));
+    const int mn = std::min(r, std::min(g, b));
+    const int d = mx - mn;
+    if (luma >= 165 && d <= 30) return YANOSIK_COLOR_WHITE;
+    if (mx < 90) return YANOSIK_COLOR_UNKNOWN;                 /* value < ~0.35: too dark */
+    if ((float)d < 0.40f * (float)mx) return YANOSIK_COLOR_UNKNOWN;   /* saturation < 0.40 */
+    float h;
+    if (mx == r) h = 60.0f * (float)(g - b) / (float)d;
+    else if (mx == g) h = 60.0f * ((float)(b - r) / (float)d + 2.0f);
+    else h = 60.0f * ((float)(r - g) / (float)d + 4.0f);
+    if (h < 0.0f) h += 360.0f;
+    if (h < 12.0f || h >= 330.0f) return YANOSIK_COLOR_RED;
+    if (h < 42.0f) return YANOSIK_COLOR_ORANGE;
+    if (h < 72.0f) return YANOSIK_COLOR_YELLOW;
+    if (h >= 80.0f && h < 175.0f) return YANOSIK_COLOR_GREEN;
+    if (h >= 190.0f && h < 255.0f) return YANOSIK_COLOR_BLUE;
+    return YANOSIK_COLOR_UNKNOWN;   /* lime, cyan, purple/magenta gaps: not a Yanosik icon hue */
+}
+
+std::string yanosik_category_from_color(int icon_color)
+{
+    switch (icon_color) {
+    case YANOSIK_COLOR_YELLOW: return "speed_camera";
+    case YANOSIK_COLOR_BLUE: return "speed_check";
+    case YANOSIK_COLOR_GREEN: return "inspection";
+    case YANOSIK_COLOR_ORANGE: return "hazard";
+    case YANOSIK_COLOR_WHITE: return "unmarked_police";
+    default: return std::string();
+    }
+}
+
+bool yanosik_read_distance(const std::string &row_text, int *meters_out)
+{
+    const size_t n = std::min(row_text.size(), kYanosikMaxInputBytes);
+    const auto at = [&](size_t k) -> unsigned char { return k < n ? (unsigned char)row_text[k] : 0; };
+    size_t i = 0;
+    while (i < n && yanosik_is_space(at(i))) i++;
+
+    std::string int_part;
+    while (i < n && yanosik_is_digit(at(i))) {
+        if (int_part.size() >= 4) return false;   /* > 9999 */
+        int_part.push_back((char)at(i));
+        i++;
+    }
+    if (int_part.empty()) return false;
+
+    std::string frac_part;
+    bool has_sep = false;
+    if (at(i) == ',' || at(i) == '.') {
+        if (!yanosik_is_digit(at(i + 1))) return false;   /* "300, m" */
+        has_sep = true;
+        i++;
+        while (i < n && yanosik_is_digit(at(i))) {
+            if (frac_part.size() >= 2) return false;
+            frac_part.push_back((char)at(i));
+            i++;
+        }
+    }
+
+    while (i < n && (at(i) == ' ' || at(i) == '\t')) i++;
+    std::string unit;
+    while (i < n && yanosik_is_ascii_letter(at(i))) {
+        if (unit.size() >= 3) return false;   /* no accepted unit is that long */
+        const unsigned char c = at(i);
+        unit.push_back((c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c);
+        i++;
+    }
+    /* The unit must end the word: a glued Polish letter extends it, and '/' makes a speed. */
+    if (i < n && (yanosik_polish_base(at(i), at(i + 1)) || at(i) == '/')) return false;
+
+    bool km = false;
+    if (unit == "m" || unit == "rn" || unit == "n") km = false;      /* OCR slips of "m" */
+    else if (unit == "km" || unit == "kn") km = true;
+    else return false;                                               /* ft, mi, yd, ... */
+
+    const int whole = std::atoi(int_part.c_str());
+    if (km) {
+        if (int_part.size() > 2 || frac_part.size() > 1) return false;
+        const int tenths = whole * 10 + (has_sep ? (frac_part[0] - '0') : 0);
+        if (tenths < 1 || tenths > 999) return false;               /* 0.1 .. 99.9 km */
+    } else {
+        if (has_sep) return false;                                   /* metres are integers */
+        if (whole < 1 || whole > 9999) return false;
+    }
+
+    std::string token = int_part;
+    if (has_sep) token += "." + frac_part;
+    token += km ? " km" : " m";
+    int meters = -1;
+    if (!parse_waze_distance(token, nullptr, &meters) || meters <= 0) return false;   /* e.g. "05 m" */
+    if (meters_out) *meters_out = meters;
+    return true;
+}
+
+std::string yanosik_format_distance_text(int meters, bool as_km, bool comma)
+{
+    char buf[32];
+    if (!as_km) {
+        if (meters < 1 || meters > 9999) return std::string();
+        std::snprintf(buf, sizeof buf, "%d m", meters);
+        return buf;
+    }
+    if (meters < 100 || meters > 99900 || meters % 100 != 0) return std::string();
+    const int tenths = meters / 100;
+    if (tenths % 10 == 0) std::snprintf(buf, sizeof buf, "%d km", tenths / 10);
+    else std::snprintf(buf, sizeof buf, "%d%c%d km", tenths / 10, comma ? ',' : '.', tenths % 10);
+    return buf;
+}
+
 /* Detect Waze CarPlay numbered roundabout icon: a closed circular ring (which may shade
  * between bright foreground and dim grey arcs) enclosing a single detached digit '1'..'9'. */
 static int detect_numbered_roundabout(const GrayImg &icon_norm, const GrayImg *icon_mid_gray,
@@ -1897,6 +2241,215 @@ std::string classify_waze_icon(const GrayImg &icon_norm, const WazeTemplates &tp
     return is_left ? "sharp_left" : "sharp_right";
 }
 
+/* OCR of one text row (bright glyphs on black, everything outside the row band blanked) into
+ * UTF-8 with Polish letters. This is the street-name reader of the Waze turn card, shared with
+ * the Yanosik popup reader. Returns false when fewer than two glyphs (or under half of them)
+ * matched; on success first_x is the left edge of the first matched glyph and letters the
+ * number of ASCII letters in the result. */
+static bool ocr_text_row(const GrayImg &str_img, int box_th, int split_th, const WazeTemplates &tpls,
+                         std::string *utf_out, int *first_x_out, int *letters_out)
+{
+    std::vector<RoadBox> rboxes = segment_road_boxes(str_img, box_th);
+    split_wide_road_boxes(&rboxes, split_th);
+    if (!rboxes.empty()) {
+        /* Compute baseline bottom (median of tall boxes >= 8px) and baseline-clipped line cap height
+         * so descenders ('J', 'p', 'g', 'q', 'y') never shrink cap_r ratios of other letters. */
+        std::vector<int> bots;
+        for (const RoadBox &rb : rboxes)
+            if (rb.b.h >= 8) bots.push_back(rb.b.y + rb.b.h - 1);
+        int base_y = 0;
+        if (!bots.empty()) {
+            std::nth_element(bots.begin(), bots.begin() + bots.size() / 2, bots.end());
+            base_y = bots[bots.size() / 2];
+        }
+        int line_cap_h = 0;
+        for (const RoadBox &rb : rboxes) {
+            int eh = (base_y > 0 && rb.b.h >= 8)
+                ? std::min(rb.b.h, std::max(1, std::min(rb.b.y + rb.b.h - 1, base_y + 1) - rb.b.y + 1))
+                : rb.b.h;
+            line_cap_h = std::max(line_cap_h, eh);
+        }
+        if (line_cap_h >= 10) {
+            int prev_body_r = -1;
+            int good = 0, total = 0;
+            std::string cand;
+            std::vector<uint8_t> cand_tall;
+            std::vector<char> cand_alt;      /* runner-up of a near tie, else 0 */
+            std::vector<uint8_t> cand_mark;
+            std::vector<uint8_t> cand_desc;  /* reaches clearly below the baseline */
+            std::vector<float> cand_asp;     /* box width / height */
+            int first_x = -1;
+            /* Merge two touching full-height parts of one wide letter ('W' split at a thin joint) */
+            for (size_t ri = 0; ri + 1 < rboxes.size(); ri++) {
+                const Box &a = rboxes[ri].b, &c = rboxes[ri + 1].b;
+                if (c.x > a.x + a.w + 1 || a.h * 10 < line_cap_h * 8 || c.h * 10 < line_cap_h * 8) continue;
+                const int ux0 = std::min(a.x, c.x), uy0 = std::min(a.y, c.y);
+                const int ux1 = std::max(a.x + a.w, c.x + c.w), uy1 = std::max(a.y + a.h, c.y + c.h);
+                if (ux1 - ux0 > line_cap_h * 15 / 10) continue;
+                RoadBox m;
+                m.b = Box{ux0, uy0, ux1 - ux0, uy1 - uy0};
+                m.img = GrayImg(m.b.w, m.b.h, 0);
+                for (const RoadBox *part : {&rboxes[ri], &rboxes[ri + 1]})
+                    for (int yy = 0; yy < part->b.h; yy++)
+                        for (int xx = 0; xx < part->b.w; xx++) {
+                            uint8_t &d = m.img.px[(size_t)(part->b.y - uy0 + yy) * m.b.w + (part->b.x - ux0 + xx)];
+                            d = std::max(d, part->img.px[(size_t)yy * part->b.w + xx]);
+                        }
+                const char *allow_l = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+                float sa = 0.0f, sb = 0.0f, sm = 0.0f;
+                tpls.match_char(rboxes[ri].img, allow_l, &sa, 1.0f);
+                tpls.match_char(rboxes[ri + 1].img, allow_l, &sb, 1.0f);
+                const char mc = tpls.match_char(m.img, allow_l, &sm, 1.0f);
+                if (mc != '?' && sm >= 0.55f && sm >= std::min(sa, sb) + 0.12f && sm >= 0.5f * (sa + sb) + 0.04f) {
+                    rboxes[ri] = std::move(m);
+                    rboxes.erase(rboxes.begin() + ri + 1);
+                }
+            }
+            for (const RoadBox &rb : rboxes) {
+                const Box &bx = rb.b;
+                /* Use X bounds above descender tail for space detection so 'j'/'J' leftward hooks keep word spaces */
+                int body_x0 = bx.x + bx.w - 1, body_x1 = bx.x;
+                int y_cut = base_y > 0 ? std::min(bx.h - 1, std::max(0, base_y - bx.y)) : bx.h - 1;
+                bool found_body_x = false;
+                for (int yy = 0; yy <= y_cut; yy++) {
+                    for (int xx = 0; xx < bx.w; xx++) {
+                        if (rb.img.px[(size_t)yy * bx.w + xx] >= box_th) {
+                            body_x0 = std::min(body_x0, bx.x + xx);
+                            body_x1 = std::max(body_x1, bx.x + xx);
+                            found_body_x = true;
+                        }
+                    }
+                }
+                if (!found_body_x) { body_x0 = bx.x; body_x1 = bx.x + bx.w - 1; }
+                if (prev_body_r >= 0 && body_x0 - prev_body_r > std::max(4, line_cap_h * 26 / 100)) {
+                    cand.push_back(' ');
+                    cand_tall.push_back(0);
+                    cand_alt.push_back(0);
+                    cand_mark.push_back(0);
+                    cand_desc.push_back(0);
+                    cand_asp.push_back(0.0f);
+                }
+                prev_body_r = body_x1 + 1;
+                int eh = (base_y > 0 && bx.h >= 8)
+                    ? std::min(bx.h, std::max(1, std::min(bx.y + bx.h - 1, base_y + 1) - bx.y + 1))
+                    : bx.h;
+                float cap_r = (float)eh / std::max(1, line_cap_h);
+                float sc = 0.0f, sc2 = -1.0f;
+                char ch2 = '?';
+                char ch = tpls.match_char(
+                    rb.img,
+                    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.,-'/",
+                    &sc, cap_r, &ch2, &sc2);
+                if (ch == '.' && base_y > 0 && bx.y + bx.h - 1 >= base_y + 2) ch = ',';
+                total++;
+                const bool below_base = base_y > 0 && bx.y + bx.h - 1 > base_y + std::max(2, line_cap_h * 12 / 100);
+                if (cap_r >= 0.86f && !below_base && looks_like_cap_j(rb.img)) {
+                    ch = 'J';
+                    sc = std::max(sc, 0.60f);
+                    ch2 = '?';
+                }
+                if (sc >= 0.49f && ch != '?') {
+                    cand.push_back(ch);
+                    cand_tall.push_back(cap_r >= 0.86f ? 1 : 0);
+                    /* Near tie (margin < 0.05): keep the runner-up for the context pass below */
+                    cand_alt.push_back((ch2 != '?' && sc2 >= 0.49f && sc - sc2 < 0.05f) ? ch2 : 0);
+                    cand_mark.push_back(rb.mark);
+                    cand_desc.push_back(below_base ? 1 : 0);
+                    cand_asp.push_back((float)bx.w / std::max(1, bx.h));
+                    if (first_x < 0) first_x = bx.x;
+                    good++;
+                }
+            }
+            if (good >= 2 && good * 2 >= total) {
+                auto is_alpha = [](char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                };
+                for (size_t ci = 0; ci < cand.size(); ci++) {
+                    bool prev_a = ci > 0 && is_alpha(cand[ci - 1]);
+                    bool next_a = ci + 1 < cand.size() && is_alpha(cand[ci + 1]);
+                    bool prev_lo = ci > 0 && cand[ci - 1] >= 'a' && cand[ci - 1] <= 'z';
+                    bool prev_up = ci > 0 && cand[ci - 1] >= 'A' && cand[ci - 1] <= 'Z';
+                    bool next_lo = ci + 1 < cand.size() && cand[ci + 1] >= 'a' && cand[ci + 1] <= 'z';
+                    if (cand[ci] == 'I' && (prev_lo || (prev_up && next_lo))) {
+                        cand[ci] = 'l';
+                    } else if (cand[ci] == '0' && (prev_a || next_a)) {
+                        bool cap_pos = cand_tall[ci] || (!prev_a && next_lo) || (prev_up && !next_lo);
+                        cand[ci] = cap_pos ? 'O' : 'o';
+                    } else if (cand[ci] == '1' && (prev_lo || next_lo)) {
+                        cand[ci] = (ci == 0 || cand[ci - 1] == ' ') ? 'I' : 'l';
+                    } else if (cand[ci] == '5' && prev_lo && next_lo) {
+                        cand[ci] = 's';
+                    } else if (cand[ci] == '6' && prev_lo && next_lo) {
+                        cand[ci] = 'o';
+                    }
+                }
+                /* Shape facts the templates cannot see: what reaches below the baseline, and
+                 * how wide a stem letter is. */
+                std::vector<uint8_t> is_l_stroke(cand.size(), 0);   /* 'ł' */
+                for (size_t ci = 0; ci < cand.size(); ci++) {
+                    char &k = cand[ci];
+                    const bool desc = cand_desc[ci] != 0;
+                    if (desc && (k == 'i' || k == 'l' || k == 'I' || k == '1')) k = 'j';
+                    else if (!desc && k == 'j' && cand_tall[ci]) k = 'J';
+                    else if (!desc && k == 'p' && cand_tall[ci]) k = 'P';
+                    else if (k == ',' && !desc) k = '.';
+                    else if (k == '.' && desc) k = ',';
+                    /* A plain 'l' is a thin stem; 'ł' is as tall but about twice as wide */
+                    const bool digit_next = ci + 1 < cand.size() && cand[ci + 1] >= '0' && cand[ci + 1] <= '9';
+                    const bool word_alone = (ci == 0 || cand[ci - 1] == ' ') && (ci + 1 >= cand.size() || cand[ci + 1] == ' ');
+                    if ((k == 'l' || k == 'I') && cand_tall[ci] && cand_asp[ci] >= 0.38f && !digit_next && !word_alone)
+                        is_l_stroke[ci] = 1;
+                    if (k == 'l' && (digit_next || (word_alone && ci == 0))) k = '1';
+                }
+                /* Word-level case: Roman numerals ("Pawła II", "Jana III") and a capital 'I' that
+                 * starts a word before a consonant ("Ignacego"). */
+                for (size_t ws = 0; ws < cand.size();) {
+                    size_t we = ws;
+                    while (we < cand.size() && cand[we] != ' ') we++;
+                    bool roman = ws > 0 && we - ws <= 3;
+                    for (size_t ci = ws; ci < we && roman; ci++)
+                        if (!(cand[ci] == 'l' || cand[ci] == 'I' || cand[ci] == '1') || is_l_stroke[ci]) roman = false;
+                    if (roman) {
+                        for (size_t ci = ws; ci < we; ci++) cand[ci] = 'I';
+                    } else if (we - ws >= 3 && cand[ws] == 'l' && !is_l_stroke[ws]) {
+                        const char n = cand[ws + 1];
+                        if (n >= 'a' && n <= 'z' && !std::strchr("aeiouy", n)) cand[ws] = 'I';
+                    }
+                    ws = we + 1;
+                }
+                /* Near ties only: take the runner-up when Polish letter context clearly prefers it */
+                for (size_t ci = 0; ci < cand.size(); ci++) {
+                    const char alt = cand_alt[ci];
+                    if (!alt) continue;
+                    const char prev = (ci > 0 && cand[ci - 1] != ' ') ? cand[ci - 1] : 0;
+                    const char next = (ci + 1 < cand.size() && cand[ci + 1] != ' ') ? cand[ci + 1] : 0;
+                    const bool word_start = prev == 0;
+                    if (glyph_context_score(prev, alt, next, word_start) >=
+                        glyph_context_score(prev, cand[ci], next, word_start) + 2)
+                        cand[ci] = alt;
+                }
+                while (!cand.empty() && (cand.back() == ' ' || cand.back() == ',')) {
+                    cand.pop_back();
+                    cand_mark.pop_back();
+                }
+                std::string utf;
+                int letters = 0;
+                for (size_t ci = 0; ci < cand.size(); ci++) {
+                    const char k = cand[ci];
+                    if ((k >= 'a' && k <= 'z') || (k >= 'A' && k <= 'Z')) letters++;
+                    if (is_l_stroke[ci] && k != 'I') utf += "\xC5\x82";   /* ł */
+                    else utf += with_polish_mark(k, cand_mark[ci]);
+                }
+                if (utf_out) *utf_out = utf;
+                if (first_x_out) *first_x_out = first_x;
+                if (letters_out) *letters_out = letters;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 TurnCardReading read_waze_turn_card_rgb(const RgbROI &roi, const WazeTemplates &tpls)
 {
     TurnCardReading out;
@@ -2111,203 +2664,13 @@ TurnCardReading read_waze_turn_card_rgb(const RgbROI &roi, const WazeTemplates &
 
         int box_th = std::max(105, std::min(150, band_peak * 55 / 100));
         int split_th = std::max(140, std::min(176, band_peak * 66 / 100));
-        std::vector<RoadBox> rboxes = segment_road_boxes(str_img, box_th);
-        split_wide_road_boxes(&rboxes, split_th);
-        if (!rboxes.empty()) {
-            /* Compute baseline bottom (median of tall boxes >= 8px) and baseline-clipped line cap height
-             * so descenders ('J', 'p', 'g', 'q', 'y') never shrink cap_r ratios of other letters. */
-            std::vector<int> bots;
-            for (const RoadBox &rb : rboxes)
-                if (rb.b.h >= 8) bots.push_back(rb.b.y + rb.b.h - 1);
-            int base_y = 0;
-            if (!bots.empty()) {
-                std::nth_element(bots.begin(), bots.begin() + bots.size() / 2, bots.end());
-                base_y = bots[bots.size() / 2];
-            }
-            int line_cap_h = 0;
-            for (const RoadBox &rb : rboxes) {
-                int eh = (base_y > 0 && rb.b.h >= 8)
-                    ? std::min(rb.b.h, std::max(1, std::min(rb.b.y + rb.b.h - 1, base_y + 1) - rb.b.y + 1))
-                    : rb.b.h;
-                line_cap_h = std::max(line_cap_h, eh);
-            }
-            if (line_cap_h >= 10) {
-                int prev_body_r = -1;
-                int good = 0, total = 0;
-                std::string cand;
-                std::vector<uint8_t> cand_tall;
-                std::vector<char> cand_alt;      /* runner-up of a near tie, else 0 */
-                std::vector<uint8_t> cand_mark;
-                std::vector<uint8_t> cand_desc;  /* reaches clearly below the baseline */
-                std::vector<float> cand_asp;     /* box width / height */
-                int first_x = -1;
-                /* Merge two touching full-height parts of one wide letter ('W' split at a thin joint) */
-                for (size_t ri = 0; ri + 1 < rboxes.size(); ri++) {
-                    const Box &a = rboxes[ri].b, &c = rboxes[ri + 1].b;
-                    if (c.x > a.x + a.w + 1 || a.h * 10 < line_cap_h * 8 || c.h * 10 < line_cap_h * 8) continue;
-                    const int ux0 = std::min(a.x, c.x), uy0 = std::min(a.y, c.y);
-                    const int ux1 = std::max(a.x + a.w, c.x + c.w), uy1 = std::max(a.y + a.h, c.y + c.h);
-                    if (ux1 - ux0 > line_cap_h * 15 / 10) continue;
-                    RoadBox m;
-                    m.b = Box{ux0, uy0, ux1 - ux0, uy1 - uy0};
-                    m.img = GrayImg(m.b.w, m.b.h, 0);
-                    for (const RoadBox *part : {&rboxes[ri], &rboxes[ri + 1]})
-                        for (int yy = 0; yy < part->b.h; yy++)
-                            for (int xx = 0; xx < part->b.w; xx++) {
-                                uint8_t &d = m.img.px[(size_t)(part->b.y - uy0 + yy) * m.b.w + (part->b.x - ux0 + xx)];
-                                d = std::max(d, part->img.px[(size_t)yy * part->b.w + xx]);
-                            }
-                    const char *allow_l = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-                    float sa = 0.0f, sb = 0.0f, sm = 0.0f;
-                    tpls.match_char(rboxes[ri].img, allow_l, &sa, 1.0f);
-                    tpls.match_char(rboxes[ri + 1].img, allow_l, &sb, 1.0f);
-                    const char mc = tpls.match_char(m.img, allow_l, &sm, 1.0f);
-                    if (mc != '?' && sm >= 0.55f && sm >= std::min(sa, sb) + 0.12f && sm >= 0.5f * (sa + sb) + 0.04f) {
-                        rboxes[ri] = std::move(m);
-                        rboxes.erase(rboxes.begin() + ri + 1);
-                    }
-                }
-                for (const RoadBox &rb : rboxes) {
-                    const Box &bx = rb.b;
-                    /* Use X bounds above descender tail for space detection so 'j'/'J' leftward hooks keep word spaces */
-                    int body_x0 = bx.x + bx.w - 1, body_x1 = bx.x;
-                    int y_cut = base_y > 0 ? std::min(bx.h - 1, std::max(0, base_y - bx.y)) : bx.h - 1;
-                    bool found_body_x = false;
-                    for (int yy = 0; yy <= y_cut; yy++) {
-                        for (int xx = 0; xx < bx.w; xx++) {
-                            if (rb.img.px[(size_t)yy * bx.w + xx] >= box_th) {
-                                body_x0 = std::min(body_x0, bx.x + xx);
-                                body_x1 = std::max(body_x1, bx.x + xx);
-                                found_body_x = true;
-                            }
-                        }
-                    }
-                    if (!found_body_x) { body_x0 = bx.x; body_x1 = bx.x + bx.w - 1; }
-                    if (prev_body_r >= 0 && body_x0 - prev_body_r > std::max(4, line_cap_h * 26 / 100)) {
-                        cand.push_back(' ');
-                        cand_tall.push_back(0);
-                        cand_alt.push_back(0);
-                        cand_mark.push_back(0);
-                        cand_desc.push_back(0);
-                        cand_asp.push_back(0.0f);
-                    }
-                    prev_body_r = body_x1 + 1;
-                    int eh = (base_y > 0 && bx.h >= 8)
-                        ? std::min(bx.h, std::max(1, std::min(bx.y + bx.h - 1, base_y + 1) - bx.y + 1))
-                        : bx.h;
-                    float cap_r = (float)eh / std::max(1, line_cap_h);
-                    float sc = 0.0f, sc2 = -1.0f;
-                    char ch2 = '?';
-                    char ch = tpls.match_char(
-                        rb.img,
-                        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.,-'/",
-                        &sc, cap_r, &ch2, &sc2);
-                    if (ch == '.' && base_y > 0 && bx.y + bx.h - 1 >= base_y + 2) ch = ',';
-                    total++;
-                    const bool below_base = base_y > 0 && bx.y + bx.h - 1 > base_y + std::max(2, line_cap_h * 12 / 100);
-                    if (cap_r >= 0.86f && !below_base && looks_like_cap_j(rb.img)) {
-                        ch = 'J';
-                        sc = std::max(sc, 0.60f);
-                        ch2 = '?';
-                    }
-                    if (sc >= 0.49f && ch != '?') {
-                        cand.push_back(ch);
-                        cand_tall.push_back(cap_r >= 0.86f ? 1 : 0);
-                        /* Near tie (margin < 0.05): keep the runner-up for the context pass below */
-                        cand_alt.push_back((ch2 != '?' && sc2 >= 0.49f && sc - sc2 < 0.05f) ? ch2 : 0);
-                        cand_mark.push_back(rb.mark);
-                        cand_desc.push_back(below_base ? 1 : 0);
-                        cand_asp.push_back((float)bx.w / std::max(1, bx.h));
-                        if (first_x < 0) first_x = bx.x;
-                        good++;
-                    }
-                }
-                if (good >= 2 && good * 2 >= total) {
-                    auto is_alpha = [](char c) {
-                        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-                    };
-                    for (size_t ci = 0; ci < cand.size(); ci++) {
-                        bool prev_a = ci > 0 && is_alpha(cand[ci - 1]);
-                        bool next_a = ci + 1 < cand.size() && is_alpha(cand[ci + 1]);
-                        bool prev_lo = ci > 0 && cand[ci - 1] >= 'a' && cand[ci - 1] <= 'z';
-                        bool prev_up = ci > 0 && cand[ci - 1] >= 'A' && cand[ci - 1] <= 'Z';
-                        bool next_lo = ci + 1 < cand.size() && cand[ci + 1] >= 'a' && cand[ci + 1] <= 'z';
-                        if (cand[ci] == 'I' && (prev_lo || (prev_up && next_lo))) {
-                            cand[ci] = 'l';
-                        } else if (cand[ci] == '0' && (prev_a || next_a)) {
-                            bool cap_pos = cand_tall[ci] || (!prev_a && next_lo) || (prev_up && !next_lo);
-                            cand[ci] = cap_pos ? 'O' : 'o';
-                        } else if (cand[ci] == '1' && (prev_lo || next_lo)) {
-                            cand[ci] = (ci == 0 || cand[ci - 1] == ' ') ? 'I' : 'l';
-                        } else if (cand[ci] == '5' && prev_lo && next_lo) {
-                            cand[ci] = 's';
-                        } else if (cand[ci] == '6' && prev_lo && next_lo) {
-                            cand[ci] = 'o';
-                        }
-                    }
-                    /* Shape facts the templates cannot see: what reaches below the baseline, and
-                     * how wide a stem letter is. */
-                    std::vector<uint8_t> is_l_stroke(cand.size(), 0);   /* 'ł' */
-                    for (size_t ci = 0; ci < cand.size(); ci++) {
-                        char &k = cand[ci];
-                        const bool desc = cand_desc[ci] != 0;
-                        if (desc && (k == 'i' || k == 'l' || k == 'I' || k == '1')) k = 'j';
-                        else if (!desc && k == 'j' && cand_tall[ci]) k = 'J';
-                        else if (!desc && k == 'p' && cand_tall[ci]) k = 'P';
-                        else if (k == ',' && !desc) k = '.';
-                        else if (k == '.' && desc) k = ',';
-                        /* A plain 'l' is a thin stem; 'ł' is as tall but about twice as wide */
-                        const bool digit_next = ci + 1 < cand.size() && cand[ci + 1] >= '0' && cand[ci + 1] <= '9';
-                        const bool word_alone = (ci == 0 || cand[ci - 1] == ' ') && (ci + 1 >= cand.size() || cand[ci + 1] == ' ');
-                        if ((k == 'l' || k == 'I') && cand_tall[ci] && cand_asp[ci] >= 0.38f && !digit_next && !word_alone)
-                            is_l_stroke[ci] = 1;
-                        if (k == 'l' && (digit_next || (word_alone && ci == 0))) k = '1';
-                    }
-                    /* Word-level case: Roman numerals ("Pawła II", "Jana III") and a capital 'I' that
-                     * starts a word before a consonant ("Ignacego"). */
-                    for (size_t ws = 0; ws < cand.size();) {
-                        size_t we = ws;
-                        while (we < cand.size() && cand[we] != ' ') we++;
-                        bool roman = ws > 0 && we - ws <= 3;
-                        for (size_t ci = ws; ci < we && roman; ci++)
-                            if (!(cand[ci] == 'l' || cand[ci] == 'I' || cand[ci] == '1') || is_l_stroke[ci]) roman = false;
-                        if (roman) {
-                            for (size_t ci = ws; ci < we; ci++) cand[ci] = 'I';
-                        } else if (we - ws >= 3 && cand[ws] == 'l' && !is_l_stroke[ws]) {
-                            const char n = cand[ws + 1];
-                            if (n >= 'a' && n <= 'z' && !std::strchr("aeiouy", n)) cand[ws] = 'I';
-                        }
-                        ws = we + 1;
-                    }
-                    /* Near ties only: take the runner-up when Polish letter context clearly prefers it */
-                    for (size_t ci = 0; ci < cand.size(); ci++) {
-                        const char alt = cand_alt[ci];
-                        if (!alt) continue;
-                        const char prev = (ci > 0 && cand[ci - 1] != ' ') ? cand[ci - 1] : 0;
-                        const char next = (ci + 1 < cand.size() && cand[ci + 1] != ' ') ? cand[ci + 1] : 0;
-                        const bool word_start = prev == 0;
-                        if (glyph_context_score(prev, alt, next, word_start) >=
-                            glyph_context_score(prev, cand[ci], next, word_start) + 2)
-                            cand[ci] = alt;
-                    }
-                    while (!cand.empty() && (cand.back() == ' ' || cand.back() == ',')) {
-                        cand.pop_back();
-                        cand_mark.pop_back();
-                    }
-                    std::string utf;
-                    int letters = 0;
-                    for (size_t ci = 0; ci < cand.size(); ci++) {
-                        const char k = cand[ci];
-                        if ((k >= 'a' && k <= 'z') || (k >= 'A' && k <= 'Z')) letters++;
-                        if (is_l_stroke[ci] && k != 'I') utf += "\xC5\x82";   /* ł */
-                        else utf += with_polish_mark(k, cand_mark[ci]);
-                    }
-                    /* The street starts at the card's text margin; text that starts further right is
-                     * the lane-arrow row of a card without a street. */
-                    if (first_x <= 60 + shield_r && letters >= 2) road_str = utf;
-                }
-            }
-        }
+        std::string row_utf;
+        int row_first_x = -1, row_letters = 0;
+        /* The street starts at the card's text margin; text that starts further right is
+         * the lane-arrow row of a card without a street. */
+        if (ocr_text_row(str_img, box_th, split_th, tpls, &row_utf, &row_first_x, &row_letters) &&
+            row_first_x <= 60 + shield_r && row_letters >= 2)
+            road_str = row_utf;
     }
 
     out.valid = true;
@@ -2826,6 +3189,438 @@ GeoRouteReading trace_waze_cluster_route(const uint8_t *atlas, int w, int h)
     return out;
 }
 
+/* ---- Yanosik popup reader ----
+ * Popup band crop coordinates (origin = screen (400, 541) on 1920x720). Measured on the five
+ * bench/yanosik_fixtures screenshots scaled to 1920x720: popup ~x 10..1254, y 0..150; app icon
+ * square ~x 58..143; Event_Icon disk centre ~(215, 78), r ~40; text from ~x 288 (title row
+ * ~y 30..78, detail row ~y 82..130); grey button centre ~(1165, 78), r ~43. */
+namespace {
+
+constexpr int kYanIconX0 = 36, kYanIconX1 = 168;
+constexpr int kYanDiskX0 = 150, kYanDiskX1 = 282;
+constexpr int kYanBtnX0 = 1070, kYanBtnX1 = 1252;
+constexpr int kYanAnchorY0 = 12, kYanAnchorY1 = 146;
+constexpr int kYanTextX0 = 280;
+
+inline int yan_luma(const uint8_t *p) { return (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8; }
+inline int yan_chroma(const uint8_t *p)
+{
+    return std::max(p[0], std::max(p[1], p[2])) - std::min(p[0], std::min(p[1], p[2]));
+}
+
+struct YanBlob {
+    int n = 0;
+    int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
+    int w() const { return x1 - x0 + 1; }
+    int h() const { return y1 - y0 + 1; }
+    float cx() const { return 0.5f * (float)(x0 + x1); }
+    float cy() const { return 0.5f * (float)(y0 + y1); }
+    float r() const { return 0.25f * (float)(w() + h()); }
+};
+
+/* Largest 8-connected component of mask pixels inside [x0,x1) x [y0,y1) of the roi;
+ * *pixels_out (optional) receives its pixel offsets (y * roi.w + x). */
+template <typename Pred>
+YanBlob yan_largest_blob(const RgbROI &roi, int x0, int y0, int x1, int y1, Pred pred,
+                         std::vector<int> *pixels_out = nullptr)
+{
+    YanBlob best;
+    x0 = std::max(0, x0);
+    y0 = std::max(0, y0);
+    x1 = std::min(roi.w, x1);
+    y1 = std::min(roi.h, y1);
+    if (x1 <= x0 || y1 <= y0) return best;
+    const int W = x1 - x0, H = y1 - y0;
+    std::vector<uint8_t> mask((size_t)W * H, 0);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            mask[(size_t)y * W + x] = pred(&roi.rgb[((size_t)(y0 + y) * roi.w + (x0 + x)) * 3]) ? 1 : 0;
+    std::vector<int> comp, q;
+    for (int start = 0; start < W * H; start++) {
+        if (mask[start] != 1) continue;
+        YanBlob b;
+        b.x0 = W;
+        b.y0 = H;
+        comp.clear();
+        q.clear();
+        q.push_back(start);
+        mask[start] = 2;
+        for (size_t qi = 0; qi < q.size(); qi++) {
+            const int cur = q[qi];
+            const int cx = cur % W, cy = cur / W;
+            b.n++;
+            b.x0 = std::min(b.x0, cx);
+            b.x1 = std::max(b.x1, cx);
+            b.y0 = std::min(b.y0, cy);
+            b.y1 = std::max(b.y1, cy);
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    const int nx = cx + dx, ny = cy + dy;
+                    if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+                    const int ni = ny * W + nx;
+                    if (mask[ni] == 1) {
+                        mask[ni] = 2;
+                        q.push_back(ni);
+                    }
+                }
+        }
+        if (b.n > best.n) {
+            best = b;
+            if (pixels_out) {
+                pixels_out->clear();
+                for (int p : q) pixels_out->push_back((y0 + p / W) * roi.w + (x0 + p % W));
+            }
+        }
+    }
+    if (best.n > 0) {
+        best.x0 += x0;
+        best.x1 += x0;
+        best.y0 += y0;
+        best.y1 += y0;
+    }
+    return best;
+}
+
+/* Share of mask pixels on the ring r_in..r_out around (cx, cy). */
+template <typename Pred>
+float yan_ring_share(const RgbROI &roi, float cx, float cy, float r_in, float r_out, Pred pred)
+{
+    int hit = 0, tot = 0;
+    const int x0 = std::max(0, (int)(cx - r_out)), x1 = std::min(roi.w - 1, (int)(cx + r_out) + 1);
+    const int y0 = std::max(0, (int)(cy - r_out)), y1 = std::min(roi.h - 1, (int)(cy + r_out) + 1);
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) {
+            const float d = std::sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
+            if (d < r_in || d > r_out) continue;
+            tot++;
+            if (pred(&roi.rgb[((size_t)y * roi.w + x) * 3])) hit++;
+        }
+    return tot > 0 ? (float)hit / (float)tot : 1.0f;
+}
+
+/* A round blob of the given diameter range that fills its circle and stands alone. */
+bool yan_round_blob_ok(const YanBlob &b, int dmin, int dmax, float min_fill)
+{
+    if (b.n <= 0 || b.w() < dmin || b.w() > dmax || b.h() < dmin || b.h() > dmax) return false;
+    if (std::abs(b.w() - b.h()) > std::max(8, b.w() / 6)) return false;
+    const float r = b.r();
+    return (float)b.n >= min_fill * 3.14159265f * r * r;
+}
+
+template <typename Pred>
+bool yan_disk_ok(const RgbROI &roi, const YanBlob &b, Pred pred)
+{
+    return yan_round_blob_ok(b, 62, 100, 0.50f) &&
+           yan_ring_share(roi, b.cx(), b.cy(), b.r() + 5.0f, b.r() + 12.0f, pred) <= 0.08f;
+}
+
+struct YanRowBand {
+    int y0 = 0, y1 = 0;   /* [y0, y1) */
+};
+
+/* One popup text row read into UTF-8; ok=false when the OCR gate failed. */
+struct YanRowText {
+    bool ok = false;
+    std::string utf;
+};
+
+YanRowText yan_read_row(const GrayImg &norm, int x0, int x1, const YanRowBand &band,
+                        const WazeTemplates &tpls)
+{
+    YanRowText out;
+    const int pad = 2;
+    const int y0 = std::max(0, band.y0 - pad), y1 = std::min(norm.h, band.y1 + pad);
+    x0 = std::max(0, x0);
+    x1 = std::min(norm.w, x1);
+    if (x1 - x0 < 8 || y1 - y0 < 10) return out;
+    GrayImg row(x1 - x0, y1 - y0, 0);
+    for (int y = 0; y < row.h; y++)
+        std::memcpy(&row.px[(size_t)y * row.w], &norm.px[(size_t)(y0 + y) * norm.w + x0], (size_t)row.w);
+    int first_x = -1, letters = 0;
+    out.ok = ocr_text_row(row, 140, 168, tpls, &out.utf, &first_x, &letters);
+    return out;
+}
+
+/* Leading distance of a popup row read with the digit bank, like the Waze distance row:
+ * digits (and ',' '.') up to the first space, then the unit letters; reading stops at the
+ * next space. */
+struct YanDistText {
+    bool ok = false;
+    int meters = -1;
+    std::string text;
+    float score = 0.0f;
+};
+
+YanDistText yan_read_distance_row(const GrayImg &norm, int x0, int x1, const YanRowBand &band,
+                                  const WazeTemplates &tpls)
+{
+    YanDistText out;
+    x0 = std::max(0, x0);
+    x1 = std::min(norm.w, x1);
+    const int y0 = std::max(0, band.y0 - 1), y1 = std::min(norm.h, band.y1 + 1);
+    if (x1 - x0 < 8 || y1 - y0 < 10) return out;
+    const std::vector<Box> boxes = segment_line_boxes(norm.px.data(), norm.w, x0, y0, x1, y1, 115, 2, 3);
+    int max_bh = 0;
+    for (const Box &bx : boxes) max_bh = std::max(max_bh, bx.h);
+    if (max_bh < 10) return out;
+    bool seen_space = false;
+    int prev_right = -1, n = 0;
+    float sc_sum = 0.0f;
+    for (const Box &bx : boxes) {
+        if (prev_right >= 0 && bx.x - prev_right > std::max(5, max_bh * 38 / 100)) {
+            if (seen_space) break;   /* the word after the unit */
+            out.text.push_back(' ');
+            seen_space = true;
+        }
+        prev_right = bx.x + bx.w;
+        const float cap_r = (float)bx.h / (float)max_bh;
+        const GrayImg g = extract_normalized_roi(norm, bx.x, bx.y, bx.w, bx.h, true);
+        const char *allow = (!seen_space && cap_r >= 0.45f)
+            ? "0123456789"
+            : (!seen_space ? "0123456789.," : (cap_r < 0.36f ? ".," : "mk"));
+        float sc = 0.0f;
+        const char ch = tpls.match_char(g, allow, &sc, cap_r);
+        if (ch != '?') {
+            out.text.push_back(ch);
+            sc_sum += sc;
+            n++;
+        }
+        if (out.text.size() > 12) break;
+    }
+    out.score = n > 0 ? sc_sum / (float)n : 0.0f;
+    out.ok = n >= 2 && yanosik_read_distance(out.text, &out.meters);
+    return out;
+}
+
+}  // namespace
+
+YanosikPopupReading read_yanosik_popup_rgb(const RgbROI &roi, const WazeTemplates &tpls)
+{
+    YanosikPopupReading out;
+    if (roi.empty() || roi.w < kYanBtnX1 || roi.h < kYanAnchorY1) return out;
+
+    /* 1. Popup background: median luma of the gap between app icon and disk, the gap between
+     * text block and button and the padding above the title. Night popups are near-black, day
+     * popups grey glass over the blurred map. */
+    std::vector<int> bg;
+    for (int y = 25; y < 130; y += 2) {
+        for (int x = 152; x < 166; x += 2) bg.push_back(yan_luma(&roi.rgb[((size_t)y * roi.w + x) * 3]));
+        for (int x = 1090; x < 1112; x += 2) bg.push_back(yan_luma(&roi.rgb[((size_t)y * roi.w + x) * 3]));
+    }
+    for (int y = 10; y < 22; y += 2)
+        for (int x = 300; x < 1000; x += 6) bg.push_back(yan_luma(&roi.rgb[((size_t)y * roi.w + x) * 3]));
+    std::sort(bg.begin(), bg.end());
+    const int bg_l = bg[bg.size() / 2];
+    const int bg_iqr = bg[bg.size() * 3 / 4] - bg[bg.size() / 4];
+    if (bg_l > 160 || bg_iqr > 45) return out;
+    const bool night = bg_l < 55;
+
+    /* 2. Event_Icon: largest disk of one saturated icon hue, falling back to a bright
+     * neutral (white/light-grey) disk as used by Yanosik "Nieoznakowani". */
+    int hist[6] = {0, 0, 0, 0, 0, 0};
+    for (int y = kYanAnchorY0; y < kYanAnchorY1; y++)
+        for (int x = kYanDiskX0; x < kYanDiskX1; x++) {
+            const uint8_t *p = &roi.rgb[((size_t)y * roi.w + x) * 3];
+            const int c = yanosik_classify_icon_color(p[0], p[1], p[2]);
+            if (c >= YANOSIK_COLOR_YELLOW && c <= YANOSIK_COLOR_RED) hist[c]++;
+        }
+    int disk_c = 0;
+    for (int c = 1; c < 6; c++)
+        if (hist[c] > hist[disk_c]) disk_c = c;
+    std::vector<int> disk_px;
+    YanBlob disk;
+    bool disk_found = false;
+    if (disk_c > 0) {
+        auto is_sat = [disk_c](const uint8_t *p) { return yanosik_classify_icon_color(p[0], p[1], p[2]) == disk_c; };
+        disk = yan_largest_blob(roi, kYanDiskX0, kYanAnchorY0, kYanDiskX1, kYanAnchorY1, is_sat, &disk_px);
+        disk_found = yan_disk_ok(roi, disk, is_sat);
+    }
+    if (!disk_found) {
+        auto is_white = [bg_l](const uint8_t *p) {
+            const int l = yan_luma(p);
+            return l >= std::max(165, bg_l + 50) && yan_chroma(p) <= 30;
+        };
+        disk_px.clear();
+        disk = yan_largest_blob(roi, kYanDiskX0, kYanAnchorY0, kYanDiskX1, kYanAnchorY1, is_white, &disk_px);
+        disk_found = yan_disk_ok(roi, disk, is_white);
+    }
+    if (!disk_found) return out;
+
+    /* 3. Round light-grey button with the dark chevron on the right. */
+    auto is_btn = [](const uint8_t *p) { return yan_luma(p) >= 150 && yan_chroma(p) <= 30; };
+    const YanBlob btn = yan_largest_blob(roi, kYanBtnX0, kYanAnchorY0, kYanBtnX1, kYanAnchorY1, is_btn);
+    if (!yan_round_blob_ok(btn, 66, 104, 0.72f)) return out;
+    if (yan_ring_share(roi, btn.cx(), btn.cy(), btn.r() + 5.0f, btn.r() + 12.0f, is_btn) > 0.10f) return out;
+    if (std::fabs(btn.cy() - disk.cy()) > 14.0f) return out;
+
+    /* 4. Yanosik app icon: a neutral rounded square clearly darker or brighter than the popup. */
+    auto is_app = [bg_l](const uint8_t *p) {
+        const int l = yan_luma(p);
+        return std::abs(l - bg_l) >= 45 && (l <= 60 || l >= 200) && yan_chroma(p) <= 30;
+    };
+    const YanBlob app = yan_largest_blob(roi, kYanIconX0, kYanAnchorY0, kYanIconX1, kYanAnchorY1, is_app);
+    if (app.n <= 0 || app.w() < 66 || app.w() > 104 || app.h() < 66 || app.h() > 104 ||
+        std::abs(app.w() - app.h()) > 10 || (float)app.n < 0.55f * (float)(app.w() * app.h()) ||
+        std::fabs(app.cy() - disk.cy()) > 14.0f || disk.x0 - app.x1 < 12)
+        return out;
+
+    /* Icon colour: per-channel median over the disk pixels. */
+    {
+        std::vector<int> ch[3];
+        for (int off : disk_px)
+            for (int k = 0; k < 3; k++) ch[k].push_back(roi.rgb[(size_t)off * 3 + k]);
+        int med[3];
+        for (int k = 0; k < 3; k++) {
+            std::nth_element(ch[k].begin(), ch[k].begin() + ch[k].size() / 2, ch[k].end());
+            med[k] = ch[k][ch[k].size() / 2];
+        }
+        out.icon_color = yanosik_classify_icon_color(med[0], med[1], med[2]);
+    }
+
+    /* 5. Text block between the disk and the button: white glyphs, normalized against the
+     * popup background; coloured pixels (the direction-arrow emoji) are blanked. */
+    const int tx0 = std::max(kYanTextX0, disk.x1 + 14), tx1 = btn.x0 - 10;
+    if (tx1 - tx0 < 120) return out;
+    const int ty0 = 4, ty1 = std::min(roi.h, 148);
+    GrayImg norm(roi.w, roi.h, 0);
+    const int lo = bg_l + 25, span = std::max(60, 235 - lo);
+    /* White text has chroma < ~25 even in JPEG; the glass tint less. */
+    auto is_colour = [](const uint8_t *p) { return yan_chroma(p) > 40 && yan_luma(p) > 70; };
+    for (int y = ty0; y < ty1; y++)
+        for (int x = tx0; x < tx1; x++) {
+            const uint8_t *p = &roi.rgb[((size_t)y * roi.w + x) * 3];
+            if (yan_chroma(p) > 40) continue;
+            const int v = (yan_luma(p) - lo) * 255 / span;
+            norm.px[(size_t)y * roi.w + x] = clamp_u8(v);
+        }
+
+    std::vector<int> row_hits((size_t)roi.h, 0);
+    for (int y = ty0; y < ty1; y++)
+        for (int x = tx0; x < tx1; x++)
+            if (norm.px[(size_t)y * roi.w + x] >= 128) row_hits[y]++;
+    std::vector<YanRowBand> bands;
+    {
+        int s = -1, gap = 0;
+        for (int y = ty0; y <= ty1; y++) {
+            const bool on = y < ty1 && row_hits[y] >= 2;
+            if (on) {
+                if (s < 0) s = y;
+                gap = 0;
+            } else if (s >= 0 && (++gap >= 3 || y == ty1)) {
+                const int e = y - gap + 1;
+                if (e - s >= 12) bands.push_back(YanRowBand{s, e});
+                s = -1;
+                gap = 0;
+            }
+        }
+    }
+    /* Descenders of the title can touch the detail row: split one tall band at its thinnest row
+     * near the middle. */
+    if (bands.size() == 1 && bands[0].y1 - bands[0].y0 >= 70) {
+        const YanRowBand b = bands[0];
+        int cut = -1, best = 1 << 30;
+        for (int y = b.y0 + (b.y1 - b.y0) / 3; y < b.y1 - (b.y1 - b.y0) / 3; y++)
+            if (row_hits[y] < best) { best = row_hits[y]; cut = y; }
+        bands.clear();
+        bands.push_back(YanRowBand{b.y0, cut});
+        bands.push_back(YanRowBand{cut + 1, b.y1});
+    }
+    if (bands.empty()) return out;   /* no text: not a popup */
+
+    out.valid = true;
+    out.night = night;
+    out.layout = 1;
+    if (bands.size() < 2) return out;   /* popup visible, text unreadable */
+
+    /* Title = topmost band; detail = the next one. The detail row ends before the first
+     * coloured blob (the direction-arrow emoji after the distance). */
+    const YanRowBand &tb = bands[0], &db = bands[1];
+    int detail_x1 = tx1;
+    for (int x = tx0, run = 0; x < tx1; x++) {
+        int c = 0;
+        for (int y = db.y0; y < db.y1; y++)
+            if (is_colour(&roi.rgb[((size_t)y * roi.w + x) * 3])) c++;
+        run = c >= 4 ? run + 1 : 0;
+        if (run >= 3) {
+            detail_x1 = std::max(tx0, x - run - 3);
+            break;
+        }
+    }
+    const YanRowText title = yan_read_row(norm, tx0, tx1, tb, tpls);
+    const YanRowText detail = yan_read_row(norm, tx0, detail_x1, db, tpls);
+    out.title_raw = title.ok ? title.utf : std::string();
+    out.detail_raw = detail.ok ? detail.utf : std::string();
+
+    /* Distance_First_Layout: the title row is a distance. The digit-bank pass reads it; titles
+     * forced through the digit templates score ~0.41-0.47 on the fixtures against 0.89-0.95 for
+     * real distances, and the letter pass must also see a leading digit unless the score is
+     * clearly high. The letter pass parsing a distance on its own is the fallback. */
+    const YanDistText title_d = yan_read_distance_row(norm, tx0, tx1, tb, tpls);
+    const bool title_digit = title.ok && !title.utf.empty() && title.utf[0] >= '0' && title.utf[0] <= '9';
+    int title_m = -1;
+    if (title_d.ok && title_d.score >= 0.60f && (title_digit || title_d.score >= 0.75f)) {
+        title_m = title_d.meters;
+        out.score = title_d.score;
+    } else if (!(title.ok && yanosik_read_distance(title.utf, &title_m))) {
+        title_m = -1;   /* the letter pass did not read a distance either */
+    }
+    if (title_m > 0) {
+        out.layout = 2;
+        out.dist_m = title_m;
+        if (detail.ok && yanosik_detail_is_section_control(detail.utf)) out.category = "section_control";
+        else if (detail.ok) out.category = yanosik_match_category_by_title(detail.utf);
+        if (out.category.empty()) out.category = yanosik_category_from_color(out.icon_color);
+        if (out.category.empty()) out.category = "other";
+        return out;
+    }
+
+    /* Standard_Layout: event title + distance in the detail row (arrow emoji cut off). */
+    const YanDistText detail_d = yan_read_distance_row(norm, tx0, detail_x1, db, tpls);
+    int detail_m = -1;
+    if (detail_d.ok) {
+        out.dist_m = detail_d.meters;
+        out.score = detail_d.score;
+    } else if (detail.ok && yanosik_read_distance(detail.utf, &detail_m)) out.dist_m = detail_m;
+    if (!title.ok) return out;   /* unreadable title: category unknown, the debounce holds */
+    out.category = yanosik_match_category_by_title(title.utf);
+    if (out.category.empty()) out.category = yanosik_category_from_color(out.icon_color);   /* Req 5.5 */
+    if (out.category.empty()) out.category = "other";                                       /* Req 5.6 */
+    return out;
+}
+
+bool yanosik_carplay_visible_rgb(const RgbROI &dock)
+{
+    if (dock.empty() || dock.w < 150 || dock.h < 600) return false;
+    auto at = [&](int x, int y) { return &dock.rgb[((size_t)y * dock.w + x) * 3]; };
+    /* Dark (or dark translucent) dock column below the status bar. */
+    std::vector<int> l;
+    for (int y = 90; y < 600; y += 3)
+        for (int x = 15; x < 135; x += 3) l.push_back(yan_luma(at(x, y)));
+    std::nth_element(l.begin(), l.begin() + l.size() / 2, l.end());
+    if (l[l.size() / 2] > 120) return false;
+    /* White status-bar clock (and signal bars) at the top of the dock. */
+    int clock = 0, cx0 = dock.w, cx1 = -1;
+    for (int y = 15; y < 95; y++)
+        for (int x = 8; x < 150; x++) {
+            const uint8_t *p = at(x, y);
+            if (yan_luma(p) >= 200 && yan_chroma(p) <= 40) {
+                clock++;
+                cx0 = std::min(cx0, x);
+                cx1 = std::max(cx1, x);
+            }
+        }
+    if (clock < 60 || clock > 4000 || cx1 - cx0 < 28) return false;
+    /* At least one app icon (saturated or bright tile) in the dock. */
+    int icon = 0;
+    for (int y = 140; y < 560; y += 2)
+        for (int x = 10; x < 150; x += 2) {
+            const uint8_t *p = at(x, y);
+            const int lu = yan_luma(p), c = yan_chroma(p);
+            if ((c >= 80 && lu >= 60) || lu >= 215) icon++;
+        }
+    return icon >= 150;
+}
+
 /* ---- WazeScreenGrab ---- */
 WazeScreenGrab::WazeScreenGrab(std::string fifo_path, int fps, std::string grabber_bin)
     : fifo_path_(std::move(fifo_path)), fps_(fps), bin_path_(std::move(grabber_bin)) {}
@@ -2844,6 +3639,12 @@ void WazeScreenGrab::set_enabled(bool on)
         stop_.store(false);
         th_ = std::thread(&WazeScreenGrab::worker, this);
     }
+}
+
+void WazeScreenGrab::set_crop_mask(bool waze_crops, bool yan_crops)
+{
+    waze_crops_.store(waze_crops);
+    yan_crops_.store(yan_crops);
 }
 
 bool WazeScreenGrab::take(ScreenCropPair *out)
@@ -3040,8 +3841,32 @@ void WazeScreenGrab::worker()
             running_.store(true);
             state_.store(6);
 
-            /* Extract top-left (Turn Card) & bottom-left (ETA Pill) RGB crops */
             ScreenCropPair pair;
+            if (yan_crops_.load()) {
+                /* Yanosik popup band (bottom centre) & CarPlay dock (left column) */
+                auto cut = [&](RgbROI *dst_roi, int x0, int y0, int w, int h) {
+                    *dst_roi = RgbROI(w, h);
+                    for (int y = 0; y < h; y++) {
+                        const uint8_t *src = buf.data() + ((size_t)(y0 + y) * kScreenW + x0) * 4;
+                        uint8_t *dst = dst_roi->rgb.data() + ((size_t)y * w) * 3;
+                        for (int x = 0; x < w; x++) {
+                            dst[x * 3 + 0] = src[x * 4 + 2];
+                            dst[x * 3 + 1] = src[x * 4 + 1];
+                            dst[x * 3 + 2] = src[x * 4 + 0];
+                        }
+                    }
+                };
+                cut(&pair.yan, kYanosikCropX, kYanosikCropY, kYanosikCropW, kYanosikCropH);
+                cut(&pair.dock, 0, 0, kYanosikDockW, kYanosikDockH);
+            }
+            if (!waze_crops_.load()) {
+                std::lock_guard<std::mutex> lock(mu_);
+                latest_ = std::move(pair);
+                has_new_ = true;
+                continue;
+            }
+
+            /* Extract top-left (Turn Card) & bottom-left (ETA Pill) RGB crops */
             pair.top = RgbROI(kCropW, kTopCropH);
             pair.bot = RgbROI(kCropW, kBotCropH);
             for (int y = 0; y < kTopCropH; y++) {
@@ -3101,9 +3926,46 @@ void WazeNavExtractor::set_templates_dir(const std::string &dir)
     if (!dir.empty()) tpls_.load_dir(dir);
 }
 
+void WazeNavExtractor::reset_readings(bool clear_map)
+{
+    snap_.card_visible = false;
+    snap_.route = false;
+    snap_.source.clear();
+    snap_.card = TurnCardReading();
+    snap_.eta = EtaCardReading();
+    pending_card_ = TurnCardReading();
+    card_agree_ = 0;
+    held_card_ = TurnCardReading();
+    road_vote_.reset();
+    pending_eta_ = EtaCardReading();
+    eta_agree_ = 0;
+    route_confirmed_ = false;
+    route_confirmed_until_ms_ = 0;
+    if (clear_map) {
+        snap_.map_arrow = MapArrowReading();
+        snap_.geo = GeoRouteReading();
+    }
+}
+
+void WazeNavExtractor::suspend(int64_t now_ms)
+{
+    suspended_ = true;
+    reset_readings(true);
+    snap_.ts_ms = now_ms;
+    snap_.capture_state = grab_.state();
+}
+
+void WazeNavExtractor::idle(int64_t now_ms)
+{
+    grab_.set_enabled(false);
+    suspend(now_ms);
+    snap_.capture_frames = capture_frames_;
+    snap_.capture_age_ms = last_grab_ms_ >= 0 ? std::max<int64_t>(0, now_ms - last_grab_ms_) : -1;
+}
+
 void WazeNavExtractor::update_cluster_frame(const uint8_t *atlas, int w, int h, int64_t now_ms)
 {
-    if (!enabled_ || snap_.someip_guided || !snap_.live) return;
+    if (!enabled_ || suspended_ || snap_.someip_guided || !snap_.live) return;
     if (last_map_ms_ >= 0 && now_ms - last_map_ms_ < 200) return;
     last_map_ms_ = now_ms;
     snap_.map_arrow = read_waze_map_arrow(atlas, w, h);
@@ -3120,25 +3982,11 @@ void WazeNavExtractor::tick(bool live, bool someip_guided, int64_t now_ms)
     snap_.capture_frames = capture_frames_;
     snap_.capture_age_ms = last_grab_ms_ >= 0 ? std::max<int64_t>(0, now_ms - last_grab_ms_) : -1;
 
+    suspended_ = false;
+
     if (!enabled_ || !live || someip_guided) {
         grab_.set_enabled(false);
-        snap_.card_visible = false;
-        snap_.route = false;
-        snap_.source.clear();
-        snap_.card = TurnCardReading();
-        snap_.eta = EtaCardReading();
-        pending_card_ = TurnCardReading();
-        card_agree_ = 0;
-        held_card_ = TurnCardReading();
-        road_vote_.reset();
-        pending_eta_ = EtaCardReading();
-        eta_agree_ = 0;
-        route_confirmed_ = false;
-        route_confirmed_until_ms_ = 0;
-        if (!live || someip_guided) {
-            snap_.map_arrow = MapArrowReading();
-            snap_.geo = GeoRouteReading();
-        }
+        reset_readings(!live || someip_guided);
         return;
     }
 
@@ -3323,6 +4171,346 @@ std::string WazeNavExtractor::status_json(int64_t now_ms) const
     WazeNavSnapshot cur = snap_;
     if (cur.ts_ms <= 0) cur.ts_ms = now_ms;
     return serialize_waze_nav_json(cur);
+}
+
+/* ---- YanosikReader ---- */
+namespace {
+constexpr int64_t kYanWithdrawMs = 2000;    /* popup absent while CarPlay is visible (Req 7.6) */
+constexpr int64_t kYanFrameStaleMs = 3000;  /* no analysed frame: CarPlay state unknown */
+}  // namespace
+
+YanosikReader::YanosikReader(WazeScreenGrab *grab, const WazeTemplates *tpls) : grab_(grab), tpls_(tpls) {}
+
+void YanosikReader::reset_debounce()
+{
+    absent_since_ms_ = -1;
+    pending_category_.clear();
+    pending_dist_m_ = -1;
+    agree_ = 0;
+}
+
+void YanosikReader::reset_backoff()
+{
+    offscreen_streak_ = 0;
+    backoff_ = false;
+    next_probe_ms_ = -1;
+    probe_started_ms_ = -1;
+}
+
+void YanosikReader::hide_frame_state()
+{
+    snap_.carplay_visible = false;
+    snap_.popup_visible = false;
+    snap_.layout = 0;
+    snap_.title_raw.clear();
+}
+
+void YanosikReader::set_pause(const char *reason)
+{
+    const std::string r = reason ? reason : "";
+    if (r != snap_.pause_reason) {
+        if (r.empty()) log_info("yanosik: grabbing resumed (was %s)", snap_.pause_reason.c_str());
+        else log_info("yanosik: grabber paused: %s", r.c_str());
+    }
+    snap_.paused = reason != nullptr;
+    snap_.pause_reason = r;
+}
+
+void YanosikReader::clear_state()
+{
+    last_grab_ms_ = -1;
+    reset_debounce();
+    reset_backoff();
+    cockpit_paused_ = false;
+    grab_wanted_ = false;
+    grab_on_ = false;
+    const uint64_t frames = capture_frames_;
+    snap_ = YanosikSnapshot();
+    snap_.capture_frames = frames;
+}
+
+void YanosikReader::set_enabled(bool on)
+{
+    if (on == enabled_) return;
+    enabled_ = on;
+    if (on) {
+        /* Popup band + dock only (Req 3.6, 3.12). tick() starts the grabber once the gate
+         * (CarPlay stream, Cockpit+ pause, backoff) allows it. */
+        if (grab_) grab_->set_crop_mask(false, true);
+    } else {
+        if (grab_) grab_->set_crop_mask(true, false);   /* back to the Waze crops */
+        clear_state();
+    }
+}
+
+void YanosikReader::set_cockpit_paused(bool paused)
+{
+    if (paused == cockpit_paused_) return;
+    cockpit_paused_ = paused;
+    reset_backoff();   /* no backoff carry-over in either direction */
+}
+
+bool YanosikReader::step_gate(bool carplay_session, int64_t now_ms)
+{
+    snap_.ts_ms = now_ms;
+    snap_.carplay_session = carplay_session;
+    if (!enabled_) {
+        grab_wanted_ = false;
+        return false;
+    }
+    if (!carplay_session) {
+        /* No CarPlay stream: the phone is gone, so is its alert. */
+        snap_.category.clear();
+        snap_.dist_m = -1;
+        reset_debounce();
+        reset_backoff();
+        hide_frame_state();
+        set_pause("carplay_disconnected");
+        grab_wanted_ = false;
+        return false;
+    }
+    if (cockpit_paused_) {
+        /* Cockpit+ knows CarPlay is not on the centre screen: hold the alert (Req 7.7). */
+        reset_debounce();
+        reset_backoff();
+        hide_frame_state();
+        set_pause("cockpit_paused");
+        grab_wanted_ = false;
+        return false;
+    }
+    if (backoff_) {
+        hide_frame_state();
+        set_pause("carplay_not_on_screen");
+        if (probe_started_ms_ >= 0) {
+            if (now_ms - probe_started_ms_ >= kYanosikProbeTimeoutMs) {
+                /* No frame came (grabber slow to start, missing or failing): stay paused. */
+                probe_started_ms_ = -1;
+                probe_timeouts_++;
+                next_probe_ms_ = now_ms + kYanosikProbeIntervalMs;
+                grab_wanted_ = false;
+            } else {
+                grab_wanted_ = true;
+            }
+        } else if (now_ms >= next_probe_ms_) {
+            probe_started_ms_ = now_ms;
+            probes_++;
+            grab_wanted_ = true;
+        } else {
+            grab_wanted_ = false;
+        }
+        return grab_wanted_;
+    }
+    set_pause(nullptr);
+    grab_wanted_ = true;
+    return true;
+}
+
+void YanosikReader::feed_frame(const YanosikPopupReading &r, bool carplay_visible, int64_t now_ms)
+{
+    if (!enabled_ || !grab_wanted_) return;
+    const bool visible = carplay_visible || r.valid;   /* the popup itself is CarPlay UI */
+    feed_reading(r, carplay_visible, now_ms);
+    if (backoff_) {
+        /* Probe verdict. */
+        probe_started_ms_ = -1;
+        if (visible) {
+            reset_backoff();
+            set_pause(nullptr);
+            grab_wanted_ = true;   /* the grabber stays on: no restart latency */
+        } else {
+            next_probe_ms_ = now_ms + kYanosikProbeIntervalMs;
+            grab_wanted_ = false;
+            hide_frame_state();
+        }
+        return;
+    }
+    if (visible) {
+        offscreen_streak_ = 0;
+    } else if (++offscreen_streak_ >= kYanosikOffscreenFrames) {
+        backoff_ = true;
+        next_probe_ms_ = now_ms + kYanosikProbeIntervalMs;
+        probe_started_ms_ = -1;
+        grab_wanted_ = false;
+        hide_frame_state();
+        set_pause("carplay_not_on_screen");
+    }
+}
+
+void YanosikReader::feed_reading(const YanosikPopupReading &r, bool carplay_visible, int64_t now_ms)
+{
+    snap_.ts_ms = now_ms;
+    const bool popup = r.valid;
+    carplay_visible = carplay_visible || popup;   /* the popup itself is CarPlay UI */
+    snap_.carplay_visible = carplay_visible;
+    snap_.popup_visible = popup;
+    snap_.layout = popup ? r.layout : 0;
+    snap_.title_raw = popup ? r.title_raw : std::string();
+
+    if (!carplay_visible) {
+        /* BMW menu (or anything else) on the centre screen: keep the published alert, with
+         * popup_visible=false (Req 7.7). Frames are no longer consecutive. */
+        absent_since_ms_ = -1;
+        pending_category_.clear();
+        pending_dist_m_ = -1;
+        agree_ = 0;
+        return;
+    }
+    if (!popup) {
+        pending_category_.clear();
+        pending_dist_m_ = -1;
+        agree_ = 0;
+        if (absent_since_ms_ < 0) absent_since_ms_ = now_ms;
+        if (now_ms - absent_since_ms_ >= kYanWithdrawMs) {   /* Req 7.6 */
+            snap_.category.clear();
+            snap_.dist_m = -1;
+        }
+        return;
+    }
+    absent_since_ms_ = -1;
+
+    /* Publish only a reading with both category and distance (Req 7.2); an unreadable popup
+     * leaves the published alert as it is (Req 7.5). */
+    if (r.category.empty() || r.dist_m <= 0) {
+        pending_category_.clear();
+        pending_dist_m_ = -1;
+        agree_ = 0;
+        return;
+    }
+    /* Two consecutive frames of the same category publish it (Req 7.1), update its distance
+     * (Req 7.3) or replace another category (Req 7.4). The distance moves while driving, so the
+     * two distances need only be consistent (within max(100 m, 25 %)); the newer one is shown.
+     * An inconsistent jump (an OCR slip) restarts the agreement. */
+    const bool consistent = r.category == pending_category_ && pending_dist_m_ > 0 &&
+                            std::abs(r.dist_m - pending_dist_m_) <= std::max(100, pending_dist_m_ / 4);
+    agree_ = consistent ? agree_ + 1 : 1;
+    pending_category_ = r.category;
+    pending_dist_m_ = r.dist_m;
+    if (agree_ >= 2) {
+        snap_.category = r.category;
+        snap_.dist_m = r.dist_m;
+    }
+}
+
+void YanosikReader::tick(bool carplay_session, int64_t now_ms)
+{
+    const bool want = step_gate(carplay_session, now_ms);
+    if (enabled_ && grab_ && tpls_) {
+        if (want && !grab_on_) {
+            /* Drop a frame left over from before the grabber was stopped. */
+            ScreenCropPair stale;
+            grab_->take(&stale);
+        }
+        grab_->set_enabled(want);
+        grab_on_ = want;
+        ScreenCropPair crops;
+        /* take() hands over at most the newest frame, so one frame is analysed per tick at the
+         * grabber's waze_nav_fps rate (Req 3.11). Frames cut before the crop switch are skipped. */
+        if (want && grab_->take(&crops) && crops.yan_valid()) {
+            last_grab_ms_ = now_ms;
+            capture_frames_++;
+            const bool cp = yanosik_carplay_visible_rgb(crops.dock);
+            const YanosikPopupReading r = read_yanosik_popup_rgb(crops.yan, *tpls_);
+            feed_frame(r, cp, now_ms);
+            if (!grab_wanted_) {
+                grab_->set_enabled(false);   /* entered backoff, or a negative probe */
+                grab_on_ = false;
+            }
+        }
+        if (!snap_.paused && (last_grab_ms_ < 0 || now_ms - last_grab_ms_ > kYanFrameStaleMs)) {
+            /* No recent frame (grabber starting, missing or stalled): nothing is visible. The
+             * published alert stays, like with a BMW menu on screen; the app reckons it down. */
+            snap_.carplay_visible = false;
+            snap_.popup_visible = false;
+            snap_.layout = 0;
+            snap_.title_raw.clear();
+        }
+    }
+    snap_.capture_state = grab_ ? grab_->state() : 0;
+    snap_.capture_frames = capture_frames_;
+    snap_.capture_age_ms = last_grab_ms_ >= 0 ? std::max<int64_t>(0, now_ms - last_grab_ms_) : -1;
+}
+
+std::string serialize_yanosik_json(const YanosikSnapshot &s)
+{
+    std::ostringstream os;
+    os << "{\"v\":1"
+       << ",\"ts_ms\":" << s.ts_ms
+       << ",\"mode\":" << json_str(s.mode.empty() ? std::string("yanosik") : s.mode)
+       << ",\"carplay_visible\":" << (s.carplay_visible ? "true" : "false")
+       << ",\"capture_state\":" << s.capture_state
+       << ",\"capture_frames\":" << s.capture_frames
+       << ",\"capture_age_ms\":" << s.capture_age_ms
+       << ",\"popup_visible\":" << (s.popup_visible ? "true" : "false")
+       << ",\"layout\":" << s.layout
+       << ",\"category\":" << json_str(s.category)
+       << ",\"dist_m\":" << (s.category.empty() ? -1 : s.dist_m)
+       << ",\"title_raw\":" << json_str(s.title_raw)
+       << ",\"carplay_session\":" << (s.carplay_session ? "true" : "false")
+       << ",\"paused\":" << (s.paused ? "true" : "false")
+       << ",\"pause_reason\":" << json_str(s.paused ? s.pause_reason : std::string())
+       << "}";
+    return os.str();
+}
+
+std::string YanosikReader::status_json(int64_t now_ms) const
+{
+    YanosikSnapshot cur = snap_;
+    if (cur.ts_ms <= 0) cur.ts_ms = now_ms;
+    return serialize_yanosik_json(cur);
+}
+
+/* ---- Vision mode control file ---- */
+std::string parse_cockpit_vision_mode(const std::string &content)
+{
+    auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; };
+    size_t b = 0, e = content.size();
+    while (b < e && is_ws(content[b])) b++;
+    while (e > b && is_ws(content[e - 1])) e--;
+    const std::string word = content.substr(b, e - b);
+    if (word == "waze" || word == "yanosik" || word == "yanosik_paused") return word;
+    return "off";
+}
+
+std::string resolve_cockpit_vision_mode(bool exists, const std::string &content, int64_t mtime_ms,
+                                        int64_t wall_now_ms)
+{
+    if (!exists) return "off";                                     /* D1 / Req 3.10 */
+    if (wall_now_ms - mtime_ms > kVisionModeLeaseMs) return "off";  /* Cockpit+ stopped refreshing */
+    return parse_cockpit_vision_mode(content);
+}
+
+std::string read_cockpit_vision_mode(const std::string &path, bool *stale_out)
+{
+    if (stale_out) *stale_out = false;
+    const char *const paths[2] = {path.c_str(), path == kVisionModeDefaultPath ? kVisionModeFallbackPath : nullptr};
+    for (const char *p : paths) {
+        if (!p || !*p) continue;
+        struct stat st;
+        if (stat(p, &st) != 0) continue;
+#ifdef __APPLE__
+        const int64_t mtime_ms = (int64_t)st.st_mtimespec.tv_sec * 1000 + st.st_mtimespec.tv_nsec / 1000000;
+#else
+        const int64_t mtime_ms = (int64_t)st.st_mtim.tv_sec * 1000 + st.st_mtim.tv_nsec / 1000000;
+#endif
+        std::string content;
+        if (std::FILE *f = std::fopen(p, "rb")) {
+            char buf[258];
+            const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+            std::fclose(f);
+            if (n <= 256) content.assign(buf, n);
+        }
+        const int64_t wall_now = wall_clock_ms();
+        if (stale_out) *stale_out = wall_now - mtime_ms > kVisionModeLeaseMs;
+        return resolve_cockpit_vision_mode(true, content, mtime_ms, wall_now);
+    }
+    return "off";
+}
+
+int64_t wall_clock_ms()
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 }  // namespace woc

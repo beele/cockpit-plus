@@ -20,7 +20,9 @@ const visible = require(path.join(ROOT_DIR, 'shared', 'visible'));
 const wazeProbe = require(path.join(__dirname, 'waze_probe_host'));
 
 const APP_ID = 'id7_cockpit_plus';
-const HTTP_PORT = Number(process.env.PORT || 8078);
+const HTTP_PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 8078;
+const BENCH_STAGE_DIR = process.env.BENCH_STAGE_DIR || path.join(ROOT_DIR, 'dist', APP_ID);
+const BENCH_DATA_DIR = process.env.BENCH_DATA_DIR || path.join(ROOT_DIR, 'bench', '.data', APP_ID);
 const IPC_SOCK = process.env.BENCH_SOCK || (
     process.platform === 'win32'
         ? ('\\\\.\\pipe\\id7-cockpit-plus-bench-' + process.pid)
@@ -45,6 +47,7 @@ let activeHost = null;
 let bezelFeatherPx = 168;
 let rpcErrorCount = 0;
 let latestWazeVision = null;
+let latestYanosikVision = null;
 const wazeWorker = new wazeProbe.WazeVisionWorker();
 
 function emitLog(level, message) {
@@ -119,7 +122,7 @@ const ipcServer = net.createServer((socket) => {
         try { cmd = JSON.parse(payload.toString('utf8')); } catch (e) { rpcErrorCount++; return; }
 
         if (cmd.op === 'hello') {
-            sendSocketEvent(socket, { ev: 'hello', backend: 'bench', targets: 'hud panel map', host_layers: 1, host_mask: 1, host_mask_wings: 2, proto: 1 });
+            sendSocketEvent(socket, { ev: 'hello', backend: 'bench', targets: 'hud panel map', host_layers: 1, host_mask: 1, host_mask_wings: 3, proto: 1 });
         } else if (cmd.op === 'layer') {
             let ownedCount = 0;
             activeLayers.forEach((l) => { if (l.connId === connId) ownedCount++; });
@@ -284,16 +287,18 @@ function findPython() {
 }
 
 function launchWorker() {
-    const pyBin = findPython();
-    const benchLang = process.env.BENCH_LANG || 'zh-CN';
-    const buildOut = execFileSync(pyBin, [BUILD_SCRIPT, '--app-root', ROOT_DIR, '--language', benchLang, '--stub-sdk', APP_ID], {
-        cwd: ROOT_DIR,
-        env: Object.assign({}, process.env, { OAP_STUB_SDK: '1' }),
-        stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    String(buildOut).split('\n').filter(Boolean).forEach((line) => emitLog('info', 'build: ' + line.trim()));
+    if (process.env.BENCH_SKIP_BUILD !== '1') {
+        const pyBin = findPython();
+        const benchLang = process.env.BENCH_LANG || 'zh-CN';
+        const buildOut = execFileSync(pyBin, [BUILD_SCRIPT, '--app-root', ROOT_DIR, '--language', benchLang, '--stub-sdk', APP_ID], {
+            cwd: ROOT_DIR,
+            env: Object.assign({}, process.env, { OAP_STUB_SDK: '1' }),
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        String(buildOut).split('\n').filter(Boolean).forEach((line) => emitLog('info', 'build: ' + line.trim()));
+    }
 
-    workerProc = fork(path.join(__dirname, 'run-app.js'), [path.join(ROOT_DIR, 'dist', APP_ID), path.join(ROOT_DIR, 'bench', '.data', APP_ID)], {
+    workerProc = fork(path.join(__dirname, 'run-app.js'), [BENCH_STAGE_DIR, BENCH_DATA_DIR], {
         env: Object.assign({}, process.env, {
             COCKPIT_PLUS_SOCKET: IPC_SOCK,
             CLUSTER_METRICS_SOCKET: IPC_SOCK,
@@ -346,13 +351,38 @@ function rgbaToRgb(buf, pxCount) {
     return out;
 }
 
-function publishWazeVision(source, extra, result) {
-    latestWazeVision = Object.assign({ ts: Date.now(), source }, extra || {}, result);
-    if (workerProc && result && result.snapshot) {
-        workerProc.send({ t: 'waze_nav', snapshot: result.snapshot, keepalive: Boolean(extra && extra.keepalive) });
+function publishVisionState(kind, source, extra, result) {
+    const payload = Object.assign({ ts: Date.now(), source }, extra || {}, result);
+    if (kind === 'yanosik') {
+        latestYanosikVision = payload;
+        if (workerProc && result && result.snapshot) {
+            workerProc.send({ t: 'yanosik_alert', snapshot: result.snapshot, keepalive: Boolean(extra && extra.keepalive) });
+        }
+        pushSse(Object.assign({ t: 'yanosik_vision' }, payload));
+    } else {
+        latestWazeVision = payload;
+        if (workerProc && result && result.snapshot) {
+            workerProc.send({ t: 'waze_nav', snapshot: result.snapshot, keepalive: Boolean(extra && extra.keepalive) });
+        }
+        pushSse(Object.assign({ t: 'waze_vision' }, payload));
     }
-    pushSse(Object.assign({ t: 'waze_vision' }, latestWazeVision));
-    return latestWazeVision;
+    return payload;
+}
+
+function sendJsonError(res, statusCode, message) {
+    res.writeHead(statusCode, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: message }));
+}
+
+function resolveYanosikFixtureImg(rawKey) {
+    const key = decodeURIComponent(String(rawKey || ''));
+    const items = wazeProbe.listYanosikFixtures();
+    const item = items.find((f) => f.id === key || f.file === key);
+    if (!item) return null;
+    const benchRoot = path.resolve(__dirname) + path.sep;
+    const fullPath = path.resolve(wazeProbe.YANOSIK_FIXTURES_DIR, item.file);
+    if (!fullPath.startsWith(benchRoot) || !fs.existsSync(fullPath)) return null;
+    return { item, fullPath };
 }
 
 function parseQuery(rawUrl) {
@@ -400,6 +430,20 @@ const httpServer = http.createServer(async (req, res) => {
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         return res.end(JSON.stringify({ fixtures: wazeProbe.listFixtures(), latest: latestWazeVision }));
     }
+    if (req.method === 'GET' && route.indexOf('/yanosik/fixture-img/') === 0) {
+        const found = resolveYanosikFixtureImg(route.slice('/yanosik/fixture-img/'.length));
+        if (found) {
+            const ctype = /\.png$/i.test(found.fullPath) ? 'image/png' : 'image/jpeg';
+            res.writeHead(200, { 'content-type': ctype, 'cache-control': 'public, max-age=300' });
+            return fs.createReadStream(found.fullPath).pipe(res);
+        }
+        res.writeHead(404);
+        return res.end();
+    }
+    if (req.method === 'GET' && route === '/yanosik/fixtures') {
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ fixtures: wazeProbe.listYanosikFixtures(), latest: latestYanosikVision }));
+    }
     if (req.method === 'GET' && route === '/state') {
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         return res.end(JSON.stringify({
@@ -441,6 +485,7 @@ const httpServer = http.createServer(async (req, res) => {
         if (latestStatusText) pushSse({ t: 'status', s: latestStatusText }, res);
         if (latestTelemetry) pushSse({ t: 'telemetry', v: latestTelemetry }, res);
         if (latestWazeVision) pushSse(Object.assign({ t: 'waze_vision' }, latestWazeVision), res);
+        if (latestYanosikVision) pushSse(Object.assign({ t: 'yanosik_vision' }, latestYanosikVision), res);
         return;
     }
     if (req.method === 'POST' && route === '/waze/fixture') {
@@ -448,10 +493,7 @@ const httpServer = http.createServer(async (req, res) => {
             const body = await parseJsonBody(req);
             const items = wazeProbe.listFixtures();
             const item = items.find((f) => f.id === body.id);
-            if (!item) {
-                res.writeHead(404, { 'content-type': 'application/json' });
-                return res.end(JSON.stringify({ ok: false, error: 'Fixture not found' }));
-            }
+            if (!item) return sendJsonError(res, 404, 'Fixture not found');
             const imgPath = path.join(wazeProbe.FIXTURES_DIR, item.file);
             const result = await wazeWorker.probePng(imgPath, {
                 ts_ms: Date.now(),
@@ -461,13 +503,32 @@ const httpServer = http.createServer(async (req, res) => {
                 yuv_mode: body.yuv_mode || 'none',
                 reset: true,
             });
-            const payload = publishWazeVision('fixture:' + item.id, { fixture: item, keepalive: true }, result);
+            const payload = publishVisionState('waze', 'fixture:' + item.id, { fixture: item, keepalive: true }, result);
             emitLog('info', 'waze_vision fixture ' + item.id + ': card=' + JSON.stringify(result.raw_card.maneuver + ' ' + result.raw_card.distance) + ' eta=' + JSON.stringify(result.raw_eta.eta_text));
             res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
             return res.end(JSON.stringify(Object.assign({ ok: true }, payload)));
         } catch (err) {
-            res.writeHead(500, { 'content-type': 'application/json' });
-            return res.end(JSON.stringify({ ok: false, error: String(err && err.message || err) }));
+            return sendJsonError(res, 500, String(err && err.message || err));
+        }
+    }
+    if (req.method === 'POST' && route === '/yanosik/fixture') {
+        try {
+            const body = await parseJsonBody(req);
+            const found = resolveYanosikFixtureImg(body.id);
+            if (!found) return sendJsonError(res, 404, 'Fixture not found');
+            const result = await wazeWorker.probeYanosikImage(found.fullPath, {
+                ts_ms: Date.now(),
+                single_shot: true,
+                live: body.live !== false,
+                reset: true,
+            });
+            const payload = publishVisionState('yanosik', 'fixture:' + found.item.id, { fixture: found.item, keepalive: true }, result);
+            const rp = result.raw_popup || {};
+            emitLog('info', 'yanosik_vision fixture ' + found.item.id + ': valid=' + Boolean(rp.valid) + ' cat=' + JSON.stringify(rp.category || '') + ' dist=' + rp.dist_m + ' cp=' + Boolean(result.carplay_visible));
+            res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            return res.end(JSON.stringify(Object.assign({ ok: true }, payload)));
+        } catch (err) {
+            return sendJsonError(res, 500, String(err && err.message || err));
         }
     }
     if (req.method === 'POST' && route === '/waze/frame') {
@@ -561,12 +622,98 @@ const httpServer = http.createServer(async (req, res) => {
                 }
             }
             const label = q.label || 'stream';
-            const payload = publishWazeVision(label, { keepalive: isSingleShot }, result);
+            const payload = publishVisionState('waze', label, { keepalive: isSingleShot }, result);
             res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
             return res.end(JSON.stringify(Object.assign({ ok: true }, payload)));
         } catch (err) {
-            res.writeHead(500, { 'content-type': 'application/json' });
-            return res.end(JSON.stringify({ ok: false, error: String(err && err.message || err) }));
+            return sendJsonError(res, 500, String(err && err.message || err));
+        }
+    }
+    if (req.method === 'POST' && route === '/yanosik/frame') {
+        try {
+            const q = parseQuery(req.url);
+            const ctype = String(req.headers['content-type'] || '').toLowerCase();
+            let result;
+            let isSingleShot = false;
+            if (ctype.indexOf('image/png') >= 0 || ctype.indexOf('image/jpeg') >= 0) {
+                const rawImg = await parseRawBody(req);
+                isSingleShot = q.single_shot !== '0';
+                result = await wazeWorker.probeYanosikImage(rawImg, {
+                    ts_ms: q.ts_ms ? Number(q.ts_ms) : Date.now(),
+                    single_shot: isSingleShot,
+                    live: q.live !== '0',
+                    reset: q.reset === '1',
+                });
+            } else if (ctype.indexOf('application/octet-stream') >= 0) {
+                const raw = await parseRawBody(req);
+                const yw = Math.min(1920, Math.max(1, Number(q.yw) || 1264));
+                const yh = Math.min(720, Math.max(1, Number(q.yh) || 160));
+                const dw = Math.min(1920, Math.max(1, Number(q.dw) || 160));
+                const dh = Math.min(720, Math.max(1, Number(q.dh) || 720));
+                const ch = q.fmt === 'rgb' ? 3 : 4;
+                const yanBytes = yw * yh * ch;
+                const dockBytes = dw * dh * ch;
+                if (raw.length < yanBytes + dockBytes) {
+                    return sendJsonError(res, 400, 'Truncated binary Yanosik crop payload');
+                }
+                const yanSlice = raw.subarray(0, yanBytes);
+                const dockSlice = raw.subarray(yanBytes, yanBytes + dockBytes);
+                isSingleShot = q.single_shot === '1';
+                result = await wazeWorker.probeYanosikFrame({
+                    ts_ms: q.ts_ms ? Number(q.ts_ms) : Date.now(),
+                    yw,
+                    yh,
+                    dw,
+                    dh,
+                    yanRgb: ch === 4 ? rgbaToRgb(yanSlice, yw * yh) : yanSlice,
+                    dockRgb: ch === 4 ? rgbaToRgb(dockSlice, dw * dh) : dockSlice,
+                    single_shot: isSingleShot,
+                    live: q.live !== '0',
+                    reset: q.reset === '1',
+                });
+            } else {
+                const body = await parseJsonBody(req);
+                const b64 = body.imageB64 || body.pngB64;
+                if (b64) {
+                    const imgBuf = Buffer.from(String(b64).replace(/^data:image\/\w+;base64,/, ''), 'base64');
+                    isSingleShot = body.single_shot !== false;
+                    result = await wazeWorker.probeYanosikImage(imgBuf, {
+                        ts_ms: typeof body.ts_ms === 'number' ? body.ts_ms : Date.now(),
+                        single_shot: isSingleShot,
+                        live: body.live !== false,
+                        reset: Boolean(body.reset),
+                    });
+                } else if (body.yanB64 && body.dockB64) {
+                    const yw = Math.min(1920, Math.max(1, Number(body.yw) || 1264));
+                    const yh = Math.min(720, Math.max(1, Number(body.yh) || 160));
+                    const dw = Math.min(1920, Math.max(1, Number(body.dw) || 160));
+                    const dh = Math.min(720, Math.max(1, Number(body.dh) || 720));
+                    const yanRaw = Buffer.from(body.yanB64, 'base64');
+                    const dockRaw = Buffer.from(body.dockB64, 'base64');
+                    const isRgba = body.fmt === 'rgba' || yanRaw.length === yw * yh * 4;
+                    isSingleShot = body.single_shot === true;
+                    result = await wazeWorker.probeYanosikFrame({
+                        ts_ms: typeof body.ts_ms === 'number' ? body.ts_ms : Date.now(),
+                        yw,
+                        yh,
+                        dw,
+                        dh,
+                        yanRgb: isRgba ? rgbaToRgb(yanRaw, yw * yh) : yanRaw,
+                        dockRgb: isRgba ? rgbaToRgb(dockRaw, dw * dh) : dockRaw,
+                        single_shot: isSingleShot,
+                        live: body.live !== false,
+                        reset: Boolean(body.reset),
+                    });
+                } else {
+                    return sendJsonError(res, 400, 'Provide PNG/JPEG or yan/dock crop payload');
+                }
+            }
+            const label = q.label || 'stream';
+            const payload = publishVisionState('yanosik', label, { keepalive: isSingleShot }, result);
+            res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            return res.end(JSON.stringify(Object.assign({ ok: true }, payload)));
+        } catch (err) {
+            return sendJsonError(res, 500, String(err && err.message || err));
         }
     }
     if (req.method === 'POST' && route === '/waze/clear') {
@@ -576,6 +723,20 @@ const httpServer = http.createServer(async (req, res) => {
         pushSse({ t: 'waze_vision', cleared: true });
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ ok: true }));
+    }
+    if (req.method === 'POST' && route === '/yanosik/clear') {
+        latestYanosikVision = null;
+        try { await wazeWorker.resetYanosik(); } catch (e) { /* ignore */ }
+        if (workerProc) workerProc.send({ t: 'yanosik_clear' });
+        pushSse({ t: 'yanosik_vision', cleared: true });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true }));
+    }
+    if (req.method === 'POST' && route === '/vision-mode') {
+        const body = await parseJsonBody(req);
+        if (workerProc && body && body.mode) workerProc.send({ t: 'vision_mode', mode: body.mode });
+        res.writeHead(204);
+        return res.end();
     }
     if (req.method === 'POST' && route === '/signals') {
         const body = await parseJsonBody(req);
@@ -607,7 +768,8 @@ function cleanupSocketPath() {
 cleanupSocketPath();
 ipcServer.listen(IPC_SOCK, () => {
     httpServer.listen(HTTP_PORT, '127.0.0.1', () => {
-        emitLog('info', 'bench listening at http://127.0.0.1:' + HTTP_PORT + ' (sock ' + IPC_SOCK + ')');
+        const actualPort = (httpServer.address() && httpServer.address().port) || HTTP_PORT;
+        emitLog('info', 'bench listening at http://127.0.0.1:' + actualPort + ' (sock ' + IPC_SOCK + ')');
         launchWorker();
     });
 });
@@ -615,6 +777,8 @@ ipcServer.listen(IPC_SOCK, () => {
 function cleanupAndExit() {
     wazeWorker.close();
     if (workerProc) workerProc.kill('SIGTERM');
+    try { httpServer.close(); } catch (e) {}
+    try { ipcServer.close(); } catch (e) {}
     cleanupSocketPath();
     process.exit(0);
 }

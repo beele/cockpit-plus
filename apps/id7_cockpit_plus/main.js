@@ -18,6 +18,8 @@ const { EfficiencyTracker } = require('./efficiency');
 const { VehicleProfile } = require('./vehicle_profile');
 const { OverlayRenderer } = require('./overlay_renderer');
 const { formatTemp, formatSpeed } = require('./units');
+const { reconcileVisionSettings, effectiveVisionMode, VisionModeWriter } = require('./vision_settings'); // menu lock + vision-mode file (Yanosik vs Waze)
+const { formatYanosikDiagRow } = require('./yanosik_tracker');
 
 function asciiOnly(str) {
     return tm(String(str == null ? '' : str)).replace(/[\x00-\x1f\x7f]/g, '');
@@ -183,6 +185,29 @@ function createBackgroundRuntime(bg) {
         }
     }
 
+    // Waze Turn Cards / ETA and Yanosik alerts both read the center screen, so only one may run
+    // (Req 2.5): a stored pair with both on (e.g. restored settings) keeps Waze and turns Yanosik
+    // off, persisted. The greyed-out toggle in COCKPIT_NAV (start() below) is UX only; this
+    // reconcile is the safety net for anything that still sets a locked toggle (an HMI that
+    // delivers a click on a disabled checkbox, the kit's drawn settings sheet, the emulator panel).
+    let visionSettings = reconcileVisionSettings(settings);
+    if (visionSettings.changed) {
+        log.info('vision: wazeTurnEta and yanosikAlerts both on at start - turning yanosikAlerts off (Waze wins)');
+        settings.set('yanosikAlerts', false);
+        visionSettings = reconcileVisionSettings(settings);
+    }
+    // Tells waze-on-cluster which reader to run: 'waze' | 'yanosik' | 'yanosik_paused' | 'off'
+    // (Req 3.1-3.3). Cockpit+ switched off ('enabled' = false) means 'off' whatever the two toggles
+    // say, so the service does not analyze the screen at all. The file is a lease: write() rewrites
+    // it when the value changes and at least every 2 s (the 250 ms tick calls it), and the native
+    // side treats a file older than 10 s as 'off' (Cockpit+ stopped or crashed). A failed write
+    // is retried on the next tick.
+    const visionModeWriter = new VisionModeWriter({ log });
+    let runtimeStopped = false; // after cleanup() the file stays 'off' (no late tick revives the reader)
+    const currentVisionMode = (vs) => (runtimeStopped ? 'off'
+        : effectiveVisionMode(vs, { cockpitEnabled: settings.get('enabled') !== false }));
+    visionModeWriter.write(currentVisionMode(visionSettings));
+
     const hub = new SignalHub(bg);
     const effTracker = new EfficiencyTracker();
     const profileEval = new VehicleProfile();
@@ -194,7 +219,13 @@ function createBackgroundRuntime(bg) {
         effTracker,
         profileEval,
         renderer,
+        // latest reconcileVisionSettings() result: { wazeEnabled, yanosikEnabled, wazeLocked,
+        // yanosikLocked, visionMode, changed }. Consumers gate Yanosik on yanosikEnabled (Req 1.4).
+        visionSettings,
+        // vision-mode control file writer; lastWritten()/path for diagnostics
+        visionModeWriter,
         diagVisible: false,
+        layoutPosVisible: false,
         alertPreviewKey: null,
         alertPreviewSeq: 0,
         alertPreviewUntilMs: 0,
@@ -234,10 +265,13 @@ function createBackgroundRuntime(bg) {
                 state.alertPreviewKey = null;
                 state.alertPreviewUntilMs = 0;
             }
-            return { telemetry, units, profile, efficiency, previewAlert, alertPreviewRemSec };
+            const previewYanosikBar = Boolean(state.layoutPosVisible && settings.get('posTarget') === 'yanosik_bar');
+            return { telemetry, units, profile, efficiency, previewAlert, alertPreviewRemSec, previewYanosikBar };
         },
         tick(nowMs, forceUi) {
             const now = typeof nowMs === 'number' ? nowMs : Date.now();
+            // before render (which may throw): refreshes the lease every 2 s, retries a failed write
+            visionModeWriter.write(currentVisionMode(state.visionSettings));
             const model = state.computeModel(now);
             renderer.render(model, settings.values, now);
             const animating = Boolean(model.telemetry && model.telemetry.hudNav && model.telemetry.hudNav.laneAnimating);
@@ -251,6 +285,9 @@ function createBackgroundRuntime(bg) {
         },
         cleanup() {
             clearInterval(timer);
+            // best effort: stop the center-screen reader now instead of waiting for the 10 s lease
+            runtimeStopped = true;
+            visionModeWriter.write('off');
             if (speedFastTimer) {
                 clearTimeout(speedFastTimer);
                 speedFastTimer = null;
@@ -380,6 +417,16 @@ function createBackgroundRuntime(bg) {
     hub.syncDemand(settings.values, { diagVisible: false });
 
     settings.onChange(() => {
+        const vr = reconcileVisionSettings(settings);
+        if (vr.changed) {
+            // Settings.set() notifies synchronously: the nested call below runs this listener again
+            // with a consistent pair (changed=false, so no loop) and does the rest of this handler.
+            log.info('vision: yanosikAlerts set while wazeTurnEta is on - turning yanosikAlerts off (Waze wins)');
+            settings.set('yanosikAlerts', false);
+            return;
+        }
+        state.visionSettings = vr;
+        visionModeWriter.write(currentVisionMode(vr));
         setLanguage(requestedUiLanguage(settings.get('uiLanguage')));
         hub.syncDemand(settings.values, { diagVisible: state.diagVisible });
         const nowEnabled = settings.get('enabled') !== false;
@@ -408,7 +455,7 @@ mgu.run({
     async start(ctx) {
         const { ui, settings, log } = ctx;
         const runtime = ctx.background || createBackgroundRuntime(ctx);
-        const { hub, renderer, computeModel, tick } = runtime;
+        const { hub, renderer, computeModel, tick, visionModeWriter } = runtime;
 
         let mainVisible = true;
         let clusterVisible = false;
@@ -438,11 +485,42 @@ mgu.run({
             }
         };
         syncUiLanguage(true);
+
+        // Req 2.1-2.4: while one center-screen reader is on, the other one's toggle in COCKPIT_NAV is
+        // greyed out (Enabled=0); both are active when both are off. Component names follow the kit's
+        // settings binder ('SET_' + key.toUpperCase()). The lock is UX only: the kit's binder does not
+        // check Enabled before toggling, so the background runtime's reconcile (Waze wins) stays the
+        // safety net. The pair is cached; force=true re-sends it (screen shown, start).
+        let lastVisionLocks = null;
+        const syncVisionLocks = (force) => {
+            const r = reconcileVisionSettings(settings);
+            const pair = (r.wazeLocked ? 'W' : 'w') + (r.yanosikLocked ? 'Y' : 'y');
+            if (!force && pair === lastVisionLocks) return;
+            lastVisionLocks = pair;
+            ui.enabled('SET_WAZETURNETA', !r.wazeLocked);
+            ui.enabled('SET_YANOSIKALERTS', !r.yanosikLocked);
+        };
+        syncVisionLocks(true);
+
+        // Comfort Wings gauge-style selector only applies when Comfort Wings Map is active.
+        let lastComfortWingsEnabled = null;
+        const syncComfortWingsGaugeSetting = (force) => {
+            const enabled = settings.get('mapHostMode') === 'comfort_wings';
+            if (!force && enabled === lastComfortWingsEnabled) return;
+            lastComfortWingsEnabled = enabled;
+            ui.enabled('SET_COMFORTWINGSGAUGETYPE', enabled);
+        };
+        syncComfortWingsGaugeSetting(true);
+
         settings.onChange((key) => {
             if (key === 'uiLanguage') {
                 syncUiLanguage(true);
                 tick(Date.now(), true);
             }
+            // every change (cached, so only a new lock pair reaches the HMI): covers wazeTurnEta,
+            // yanosikAlerts and the background reconcile's nested yanosikAlerts=false
+            syncVisionLocks(false);
+            syncComfortWingsGaugeSetting(false);
         });
         function setTwoRow(name, row1, row2) {
             const r1 = asciiOnly(row1);
@@ -464,6 +542,7 @@ mgu.run({
         const POS_TARGETS = {
             turn_card:      { label: 'Top-center iOS turn card', xKey: 'turnCardNudgeX',      yKey: 'turnCardNudgeY',     minX: -520, maxX: 520, minY: -18,  maxY: 500 },
             turn_card_text: { label: 'Turn card text offset',    xKey: 'turnCardTextOffsetX', yKey: 'turnCardNudgeY',     minX: -80,  maxX: 80,  minY: -18,  maxY: 500 },
+            yanosik_bar:    { label: 'Ostrzeżenie Yanosik',      xKey: 'yanosikBarNudgeX',    yKey: 'yanosikBarNudgeY',   minX: -520, maxX: 520, minY: 0,    maxY: 400 },
             eta_pill:       { label: 'Bottom ETA capsule',       xKey: 'etaPillNudgeX',       yKey: 'etaPillNudgeY',      minX: -520, maxX: 520, minY: -560, maxY: 60  },
             speed_overlay:  { label: 'Digital speed overlay',    xKey: 'speedOverlayNudgeX',  yKey: 'speedOverlayNudgeY', minX: -300, maxX: 960, minY: -300, maxY: 220 },
             gear_d:         { label: 'Gear display',             xKey: 'gearNudgeX',          yKey: 'gearNudgeY',         minX: -300, maxX: 960, minY: -360, maxY: 220 },
@@ -656,7 +735,7 @@ mgu.run({
 
             const hn = t.hudNav || {};
             const navModeLabel = settings.get('hudNavMode') || 'own_nav_minimap';
-            const wazeTag = settings.get('wazeTurnEta') === false
+            const wazeTag = settings.get('wazeTurnEta') !== true
                 ? ' | Waze:Off'
                 : (hn.wazeNav ? (' | Waze:' + (hn.wazeNav.mode || 'on')) : '');
             const cockpitNavNote = (sum.standbyRescue ? ' | Standby:On' : '') +
@@ -703,6 +782,14 @@ mgu.run({
                     ' map=' + (wd.mapArrowRecognized ? '1' : '0') +
                     ' geo=' + (wd.geoRecognized ? '1' : '0')
             );
+            const yd = t.yanosikDiag || {};
+            const yRec = runtime.visionSettings || reconcileVisionSettings(settings);
+            const yModeWritten = (visionModeWriter && visionModeWriter.lastWritten()) ||
+                effectiveVisionMode(yRec, { cockpitEnabled: settings.get('enabled') !== false });
+            const yModeAgeMs = visionModeWriter ? visionModeWriter.modeAgeMs() : 0;
+            const yBarShown = Boolean(sum.showPanelYanosikBar || sum.showNativeMapYanosikBar);
+            const yRow = formatYanosikDiagRow(yd, yRec, yModeWritten, yModeAgeMs, yBarShown);
+            setTwoRow('DIAG_YANOSIK', yRow.row1, yRow.row2);
 
             const lv = t.leadVehicle || {};
             const hwSetting = settings.get('hudHeadway') || 'full';
@@ -932,7 +1019,9 @@ mgu.run({
                 settings.set('posTarget', targetKey);
             }
             layoutPosVisible = true;
+            runtime.layoutPosVisible = true;
             syncLayoutPosStatus();
+            tick(Date.now(), true);
             ui.open('LAYOUT_POS');
         }
 
@@ -1016,7 +1105,15 @@ mgu.run({
                 if (shown) syncAlertPreviewStatus(computeModel(Date.now()));
             } else if (name === 'LAYOUT_POS') {
                 layoutPosVisible = shown;
+                runtime.layoutPosVisible = shown;
                 if (shown) syncLayoutPosStatus();
+                tick(Date.now(), shown);
+            } else if (name === 'COCKPIT_NAV') {
+                // the HMI may rebuild the screen (updateResources after a language change): re-send the locks
+                if (shown) {
+                    syncVisionLocks(true);
+                    syncComfortWingsGaugeSetting(true);
+                }
             } else if (name === 'DIAG') {
                 diagVisible = shown;
                 runtime.diagVisible = shown;

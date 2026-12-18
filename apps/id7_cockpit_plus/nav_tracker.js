@@ -1023,7 +1023,7 @@ class NavTracker {
         const someipHasEta = Boolean(eta);
         const someipTakesPrecedence = Boolean(routeActive && (someipGuideSource !== 'CAR_PLAY' || someipHasManeuver || someipHasEta));
         const carplayRouteInactive = Boolean(this._carplayGuidanceKnown && !routeActive && this.route.carplay === false);
-        const wazeEnabled = !opts || opts.wazeTurnEta !== false;
+        const wazeEnabled = Boolean(opts && opts.wazeTurnEta === true);
         if (this.wazeTracker && wazeEnabled) this.wazeTracker._pollFile(mNow);
         let wazeDiag = this.wazeTracker ? this.wazeTracker.diagnostics(mNow) : null;
         if (someipTakesPrecedence || carplayRouteInactive) {
