@@ -19,7 +19,7 @@ const path = require('path');
 // Published package versions stay in Cockpit+'s own upgrade stream. The source
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
-  clusterRender: '2.9.13',   // upstream cluster-render 0.9.11 (+ bmw-apps' Comfort Wings mask, mask_mode 3)
+  clusterRender: '2.9.14',   // upstream cluster-render 0.9.11 (+ bmw-apps' Comfort Wings mask, mask_mode 3, upload_burst_ms 100)
   wazeOnCluster: '2.9.14',   // upstream waze-on-cluster 0.16.9 (+ pan_blocks 1, Waze extractor off the map loop, cockpit-waze-nav)
   robertnWazeApp: '0.7.3'    // upstream robertn_waze_cluster 0.7.2 (above Hyperionism's 0.7.1)
 };
@@ -1008,6 +1008,15 @@ function patchIdriveApps(rootDir) {
   crComp.version = COCKPIT_PACKAGE_VERSIONS.clusterRender;
   crComp.uninstallable = true;
   fs.writeFileSync(crCompPath, JSON.stringify(crComp, null, 2) + '\n', 'utf8');
+
+  // 2b. The upload budget holds at most upload_burst_ms of its rate. At 5500 KB/s, upstream's 250 ms
+  // (1.4 MB) fits an exact 1632x540 FullView picture (1.32 MB), which video_layer.cpp sends instead of
+  // packed blocks whenever a moving map leaves that much budget over: ~240 ms on the link, with the
+  // packed pictures queued behind it. 100 ms (563 KB) is below every host's exact picture (Comfort
+  // Wings 667 KB, the stock 1088x480 slot 783 KB), so a moving map stays packed and the exact
+  // picture comes back in strips once it stops.
+  const crConfPath = path.join(crDir, 'cluster-render.conf');
+  fs.writeFileSync(crConfPath, setIniLine(fs.readFileSync(crConfPath, 'utf8'), 'upload_burst_ms', '100'), 'utf8');
 
   // 3. Configure waze-on-cluster defaults for crisp 1632x720 hosted FullView & engine-off standby keep-alive (keep opt-in keys = 0 for opt_in_test)
   const wocConfPath = path.join(wocDir, 'waze-on-cluster.conf');

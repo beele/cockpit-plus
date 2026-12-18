@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.9.39
+
+### FullView map
+
+- **The map no longer pauses every second or two while driving.** Since v0.9.37 a moving map goes as a lighter picture, but `cluster-render` still sent a full-quality one whenever its upload budget had room for it. A full-quality FullView picture is about 1.3 MB and holds the link to the cluster for about a quarter of a second, so the moving map stopped briefly each time.
+  - `cluster-render` now keeps at most 100 ms of upload in reserve, instead of 250 ms. That is less than one full-quality picture, so a moving map stays on the lighter picture (FullView, Comfort Wings and the small stock map alike), and the sharp picture returns within about a quarter of a second of stopping, as before.
+  - The average upload rate is unchanged.
+- **Widgets take less upload room from the map.** A widget update now sends only the parts that changed, in up to four pieces, instead of one box around all of them. On the Efficiency card a typical change while driving went from 60–125 KB to about 15 KB.
+
+### Native components
+
+- **`cluster-render` 2.9.14** (upstream 0.9.11, unchanged): the upload reserve above (`upload_burst_ms` 100). `waze-on-cluster` 2.9.14 and `robertn_waze_cluster` 0.7.3 are unchanged; the rebuilt `waze-on-cluster` asks for `cluster-render` 2.9.14.
+- Upstream (`robertnisipeanu/idrive-apps`) and bmw-apps have no newer releases.
+
+### To check in the car
+
+- **While driving in FullView,** the map moves without stopping every second or two. It is slightly softer while it moves.
+- **At a stop,** the map turns sharp within about a quarter of a second.
+- **The widgets** (Efficiency card, media card, speed, turn cards) still update as before, with no leftover pieces of old values.
+- **Comfort Wings and the small stock map** move as smoothly as FullView.
+
+### Package versions in v0.9.39
+
+- `id7_cockpit_plus`: **0.9.39**
+- `cluster-render`: **2.9.14**
+- `waze-on-cluster`: **2.9.14**
+- `robertn_waze_cluster`: **0.7.3**
+- `cockpit-fullview`: **1.1.0**
+
 ## v0.9.38
 
 Brings in `bmw-apps/cockpit-plus-pl` v0.9.32 and the latest native components from `robertnisipeanu/idrive-apps`. Hyperionism has no new release.

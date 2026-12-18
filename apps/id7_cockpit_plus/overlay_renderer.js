@@ -418,39 +418,80 @@ function inspectClusterSlotConfig(confDir) {
     };
 }
 
+// Every upload byte comes out of the budget the hosted map shares. A widget's changes often lie
+// apart (the Efficiency card's value, gauge bar and bottom row), so each band of 16 rows gets its
+// own box rather than one box around all of them.
+const UPLOAD_BAND_ROWS = 16;
+// cluster-render (and cluster_render_client.js while the socket is busy) keeps at most 16 rects
+// pending per image before writing all of it, and an image waits whenever the map has spent the
+// budget: one upload leaves room for three more.
+const UPLOAD_MAX_RECTS = 4;
+
+function rectArea(r) {
+    return r.w * r.h;
+}
+
+function rectUnion(a, b) {
+    const x = Math.min(a.x, b.x);
+    const y = Math.min(a.y, b.y);
+    return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+}
+
+// The pixels that merging rects[i] and rects[i + 1] adds.
+function mergeExtra(rects, i) {
+    return rectArea(rectUnion(rects[i], rects[i + 1])) - rectArea(rects[i]) - rectArea(rects[i + 1]);
+}
+
 /**
- * Compute single bounding dirty rectangle between two equal-sized RGBA buffers.
- * Returns null if identical.
+ * The changed pixels of two equal-sized RGBA buffers as at most UPLOAD_MAX_RECTS rects, top to
+ * bottom and not overlapping. Returns null if identical.
  */
-function changes(was, now, w, h) {
-    if (!was || was.length !== now.length) return { x: 0, y: 0, w, h };
+function changedRects(was, now, w, h) {
+    if (!was || was.length !== now.length) return [{ x: 0, y: 0, w, h }];
     const row = w * 4;
-    let top = 0;
-    while (top < h && Buffer.compare(now.subarray(top * row, (top + 1) * row), was.subarray(top * row, (top + 1) * row)) === 0) top++;
-    if (top === h) return null;
-    let bot = h - 1;
-    while (bot > top && Buffer.compare(now.subarray(bot * row, (bot + 1) * row), was.subarray(bot * row, (bot + 1) * row)) === 0) bot--;
-    let left = w, right = -1;
-    for (let y = top; y <= bot; y++) {
-        const rStart = y * row;
-        for (let x = 0; x < left; x++) {
-            const o = rStart + x * 4;
-            if (now[o] !== was[o] || now[o + 1] !== was[o + 1] || now[o + 2] !== was[o + 2] || now[o + 3] !== was[o + 3]) {
-                left = x;
-                break;
+    const differs = (o) => now[o] !== was[o] || now[o + 1] !== was[o + 1] || now[o + 2] !== was[o + 2] || now[o + 3] !== was[o + 3];
+    const rects = [];
+    for (let y0 = 0; y0 < h; y0 += UPLOAD_BAND_ROWS) {
+        const y1 = Math.min(h, y0 + UPLOAD_BAND_ROWS);
+        let top = -1, bot = -1, left = w, right = -1;
+        for (let y = y0; y < y1; y++) {
+            const rStart = y * row;
+            if (now.compare(was, rStart, rStart + row, rStart, rStart + row) === 0) continue;
+            if (top < 0) top = y;
+            bot = y;
+            for (let x = 0; x < left; x++) {
+                if (differs(rStart + x * 4)) {
+                    left = x;
+                    break;
+                }
+            }
+            for (let x = w - 1; x > right; x--) {
+                if (differs(rStart + x * 4)) {
+                    right = x;
+                    break;
+                }
             }
         }
-        for (let x = w - 1; x > right && x >= left; x--) {
-            const o = rStart + x * 4;
-            if (now[o] !== was[o] || now[o + 1] !== was[o + 1] || now[o + 2] !== was[o + 2] || now[o + 3] !== was[o + 3]) {
-                right = x;
-                break;
-            }
-        }
-        if (left === 0 && right === w - 1) break;
+        if (top >= 0) rects.push({ x: left, y: top, w: right - left + 1, h: bot - top + 1 });
     }
-    if (right < left) return null;
-    return { x: left, y: top, w: right - left + 1, h: bot - top + 1 };
+    if (!rects.length) return null;
+    // Only neighbours merge, so the rects never overlap (the bands don't). First those that cost at most
+    // a quarter more pixels (a line of text across two bands), then the cheapest pairs.
+    for (let i = 0; i + 1 < rects.length;) {
+        if (mergeExtra(rects, i) * 4 <= rectArea(rects[i]) + rectArea(rects[i + 1])) {
+            rects.splice(i, 2, rectUnion(rects[i], rects[i + 1]));
+        } else {
+            i++;
+        }
+    }
+    while (rects.length > UPLOAD_MAX_RECTS) {
+        let best = 0;
+        for (let i = 1; i + 1 < rects.length; i++) {
+            if (mergeExtra(rects, i) < mergeExtra(rects, best)) best = i;
+        }
+        rects.splice(best, 2, rectUnion(rects[best], rects[best + 1]));
+    }
+    return rects;
 }
 
 function packRect(buf, iw, r) {
@@ -1449,15 +1490,17 @@ class OverlayRenderer {
             this.bytesSent += nowBuf.length;
             return;
         }
-        const rect = changes(l.prevBuf, nowBuf, l.rect.w, l.rect.h);
-        if (!rect) return;
-        const areaFrac = (rect.w * rect.h) / (l.rect.w * l.rect.h);
-        if (areaFrac > 0.72) {
+        const rects = changedRects(l.prevBuf, nowBuf, l.rect.w, l.rect.h);
+        if (!rects) return;
+        const area = rects.reduce((sum, r) => sum + rectArea(r), 0);
+        if (area / (l.rect.w * l.rect.h) > 0.72) {
             this.cr.pixels(l.ref, null, nowBuf);
             this.bytesSent += nowBuf.length;
         } else {
-            const packed = packRect(nowBuf, l.rect.w, rect);
-            this.cr.pixels(l.ref, [rect], packed);
+            const packed = rects.length === 1
+                ? packRect(nowBuf, l.rect.w, rects[0])
+                : Buffer.concat(rects.map((r) => packRect(nowBuf, l.rect.w, r)), area * 4);
+            this.cr.pixels(l.ref, rects, packed);
             this.bytesSent += packed.length;
         }
         nowBuf.copy(l.prevBuf);
@@ -4645,7 +4688,7 @@ function formatEfficiencyStatus(t, eff, profile, units) {
 module.exports = {
     OverlayRenderer,
     inspectClusterSlotConfig,
-    changes,
+    changedRects,
     resolveCornerRightMode,
     formatCornerRightMetric,
     resolveTempThresholds,

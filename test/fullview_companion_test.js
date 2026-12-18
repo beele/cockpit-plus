@@ -161,8 +161,8 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.9.38');
-  assert.strictEqual(appJson.requires['cluster-render'], '2.9.13');
+  assert.strictEqual(appJson.version, '0.9.39');
+  assert.strictEqual(appJson.requires['cluster-render'], '2.9.14');
   assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.14');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
 
@@ -212,6 +212,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   fs.mkdirSync(path.join(wocAppDir, 'src'), { recursive: true });
   fs.mkdirSync(path.join(wocAppDir, 'package'), { recursive: true });
 
+  fs.writeFileSync(path.join(crDir, 'cluster-render.conf'), 'upload_kb_per_s = 5500\nupload_floor_kb_per_s = 2000\nupload_burst_ms = 250\nslow_flush_ms = 150\n', 'utf8');
   fs.writeFileSync(path.join(crDir, 'kit', 'map_geometry.h'), 'constexpr uint32_t kMapAreaWidth = 1088;\nconstexpr uint32_t kMapAreaHeight = 480;\n', 'utf8');
   fs.writeFileSync(path.join(crDir, 'kit', 'map_geometry.cpp'), 'if (tex_w > kMapAreaWidth || tex_h > kMapAreaHeight)\n        return "texture larger than the 1088x480 map area";\n', 'utf8');
   const origAtlas = 'const char *const kAtlasFragmentShader = R"(#version 100\nvoid main() { gl_FragColor = vec4(1.0); })";\n';
@@ -430,7 +431,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
 
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.9.13');
+  assert.strictEqual(res.clusterRenderVersion, '2.9.14');
   assert.strictEqual(res.wazeOnClusterVersion, '2.9.14');
   assert.strictEqual(res.robertnWazeAppVersion, '0.7.3');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
@@ -491,6 +492,13 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(patchedPatchd.includes("out[si + 1] === '12x552+801+108'"));
   assert.ok(fs.readFileSync(path.join(crDir, 'kit', 'map_geometry.h'), 'utf8').includes('kMaxMapTexWidth = 1632'));
   assert.ok(fs.readFileSync(path.join(crDir, 'kit', 'map_geometry.cpp'), 'utf8').includes('tex_h > kMaxMapTexHeight'));
+  // The burst must stay below an exact picture of every map host (FullView 1632x540 at 1.5 B/px = 1.32 MB,
+  // Comfort Wings 896x496 = 667 KB, the stock 1088x480 slot = 783 KB) at the 5500 KB/s ceiling.
+  const crConf = fs.readFileSync(path.join(crDir, 'cluster-render.conf'), 'utf8');
+  assert.ok(/^upload_burst_ms = 100$/m.test(crConf), 'cluster-render upload_burst_ms must be 100');
+  assert.ok(/^upload_kb_per_s = 5500$/m.test(crConf), 'the other upload keys stay as shipped');
+  const burstBytes = 5500 * 1024 * 100 / 1000;
+  [1632 * 540, 896 * 496, 1088 * 480].forEach((px) => assert.ok(burstBytes < px * 1.5, 'burst below an exact ' + px + ' px picture'));
   assert.ok(/^\s*tex_size\s*=\s*1632x720\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*idle_ms\s*=\s*600000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*stall_ms\s*=\s*60000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));

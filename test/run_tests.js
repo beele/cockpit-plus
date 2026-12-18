@@ -41,7 +41,7 @@ const { EfficiencyTracker } = require(path.join(APP_DIR, 'efficiency'));
 const { VehicleProfile, coldRevCeilingRpm, detectAnomaly } = require(path.join(APP_DIR, 'vehicle_profile'));
 const {
     OverlayRenderer, inspectClusterSlotConfig, resolveCornerRightMode, formatLeadHeadwayParts, cabinHvacPalette, CLUSTER_LAYER_NAMES,
-    RIGHT_WIDGET_BASE, SPEED_BASE, TURN_CARD_BASE, ETA_PILL_BASE,
+    RIGHT_WIDGET_BASE, SPEED_BASE, TURN_CARD_BASE, ETA_PILL_BASE, changedRects,
 } = require(path.join(APP_DIR, 'overlay_renderer'));
 const { ClusterRender } = require(VENDOR_FILES['./cluster_render_client']);
 const {
@@ -3339,8 +3339,8 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.9.38');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.13');
+        assert.strictEqual(appSpec.version, '0.9.39');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.14');
         assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.14');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
@@ -5829,6 +5829,77 @@ function inBox(x, y, box) {
         assert.strictEqual(r.layers.corner_right.visible, false);
         r.close();
         fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    await test('Widget uploads send each changed band, not one box around every change', () => {
+        const w = 200, h = 160;
+        const paint = (buf, x0, y0, rw, rh, v) => {
+            for (let y = y0; y < y0 + rh; y++) buf.fill(v, (y * w + x0) * 4, (y * w + x0 + rw) * 4);
+        };
+        const was = Buffer.alloc(w * h * 4);
+        assert.strictEqual(changedRects(was, Buffer.from(was), w, h), null, 'identical: nothing to send');
+        assert.deepStrictEqual(changedRects(null, was, w, h), [{ x: 0, y: 0, w, h }], 'no earlier picture: all of it');
+
+        // Two small changes in opposite corners: two tight rects, not one box over the whole layer
+        const corners = Buffer.from(was);
+        paint(corners, 4, 2, 10, 6, 200);
+        paint(corners, 180, 150, 12, 8, 90);
+        assert.deepStrictEqual(changedRects(was, corners, w, h), [{ x: 4, y: 2, w: 10, h: 6 }, { x: 180, y: 150, w: 12, h: 8 }]);
+
+        // A line of text across three bands (the media title as it scrolls): one rect, as before
+        const line = Buffer.from(was);
+        paint(line, 20, 10, 100, 40, 255);
+        assert.deepStrictEqual(changedRects(was, line, w, h), [{ x: 20, y: 10, w: 100, h: 40 }]);
+
+        // A diagonal edge (as a gauge bar's curve moves) through all 10 bands: at most 4 rects, apart,
+        // carrying every changed pixel, at a fraction of one bounding box (167x160)
+        const diag = Buffer.from(was);
+        for (let y = 0; y < h; y++) paint(diag, y, y, 8, 1, 255);
+        const rects = changedRects(was, diag, w, h);
+        assert(rects.length <= 4, 'at most 4 rects (cluster-render keeps 16 pending per image), got ' + rects.length);
+        for (let i = 1; i < rects.length; i++) assert(rects[i].y >= rects[i - 1].y + rects[i - 1].h, 'rects must not overlap');
+        const area = rects.reduce((sum, r) => sum + r.w * r.h, 0);
+        assert(area < 167 * 160 / 3, 'diagonal sent as ' + area + ' px');
+        const applied = Buffer.from(was);
+        rects.forEach((r) => {
+            for (let y = r.y; y < r.y + r.h; y++) diag.copy(applied, (y * w + r.x) * 4, (y * w + r.x) * 4, (y * w + r.x + r.w) * 4);
+        });
+        assert(applied.equals(diag), 'the rects must carry every changed pixel');
+
+        // _upload: whole the first time, then the rects' pixels packed one after another, whole again past 72 %
+        const ops = [];
+        class RectCR extends EventEmitter {
+            constructor() { super(); this._n = 1; this.targets = 'map:1088x480,panel:1920x720'; }
+            connect() {}
+            close() {}
+            image() { return this._n++; }
+            pixels(ref, rs, buf) { ops.push({ ref, rects: rs, buf: Buffer.from(buf) }); return true; }
+            set() {}
+            drop() {}
+            host() {}
+            unhost() {}
+        }
+        const r = new OverlayRenderer({ ClusterRender: RectCR, allowPanel: true });
+        r.connect();
+        const l = r._ensureLayer('probe', { target: 'panel', x: 0, y: 0, w, h });
+        r._upload('probe');
+        assert.strictEqual(ops.length, 1);
+        assert.strictEqual(ops[0].rects, null, 'first upload: the whole image');
+        const sentBefore = r.bytesSent;
+        paint(l.cv.d, 4, 2, 10, 6, 200);
+        paint(l.cv.d, 180, 150, 12, 8, 90);
+        r._upload('probe');
+        assert.deepStrictEqual(ops[1].rects, [{ x: 4, y: 2, w: 10, h: 6 }, { x: 180, y: 150, w: 12, h: 8 }]);
+        assert.strictEqual(ops[1].buf.length, (10 * 6 + 12 * 8) * 4, 'only the two rects\' pixels');
+        assert.strictEqual(r.bytesSent - sentBefore, ops[1].buf.length);
+        assert.strictEqual(ops[1].buf[0], 200, 'first rect first');
+        assert.strictEqual(ops[1].buf[10 * 6 * 4], 90, 'second rect after it');
+        r._upload('probe');
+        assert.strictEqual(ops.length, 2, 'unchanged: nothing sent');
+        paint(l.cv.d, 0, 0, w, 120, 7);
+        r._upload('probe');
+        assert.strictEqual(ops[2].rects, null, 'most of the layer changed: the whole image');
+        r.close();
     });
 
     console.log('\nAll ' + passed + ' tests passed.');
