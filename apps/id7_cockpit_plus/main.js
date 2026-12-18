@@ -458,6 +458,7 @@ mgu.run({
             gear_d:         { label: 'Gear display',             xKey: 'gearNudgeX',          yKey: 'gearNudgeY',         minX: -300, maxX: 960, minY: -360, maxY: 220 },
             cluster_all:    { label: 'Cluster outer readouts',   xKey: 'clusterNudgeX',       yKey: 'clusterNudgeY',      minX: -12,  maxX: 12,  minY: -12,  maxY: 12  },
             hud_all:        { label: 'HUD telemetry & nav',      xKey: 'hudNudgeX',           yKey: 'hudNudgeY',          minX: -40,  maxX: 40,  minY: -40,  maxY: 40  },
+            hud_headway:    { label: 'Lead-car headway (HUD)', xKey: 'hudHeadwayNudgeX', yKey: 'hudHeadwayNudgeY', minX: -284, maxX: 396, minY: -139, maxY: 300 },
         };
 
         function currentPosTarget() {
@@ -579,7 +580,8 @@ mgu.run({
             if (settings.get('hvSocGauge') !== false && (model.profile.vehicleType === 'phev' || model.profile.vehicleType === 'bev')) clusExtras.push('HV%');
             const mapModeVal = String(settings.get('mapHostMode') || 'fullview_dials');
             const mapModeLbl = mapModeVal === 'center_panel' ? tm('Center Map')
-                : (mapModeVal === 'native' ? tm('Native Map') : tm('FullView'));
+                : (mapModeVal === 'comfort_wings' ? 'Comfort Wings Map'
+                    : (mapModeVal === 'native' ? tm('Native Map') : tm('FullView')));
             const clusLine = mapModeLbl +
                 '  |  ' + tm('Widgets') + ': ' + (rwParts.length ? rwParts.join('+') : tm('Off')) +
                 (clusExtras.length ? ('  |  +' + clusExtras.join('/')) : '') +
@@ -631,13 +633,14 @@ mgu.run({
             const maskTag = (sum.crHostLayers && sum.bezelMaskMode && sum.bezelMaskMode !== 'off')
                 ? (' mask=' + sum.bezelMaskMode + (sum.crHostMask ? '(shader)' : '(hm=0)'))
                 : '';
+            const guardTag = sum.wideMapGuardLeftMs > 0 ? (' rehost-in=' + (sum.wideMapGuardLeftMs / 1000).toFixed(1) + 's') : '';
             const wocTag = sum.wazeStatus
                 ? ('woc=' + (sum.wazeStatus.state || '?') + '@' + (sum.wazeStatus.target || '?') + (sum.wazeStatus.error ? '(' + sum.wazeStatus.error + ')' : ''))
                 : 'woc=absent';
             setTwoRow(
                 'DIAG_RENDER',
                 'Cluster & HUD Renderer (' + connState + ' - Font: ' + fontTag + ')',
-                clusterModeNote + ' | ' + hostTag + (sum.mapHostedInto ? '->' + sum.mapHostedInto : '') + maskTag + ' | ' + wocTag + ' | ' + hudNote + ' | Layers: ' + renderer.layerCount() + '/64 (' +
+                clusterModeNote + ' | ' + hostTag + (sum.mapHostedInto ? '->' + sum.mapHostedInto : '') + maskTag + guardTag + ' | ' + wocTag + ' | ' + hudNote + ' | Layers: ' + renderer.layerCount() + '/64 (' +
                     (renderer.pixelBytesTotal() / 1048576).toFixed(2) + ' MiB)' + refusedNote
             );
 

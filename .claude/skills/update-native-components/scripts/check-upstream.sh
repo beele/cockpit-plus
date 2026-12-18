@@ -40,6 +40,10 @@ IDRIVE=$WORK/idrive-apps
 sync_repo() { # <owner/repo> <dir>
   if [ ! -d "$2/.git" ]; then
     git clone -q "https://github.com/$1.git" "$2"
+  elif ! git -C "$2" rev-parse --git-dir >/dev/null 2>&1; then
+    # macOS's periodic /tmp cleanup can delete files inside an old clone
+    echo "check-upstream: $2 is a broken git clone (partly cleaned up?); remove it or pass another --work" >&2
+    exit 1
   fi
   git -C "$2" fetch -q --tags origin
   git -C "$2" remote set-head origin -a >/dev/null

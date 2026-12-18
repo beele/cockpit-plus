@@ -813,14 +813,118 @@ function getSplitEllipseBezelCanvas(featherPx) {
   return cv;
 }
 
+// Mirrors cluster-render mask_mode 3 revision 2 (native/fullview-patch.js COMFORT_WINGS_MASK_GLSL).
+function comfortWingsSdf(wx, wy) {
+  const smin = (a, b, k) => {
+    const h = Math.max(0, Math.min(1, 0.5 + 0.5 * (b - a) / k));
+    return b + (a - b) * h - k * h * (1 - h);
+  };
+  const ax = Math.abs(wx - 960);
+  const d = wy - 345;
+  const s = d < 0 ? 0.764 : 0.425;
+  const q = Math.sqrt(d * d + 1600);
+  const sideW = 446 - s * (q - 40);
+  const slope = s * d / q;
+  let sd = (ax - sideW) / Math.sqrt(1 + slope * slope);
+  sd = -smin(-sd, -((ax - 202 - 5.2 * (wy - 112)) * 0.18886), 4);
+  sd = -smin(-sd, -(112 - wy), 10);
+  sd = -smin(-sd, -(wy - 608), 30);
+  if (wx < 960) {
+    const px = Math.abs(wx - 528.5) - 120.5, py = Math.abs(wy - 368) - 24;
+    const box = Math.hypot(Math.max(px, 0), Math.max(py, 0)) + Math.min(Math.max(px, py), 0) - 28;
+    sd = -smin(-sd, box, 24);
+  }
+  return sd;
+}
+// Edge fade of mask_mode 3 (mask_feather px inward), drawn as the bench's dark backdrop over the map.
+let cachedComfortWingsFade = null;
+let cachedComfortWingsFadePx = -1;
+function getComfortWingsFadeCanvas(featherPx) {
+  if (cachedComfortWingsFade && cachedComfortWingsFadePx === featherPx) return cachedComfortWingsFade;
+  const x0 = 512, y0 = 112, w = 896, h = 496;
+  const cv = document.createElement('canvas');
+  cv.width = w;
+  cv.height = h;
+  const c = cv.getContext('2d');
+  const img = c.createImageData(w, h);
+  const d = img.data;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const sd = comfortWingsSdf(x0 + x, y0 + y);
+      if (sd >= 0 || sd <= -featherPx) continue;
+      const t = (sd + featherPx) / featherPx;
+      const o = (y * w + x) * 4;
+      d[o] = 2; d[o + 1] = 4; d[o + 2] = 9;
+      d[o + 3] = Math.round(t * t * (3 - 2 * t) * 255);
+    }
+  }
+  c.putImageData(img, 0, 0);
+  cachedComfortWingsFade = cv;
+  cachedComfortWingsFadePx = featherPx;
+  return cv;
+}
+let cachedComfortWingsPath = null;
+function comfortWingsPath() {
+  if (cachedComfortWingsPath) return cachedComfortWingsPath;
+  // Trace the zero level per row (leftmost/rightmost inside x); the shape has no holes.
+  const left = [], right = [];
+  for (let y = 112; y <= 608; y += 2) {
+    let l = -1, r = -1;
+    for (let x = 512; x <= 1408; x += 1) {
+      if (comfortWingsSdf(x, y) <= 0) { if (l < 0) l = x; r = x; }
+    }
+    if (l < 0) continue;
+    left.push([l, y]);
+    right.push([r, y]);
+  }
+  const p = new Path2D();
+  right.forEach(([x, y], i) => (i ? p.lineTo(x, y) : p.moveTo(x, y)));
+  for (let i = left.length - 1; i >= 0; i--) p.lineTo(left[i][0], left[i][1]);
+  p.closePath();
+  cachedComfortWingsPath = p;
+  return p;
+}
+function fullviewMaskHalfWidth(y) {
+  if (y <= 360) {
+    const u = Math.max(0, Math.min(1.4, (360 - y) / 237));
+    return 808 + u * (-42.11 + u * (-230.84 + u * (172.68 - 157.64 * u)));
+  }
+  const v = Math.max(0, Math.min(1.4, (y - 360) / 239));
+  return 808 + v * (-30.44 + v * (-144.06 + 18.44 * v));
+}
+
+function traceFullviewMask(ctx) {
+  const sideTop = 112, sideBottom = 598;
+  const topHalf = fullviewMaskHalfWidth(sideTop);
+  const bottomHalf = fullviewMaskHalfWidth(sideBottom);
+  ctx.beginPath();
+  ctx.moveTo(960, 86);
+  ctx.quadraticCurveTo(960 + topHalf * 0.55, 86, 960 + topHalf, sideTop);
+  for (let y = sideTop + 4; y < sideBottom; y += 4) {
+    ctx.lineTo(960 + fullviewMaskHalfWidth(y), y);
+  }
+  ctx.quadraticCurveTo(960 + bottomHalf, sideBottom, 960 + bottomHalf * 0.52, 606);
+  ctx.quadraticCurveTo(960, 612, 960 - bottomHalf * 0.52, 606);
+  ctx.quadraticCurveTo(960 - bottomHalf, sideBottom, 960 - fullviewMaskHalfWidth(sideBottom - 4), sideBottom - 4);
+  for (let y = sideBottom - 8; y > sideTop; y -= 4) {
+    ctx.lineTo(960 - fullviewMaskHalfWidth(y), y);
+  }
+  ctx.quadraticCurveTo(960 - topHalf, sideTop, 960, 86);
+  ctx.closePath();
+}
+
 function drawHostedFullviewMap(ctx, rect, applyBezelMask, featherPx) {
   const rx = rect.x, ry = rect.y, rw = rect.w, rh = rect.h;
   ctx.save();
-  ctx.beginPath();
-  if (rw < 1400) {
-    ctx.roundRect(rx, ry, rw, rh, 18);
+  if (rect.mask_mode === 3) {
+    ctx.beginPath();
+    ctx.clip(comfortWingsPath());
+    ctx.beginPath();
+  } else if (rect.mask_mode === 1) {
+    traceFullviewMask(ctx);
   } else {
-    ctx.rect(rx, ry, rw, rh);
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, rw, rh, 18);
   }
   ctx.clip();
 
@@ -924,6 +1028,9 @@ function drawHostedFullviewMap(ctx, rect, applyBezelMask, featherPx) {
   // Apply real split-ellipse KOMBI4 bezel corner fade (BEZEL_MASK_FS parity!)
   if (applyBezelMask && rw >= 1600 && rh >= 700) {
     ctx.drawImage(getSplitEllipseBezelCanvas(featherPx), rx, ry);
+  }
+  if (rect.mask_mode === 3 && Number(rect.mask_feather) > 1.5) {
+    ctx.drawImage(getComfortWingsFadeCanvas(Math.min(160, Number(rect.mask_feather))), 512, 112);
   }
   ctx.restore();
 }
@@ -1064,7 +1171,11 @@ function drawClusterMapAndForeground(ctx) {
       drawHostedFullviewMap(ctx, hosted, Boolean(effectLayer), bezelFeather);
     } else {
       // Unhosted / Map Host Off: small stock 0x100 window
-      drawHostedFullviewMap(ctx, { x: 664, y: 126, w: 528, h: 452 }, false, bezelFeather);
+      const b = geometry.CENTER_MAP || [660, 120, 1200, 585];
+      drawHostedFullviewMap(ctx, {
+        x: b[0] + 4, y: b[1] + 6, w: b[2] - b[0] - 12, h: b[3] - b[1] - 13,
+        mask_mode: 0,
+      }, false, bezelFeather);
     }
   }
 
@@ -1164,8 +1275,8 @@ function renderPanel() {
 
   if (showGuides) drawGuides(ctx, 'panel');
   const hostDesc = (mapSource === 'carplay' && hostState && hostState.shown)
-    ? (hostState.w >= 1600 ? ('FullView 1632×720 · feather ' + bezelFeather + 'px') : ('Center ' + hostState.w + '×' + hostState.h))
-    : 'Native 0x100';
+    ? (hostState.mask_mode === 3 ? 'Comfort Wings · 896×496 · fade ' + (hostState.mask_feather || 0) + 'px' : (hostState.mask_mode === 1 ? 'FullView · mask feather ' + (hostState.mask_feather || bezelFeather) + 'px' : 'Map ' + hostState.w + '×' + hostState.h))
+    : 'Center Small Map · native 0x100';
   document.getElementById('panelMeta').textContent = list.length + ' layers visible · ' + hostDesc + ' · ' + clusterStyle;
 }
 

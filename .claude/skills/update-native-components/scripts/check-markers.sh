@@ -22,6 +22,8 @@ $CR/src/video_layer.h	masked_quads_	bezel/dial mask state in VideoLayer
 $CR/src/video_layer.cpp	if \(ma <= 0\.002\) discard;	mask shaders in the video layer
 $CR/src/compositor.cpp	Compositor::mask_effects\(\)	compositor builds the mask effects
 $CR/src/server.cpp	"host_mask"	host_mask capability reported to clients
+$CR/src/video_layer.cpp	float sdCh = 	Comfort Wings mask shape (mask_mode 3)
+$CR/src/server.cpp	"host_mask_wings"	Comfort Wings mask revision reported to clients
 $CR/component.json	"uninstallable": true	cluster-render uninstallable
 $WOC/waze-on-cluster.conf	^${S}tex_size${S}=${S}1632x720	conf: 1632x720 texture
 $WOC/waze-on-cluster.conf	^${S}waze_nav${S}=${S}1	conf: Waze extractor on

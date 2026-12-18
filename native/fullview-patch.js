@@ -19,14 +19,14 @@ const path = require('path');
 // Published package versions stay in Cockpit+'s own upgrade stream. The source
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
-  clusterRender: '2.9.12',   // upstream cluster-render 0.9.7
-  wazeOnCluster: '2.9.13',   // upstream waze-on-cluster 0.16.6 (+ pan_blocks 1, Waze extractor off the map loop, cockpit-waze-nav)
-  robertnWazeApp: '0.7.2'    // upstream robertn_waze_cluster 0.7.1 (above Hyperionism's 0.7.1)
+  clusterRender: '2.9.13',   // upstream cluster-render 0.9.11 (+ bmw-apps' Comfort Wings mask, mask_mode 3)
+  wazeOnCluster: '2.9.14',   // upstream waze-on-cluster 0.16.9 (+ pan_blocks 1, Waze extractor off the map loop, cockpit-waze-nav)
+  robertnWazeApp: '0.7.3'    // upstream robertn_waze_cluster 0.7.2 (above Hyperionism's 0.7.1)
 };
 
 const UPSTREAM_PINS = {
   idriveAppsRepo: 'robertnisipeanu/idrive-apps',
-  idriveAppsCommit: '2cafdd61153b2b285aa34c2ba6c79347f2b53926'    // release: cluster-render@0.9.7, waze-on-cluster@0.16.6
+  idriveAppsCommit: 'f726a238ff0fd5933f6be4c9b9d73b533b4a7c73'    // release: cluster-render@0.9.11 (waze-on-cluster@0.16.9, robertn_waze_cluster@0.7.2)
 };
 
 function replaceExactOrThrow(text, target, replacement, label) {
@@ -71,6 +71,42 @@ function patchMapGeometry(crDir) {
   }
 }
 
+// Comfort Wings mask (mode 3), revision 2. Fitted to a photo of the stock G20 Comfort
+// layout with the map off, in 1920x720 compositor coordinates. The inner wing rims
+// are ~205px half-width at the top (y=99..113), widen almost linearly to ~450px at
+// y=345 and narrow to ~369px at y=572. The aperture stays ~5px inside those rims:
+//   - sides: two-slope hyperbola peaking at y=345 (446px), upper slope 0.764, lower 0.425
+//   - top corners: chamfer 202px + 5.2px per row, so the map clears the wing tips
+//   - speed pocket: rounded box x=380..677, y=316..420 left of center, so the stock
+//     digital speed and its "km/h" (drawn by KOMBI below slot 0x203) are never covered;
+//     edges fitted to a photo of the hosted map
+//   - edge fade: mask_feather px (the app sends 50) inward from the whole outline,
+//     pocket included, so the outline itself stays fully transparent; mask_feather
+//     0 or 1 keeps a crisp 2.5px antialiased edge
+// Hosts are told the revision through the
+// hello key host_mask_wings so the app never sends mode 3 to an older binary, whose
+// shader would draw the soft Center mask instead.
+const COMFORT_WINGS_MASK_REVISION = 2;
+const COMFORT_WINGS_MASK_GLSL = [
+  '        } else {',
+  '            float dWy = wy - 345.0;',
+  '            float sSlope = dWy < 0.0 ? 0.764 : 0.425;',
+  '            float qWy = sqrt(dWy * dWy + 1600.0);',
+  '            float sideW = 446.0 - sSlope * (qWy - 40.0);',
+  '            float sideSlope = sSlope * dWy / qWy;',
+  '            float sd = (ax - sideW) / sqrt(1.0 + sideSlope * sideSlope);',
+  '            float sdCh = (ax - 202.0 - 5.2 * (wy - 112.0)) * 0.18886;',
+  '            sd = -smin_m(-sd, -sdCh, 4.0);',
+  '            sd = -smin_m(-sd, -(112.0 - wy), 10.0);',
+  '            sd = -smin_m(-sd, -(wy - 608.0), 30.0);',
+  '            if (wx < 960.0) {',
+  '                vec2 pq = abs(vec2(wx - 528.5, wy - 368.0)) - vec2(120.5, 24.0);',
+  '                float box = length(max(pq, 0.0)) + min(max(pq.x, pq.y), 0.0) - 28.0;',
+  '                sd = -smin_m(-sd, box, 24.0);',
+  '            }',
+  '            float fW = clamp(u_mask.y, 0.0, 160.0);',
+  '            ma = fW > 1.5 ? 1.0 - smoothstep(-fW, 0.0, sd) : 1.0 - smoothstep(-1.25, 1.25, sd);'
+].join('\n');
 const MASK_VIDEO_SHADERS_CPP = [
   'const char *const kMaskAtlasFragmentShader = R"(#version 100',
   'precision highp float;',
@@ -130,7 +166,7 @@ const MASK_VIDEO_SHADERS_CPP = [
   '                ma = 1.0 - smoothstep(-1.0, 0.0, nd);',
   '                ma = ma * (1.0 - 0.35 * dayBoost * (1.0 - ma));',
   '            }',
-  '        } else {',
+  '        } else if (u_mask.x < 2.5) {',
   '            float dy = (wy - 360.0) / 248.0;',
   '            float sdTop = 112.0 - wy;',
   '            float sdBot = wy - 608.0;',
@@ -142,6 +178,7 @@ const MASK_VIDEO_SHADERS_CPP = [
   '            float sd = -smin_m(-sdSide, -sdTop, 30.0);',
   '            sd = -smin_m(-sd, -sdBot, 30.0);',
   '            ma = 1.0 - smoothstep(-fC, 0.0, sd);',
+  COMFORT_WINGS_MASK_GLSL,
   '        }',
   '        if (ma <= 0.002) discard;',
   '    }',
@@ -219,7 +256,7 @@ const MASK_VIDEO_SHADERS_CPP = [
   '                ma = 1.0 - smoothstep(-1.0, 0.0, nd);',
   '                ma = ma * (1.0 - 0.35 * dayBoost * (1.0 - ma));',
   '            }',
-  '        } else {',
+  '        } else if (u_mask.x < 2.5) {',
   '            float dy = (wy - 360.0) / 248.0;',
   '            float sdTop = 112.0 - wy;',
   '            float sdBot = wy - 608.0;',
@@ -231,6 +268,7 @@ const MASK_VIDEO_SHADERS_CPP = [
   '            float sd = -smin_m(-sdSide, -sdTop, 30.0);',
   '            sd = -smin_m(-sd, -sdBot, 30.0);',
   '            ma = 1.0 - smoothstep(-fC, 0.0, sd);',
+  COMFORT_WINGS_MASK_GLSL,
   '        }',
   '        if (ma <= 0.002) discard;',
   '    }',
@@ -584,14 +622,14 @@ function patchHostVideoMask(crDir) {
     fs.writeFileSync(compPath, comp, 'utf8');
   }
 
-  // 5. src/server.cpp: advertise host_mask=1 & parse mask_mode / mask_feather in op_host()
+  // 5. src/server.cpp: advertise host_mask=1 (+ Comfort Wings mask revision) & parse mask_mode / mask_feather in op_host()
   const srvPath = path.join(crDir, 'src', 'server.cpp');
   let srv = fs.readFileSync(srvPath, 'utf8');
   if (srv.indexOf('"host_mask"') === -1) {
     srv = replaceExactOrThrow(
       srv,
       '{"host_edge", "1"},',
-      '{"host_edge", "1"},\n                                 {"host_mask", "1"},',
+      '{"host_edge", "1"},\n                                 {"host_mask", "1"},\n                                 {"host_mask_wings", "' + COMFORT_WINGS_MASK_REVISION + '"},',
       'src/server.cpp hello'
     );
     srv = replaceExactOrThrow(

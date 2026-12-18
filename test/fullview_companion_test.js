@@ -161,9 +161,9 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.9.37');
-  assert.strictEqual(appJson.requires['cluster-render'], '2.9.12');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.13');
+  assert.strictEqual(appJson.version, '0.9.38');
+  assert.strictEqual(appJson.requires['cluster-render'], '2.9.13');
+  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.14');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
 
   const dryRes = childProcess.execFileSync(
@@ -430,9 +430,9 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
 
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.9.12');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.9.13');
-  assert.strictEqual(res.robertnWazeAppVersion, '0.7.2');
+  assert.strictEqual(res.clusterRenderVersion, '2.9.13');
+  assert.strictEqual(res.wazeOnClusterVersion, '2.9.14');
+  assert.strictEqual(res.robertnWazeAppVersion, '0.7.3');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('kMaskAtlasFragmentShader'));
@@ -441,6 +441,14 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(vlCppOut.includes('if (ma <= 0.002) discard;'));
   assert.ok(vlCppOut.includes('ax < 620.0 - fPx * 1.4') && vlCppOut.includes('-42.11') && vlCppOut.includes('topY = 86.0 + 26.0 * tTop * tTop') && vlCppOut.includes('botY = 606.0 - 8.0 * tBot * tBot') && vlCppOut.includes('dayBoost') && vlCppOut.includes('fSide') && vlCppOut.includes('fTop') && vlCppOut.includes('fBot'));
   assert.ok(vlCppOut.includes('halfW = 560.0 - 220.0 * aDy') && vlCppOut.includes('sqrt(dy * dy + 0.025)') && !vlCppOut.includes('leftX = 612.0') && vlCppOut.includes('112.0 - wy') && vlCppOut.includes('wy - 608.0'));
+  assert.ok(vlCppOut.includes('float sideW = 446.0 - sSlope * (qWy - 40.0);') && vlCppOut.includes('dWy < 0.0 ? 0.764 : 0.425') && vlCppOut.includes('smoothstep(-1.25, 1.25, sd)'), 'mode 3 must use the photo-fitted Comfort Wings rim curve with a crisp antialiased edge');
+  assert.ok(vlCppOut.includes('(ax - 202.0 - 5.2 * (wy - 112.0))'), 'mode 3 top corners must clear the wing tips');
+  assert.ok(vlCppOut.includes('vec2(wx - 528.5, wy - 368.0)') && vlCppOut.includes('vec2(120.5, 24.0)') && vlCppOut.includes('sd = -smin_m(-sd, box, 24.0);'), 'mode 3 must keep a pocket for the stock digital speed');
+  assert.ok(!vlCppOut.includes('sideW = 465.0 - 275.0 * curve'), 'revision 1 wings curve must be gone');
+  assert.strictEqual(vlCppOut.split('float sideW = 446.0 - sSlope').length - 1, 2, 'atlas and block shaders must share the same wings mask');
+  assert.strictEqual(vlCppOut.split('ma = fW > 1.5 ? 1.0 - smoothstep(-fW, 0.0, sd) : 1.0 - smoothstep(-1.25, 1.25, sd);').length - 1, 2,
+    'mode 3 fades inward over mask_feather px from the whole outline, crisp when 0');
+  assert.ok(vlCppOut.includes('float fW = clamp(u_mask.y, 0.0, 160.0);'));
   assert.ok(vlCppOut.includes('VideoLayer::set_mask()'));
   assert.ok(vlCppOut.includes('want_mask != masked_quads_ && (atlas_quad_ || block_quad_)'));
   assert.ok(vlCppOut.includes('!p_.always_packed && atlas_buf_'));
@@ -463,10 +471,11 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('edge_fx_[video->dictionary() ? 2 : 1], mask_fx_[0], mask_fx_[1])'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.h'), 'utf8').includes('bool mask_effects();'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'server.cpp'), 'utf8').includes('"host_mask"'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'server.cpp'), 'utf8').includes('{"host_mask_wings", "2"},'), 'hello must advertise the Comfort Wings mask revision');
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(crDir, 'component.json'), 'utf8')).uninstallable, true);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocDir, 'component.json'), 'utf8')).uninstallable, true);
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.7.2');
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.7.2');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.7.3');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.7.3');
   assert.ok(fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8').includes("ps.res !== '1632x720'"));
   const patchedWazeControl = fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8');
   assert.ok(patchedWazeControl.includes("ps.res !== '1632x720'"));
@@ -555,7 +564,7 @@ function testOverlayRendererFullviewMapHost() {
 
   const calls = { hosts: [], unhosts: [], effects: [], sets: [], uniforms: [] };
   class StubCR extends EventEmitter {
-    constructor() { super(); this._next = 1; this.targets = 'map:1088x480,panel:1920x720,hud:800x480'; this.hostLayers = true; this.hostMask = true; this.renderState = true; }
+    constructor() { super(); this._next = 1; this.targets = 'map:1088x480,panel:1920x720,hud:800x480'; this.hostLayers = true; this.hostMask = true; this.hostMaskWings = 2; this.renderState = true; }
     connect() { this.emit('ready'); }
     close() {}
     image() { return this._next++; }
@@ -607,6 +616,16 @@ function testOverlayRendererFullviewMapHost() {
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 44);
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials', mapBezelFeather: 'standard' }, 1095);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 52);
+
+  // Comfort Wings gets its own fitted, curved video mask; its map stays inside the inner wing rims.
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'comfort_wings' }, 1098);
+  const comfortHost = calls.hosts[calls.hosts.length - 1];
+  assert.deepStrictEqual(comfortHost.opts, {
+    target: 'map', x: 512, y: 112, w: 896, h: 496, src_x: 244, src_y: 74, src_w: 596, src_h: 330,
+    shown: 1, mask_mode: 3, mask_feather: 50
+  });
+  assert.strictEqual(r.lastSummary.hostModeActive, 'comfort_wings');
+  assert.strictEqual(r.lastSummary.bezelMaskMode, 'comfort_wings');
 
   // 3. Center Small Map ('center_panel' / legacy 'center') unhosts map to native 0x100 (authentic OEM trapezoid cutout)
   // while keeping panel 0x203 active (outer vitals + self-drawn BC right_widget) and NOT auto-enabling redrawn speed!
@@ -661,6 +680,203 @@ function testOverlayRendererFullviewMapHost() {
   assert.strictEqual(resolvedPartial.speedUnit, 'kmh');
   assert.strictEqual(resolvedPartial.distUnit, 'km');
   r.close();
+
+}
+
+function testWideMapRehostGuard() {
+  // Once FullView / Comfort Wings goes off while still selected, it is hosted again 5 s later at
+  // the earliest, so a short stock pop-up (Traffic Camera Information) is not covered right away.
+  const builtJsDir = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript');
+  const { OverlayRenderer } = require(path.join(builtJsDir, 'overlay_renderer.js'));
+  const { resolveUnits } = require(path.join(builtJsDir, 'units.js'));
+  const calls = { hosts: [], unhosts: [] };
+  class StubCR extends EventEmitter {
+    constructor() { super(); this._next = 1; this.targets = 'map:1088x480,panel:1920x720,hud:800x480'; this.hostLayers = true; this.hostMask = true; this.hostMaskWings = 2; this.renderState = true; }
+    connect() { this.emit('ready'); }
+    close() {}
+    image() { return this._next++; }
+    effect() { return this._next++; }
+    pixels() { return true; }
+    set() {}
+    uniform() {}
+    host(into, opts) { calls.hosts.push({ into, opts }); }
+    unhost(target) { calls.unhosts.push(target); }
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-rehost-'));
+  const r = new OverlayRenderer({ ClusterRender: StubCR, allowPanel: true, crStatusPath: path.join(tmp, 'none.txt'), wazeStatusPath: path.join(tmp, 'none.json') });
+  r.connect();
+  const units = resolveUnits({ unitSystem: 'metric' }, {});
+  const model = { units, profile: { kind: 'ice', isPhev: false, isCold: false }, telemetry: { speedKmh: 54, gear: 3 }, efficiency: {} };
+  const callModel = Object.assign({}, model, { telemetry: Object.assign({}, model.telemetry, { callState: 2, callActive: true, callHoldActive: true }) });
+  const fv = { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials' };
+  const cw = { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'comfort_wings' };
+  const lastHostMode = () => calls.hosts.length ? calls.hosts[calls.hosts.length - 1].opts.mask_mode : 0;
+  const goLive = (t, cfg) => {
+    r.render(model, cfg, t);
+    r.cr.emit('target', 'panel', 'shown', 'us', '');
+    r.cr.emit('hosting', 'map', { state: 'live', reason: '' });
+    r.render(model, cfg, t + 10);
+  };
+
+  // 1. KOMBI slot lock (pop-up): the panel leaves the screen while the host stays 'live'.
+  goLive(1000, fv);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'fullview_dials');
+  const unhosts0 = calls.unhosts.length;
+  r.cr.emit('target', 'panel', 'waiting', 'stock', 'slot locked');
+  r.render(model, fv, 2000);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native', 'panel off screen: FullView must step aside at once');
+  assert.ok(calls.unhosts.length > unhosts0 && calls.unhosts[calls.unhosts.length - 1] === 'map', 'map goes back to its own slot');
+  assert.strictEqual(r.lastSummary.wideMapGuardLeftMs, 5000);
+  r.cr.emit('target', 'panel', 'shown', 'us', '');   // cluster-render maps the kept panel again after ~1 s
+  r.render(model, fv, 2900);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native', 'panel back after 0.9 s: map must not cover the pop-up again yet');
+  r.render(model, fv, 6990);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native', 'still inside the 5 s guard');
+  assert.ok(r.lastSummary.wideMapGuardLeftMs > 0);
+  const hosts1 = calls.hosts.length;
+  r.render(model, fv, 7000);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'fullview_dials', 'FullView comes back 5 s after it went off');
+  assert.strictEqual(r.lastSummary.wideMapGuardLeftMs, 0);
+  assert.ok(calls.hosts.length > hosts1 && lastHostMode() === 1);
+
+  // 2. Hosting reports the panel off screen: same guard. A host waiting for another reason does not arm it.
+  goLive(8000, fv);
+  r.cr.emit('hosting', 'map', { state: 'waiting', reason: 'no layer of the client is drawn over its rect on panel' });
+  r.render(model, fv, 8100);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'fullview_dials', 'a host waiting for its own layers is not a pop-up');
+  assert.strictEqual(r.lastSummary.wideMapGuardLeftMs, 0);
+  r.cr.emit('hosting', 'map', { state: 'live', reason: '' });
+  r.render(model, fv, 8200);
+  r.cr.emit('hosting', 'map', { state: 'waiting', reason: 'panel is not on screen (waiting)' });
+  r.render(model, fv, 8300);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native');
+  assert.strictEqual(r.lastSummary.hostingState, '', 'unhost forgets the old live state (the service reports a new host from the start)');
+  r.render(model, fv, 13299);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native');
+  r.render(model, fv, 13300);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'fullview_dials');
+  // A new host first reported 'waiting' (panel still coming up) must not re-arm the guard.
+  r.cr.emit('hosting', 'map', { state: 'waiting', reason: 'panel is not on screen (acquiring)' });
+  r.render(model, fv, 13400);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'fullview_dials', 'no loss without a live host first');
+
+  // 3. Comfort Wings is guarded the same way.
+  goLive(20000, cw);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'comfort_wings');
+  r.cr.emit('target', 'panel', 'waiting', 'stock', 'slot locked');
+  r.render(model, cw, 21000);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native');
+  r.cr.emit('target', 'panel', 'shown', 'us', '');
+  r.render(model, cw, 25999);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native');
+  r.render(model, cw, 26000);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'comfort_wings');
+  assert.strictEqual(lastHostMode(), 3);
+
+  // 4. Phone call (the panel yields as before): a short call waits out the 5 s, a long one does not wait.
+  goLive(30000, fv);
+  r.render(callModel, fv, 31000);
+  assert.strictEqual(r.lastSummary.phoneCallYield, true);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native');
+  r.render(model, fv, 33000);   // 2 s call over
+  assert.strictEqual(r.lastSummary.panelAllowed, true);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native', 'short call: FullView 5 s after it went off, not earlier');
+  r.render(model, fv, 36000);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'fullview_dials');
+  goLive(40000, fv);
+  r.render(callModel, fv, 41000);
+  r.render(callModel, fv, 60000);
+  r.render(model, fv, 60250);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'fullview_dials', 'call longer than 5 s: FullView back as soon as it ends');
+
+  // 5. The user's own mode change is never delayed.
+  goLive(70000, fv);
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'center_panel' }, 70500);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native');
+  r.render(model, fv, 70600);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'fullview_dials', 'Small map -> FullView by hand: no guard');
+  r.render(model, cw, 70700);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'comfort_wings', 'FullView -> Comfort Wings by hand: no guard');
+  // A guard running when the user picks another mode is dropped.
+  goLive(80000, fv);
+  r.cr.emit('target', 'panel', 'waiting', 'stock', 'slot locked');
+  r.render(model, fv, 80100);
+  assert.ok(r.lastSummary.wideMapGuardLeftMs > 0);
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'center_panel' }, 80200);
+  r.cr.emit('target', 'panel', 'shown', 'us', '');
+  r.render(model, fv, 80300);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'fullview_dials');
+  r.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+function testWideMapHostAnchor() {
+  // cluster-render drops a host from layers to the small 0x100 map when none of our layers is drawn
+  // over its rect. On the blank BC page right_widget is hidden (stale MEDIA pixels must not flash),
+  // and over the Comfort Wings rect it was the only one: a transparent anchor layer keeps the host.
+  const builtJsDir = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript');
+  const { OverlayRenderer, HOST_ANCHOR_RECT } = require(path.join(builtJsDir, 'overlay_renderer.js'));
+  const { resolveUnits } = require(path.join(builtJsDir, 'units.js'));
+  const made = [];
+  const sets = [];
+  const pixels = [];
+  const unhosts = [];
+  class StubCR extends EventEmitter {
+    constructor() { super(); this._next = 1; this.targets = 'map:1088x480,panel:1920x720,hud:800x480'; this.hostLayers = true; this.hostMask = true; this.hostMaskWings = 2; this.renderState = true; }
+    connect() { this.emit('ready'); }
+    close() {}
+    image(opts) { const ref = this._next++; made.push(Object.assign({ ref }, opts)); return ref; }
+    effect() { return this._next++; }
+    pixels(ref, rects, buf) { pixels.push({ ref, rects, buf: Buffer.from(buf) }); return true; }
+    set(ref, opts) { sets.push({ ref, opts }); }
+    uniform() {}
+    host() {}
+    unhost(target) { unhosts.push(target); }
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-anchor-'));
+  const r = new OverlayRenderer({ ClusterRender: StubCR, allowPanel: true, crStatusPath: path.join(tmp, 'none.txt'), wazeStatusPath: path.join(tmp, 'none.json') });
+  r.connect();
+  const units = resolveUnits({ unitSystem: 'metric' }, {});
+  const model = { units, profile: { kind: 'ice', isPhev: false, isCold: false }, telemetry: { speedKmh: 54, gear: 3 }, efficiency: {} };
+  const ov = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+  // Comfort Wings on the blank BC page: right_widget hidden, the anchor keeps the host.
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'comfort_wings', rightWidgetMode: 'media' }, 1000);
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'comfort_wings', rightWidgetMode: 'off' }, 1250);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'comfort_wings');
+  assert.strictEqual(r.lastSummary.rightWidgetPage, 'off');
+  assert.strictEqual(r.layers.right_widget.visible, false, 'blank page still hides right_widget (no MEDIA flash)');
+  const anchor = r.layers.host_anchor;
+  assert.ok(anchor && anchor.visible, 'host anchor must stay visible while Comfort Wings is hosted');
+  assert.ok(ov(HOST_ANCHOR_RECT, r.comfortWingsViewport()) && ov(HOST_ANCHOR_RECT, r._fullviewHostRect()), 'anchor lies over both wide host rects');
+  const madeAnchor = made.find((m) => m.ref === anchor.ref);
+  assert.strictEqual(madeAnchor.target, 'panel');
+  // z 10: just below our lowest panel layers (z 11)
+  const otherPanelZ = made.filter((m) => m.target === 'panel' && m.ref !== anchor.ref).map((m) => m.z);
+  assert.ok(otherPanelZ.length > 0 && madeAnchor.z === Math.min(...otherPanelZ) - 1,
+    'anchor just below the lowest of our panel layers, so the map stays under ours and over lower clients\' layers');
+  const anchorFrames = pixels.filter((p) => p.ref === anchor.ref);
+  assert.ok(anchorFrames.length >= 1, 'the anchor needs a first write to be drawn');
+  assert.ok(anchorFrames.every((p) => p.buf.every((b) => b === 0)), 'anchor pixels are fully transparent');
+  assert.strictEqual(unhosts.length, 0, 'blank BC page must not unhost Comfort Wings');
+  // Not resent every frame.
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'comfort_wings', rightWidgetMode: 'off' }, 1500);
+  assert.strictEqual(pixels.filter((p) => p.ref === anchor.ref).length, anchorFrames.length);
+
+  // FullView keeps it too; Small map and a yielded panel hide it.
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials', rightWidgetMode: 'off' }, 1750);
+  assert.strictEqual(r.layers.host_anchor.visible, true);
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'center_panel', rightWidgetMode: 'off' }, 2000);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native');
+  assert.strictEqual(r.layers.host_anchor.visible, false, 'no wide host: no anchor');
+  const callModel = Object.assign({}, model, { telemetry: Object.assign({}, model.telemetry, { callState: 2, callActive: true, callHoldActive: true }) });
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'comfort_wings', rightWidgetMode: 'off' }, 2250);
+  assert.strictEqual(r.layers.host_anchor.visible, true);
+  r.render(callModel, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'comfort_wings', rightWidgetMode: 'off' }, 2500);
+  assert.strictEqual(r.lastSummary.panelAllowed, false);
+  assert.strictEqual(r.layers.host_anchor.visible, false, 'yielded panel hides the anchor with every other panel layer');
+  r.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
 }
 
 function testClusterWidgetPlateToggles() {
@@ -1104,6 +1320,8 @@ async function main() {
     testRepairAndRestoreStaleClusterRenderLocalConf,
     testActivateNoOpWhenWazeAbsent,
     testOverlayRendererFullviewMapHost,
+    testWideMapRehostGuard,
+    testWideMapHostAnchor,
     testClusterWidgetPlateToggles,
     testAppRequiresAndSchema2Catalog,
     testFullviewUpstreamPatcherAndExtraCatalog,

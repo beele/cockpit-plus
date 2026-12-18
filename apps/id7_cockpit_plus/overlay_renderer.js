@@ -270,16 +270,32 @@ const HUD_NAV_BASE = { x: 412, y: 140, w: HUD_NAV_W, h: HUD_NAV_H };
 
 // Slot 0x100 (1088x480 at world 416,120): borderless side-bottom readouts leaving center route x=368..680 100% clear
 const MAP_SPEED_RECT = { x: 16, y: 325, w: 204, h: 84 };
+// Oldest cluster-render Comfort Wings shader revision (hello host_mask_wings) the app will drive.
+const COMFORT_WINGS_MASK_MIN_REVISION = 2;
+// Comfort Wings edge fade (mask_feather of mask_mode 3): the map fades in over this many px
+// inward from its whole outline, speed pocket included.
+const COMFORT_WINGS_FEATHER_PX = 50;
+// Once FullView / Comfort Wings goes off while still selected (a phone call, or the KOMBI taking
+// the panel or the hosted map off screen for a stock pop-up such as Traffic Camera Information or
+// the audio source list), the map stays in its own slot 0x100 for at least this long before it is
+// hosted into the panel again, so a short stock pop-up is not covered again right away.
+const WIDE_MAP_REHOST_GUARD_MS = 5000;
+function isWideMapMode(mode) {
+    return mode === 'fullview_dials' || mode === 'comfort_wings';
+}
 const MAP_LEFT_RECT = { x: 186, y: 380, w: 182, h: 68 };
 const MAP_RIGHT_RECT = { x: 680, y: 374, w: 228, h: 74 };
 // Slot 0x100 (1088x480) Pure Native mode navigation cards (centered at x=544, contend: false)
 const MAP_TURN_CARD_BASE = { x: 354, y: 12, w: 380, h: 90 };
 const MAP_ETA_PILL_BASE = { x: 364, y: 422, w: 360, h: 44 };
-// Transparent panel layer in the middle of the FullView host rect (144,76 1632x540). cluster-render
-// keeps a host from layers live only while the hosting client has a visible layer over its rect
-// (PROTOCOL.md "Hosting from layers"); this one keeps the map hosted whatever widgets are shown.
+// Transparent panel layer in the middle of the FullView host rect (144,76 1632x540), also inside the
+// Comfort Wings rect (512,112 896x496). cluster-render keeps a host from layers live only while the
+// hosting client has a visible layer over its rect (PROTOCOL.md "Hosting from layers"); this one keeps
+// the map hosted whatever widgets are shown. The hosted map is drawn just under the anchor, so z 10,
+// just below our lowest panel layers (z 11): the map stays under all of them, and keeps its place
+// over other clients' lower layers.
 const HOST_ANCHOR_RECT = { x: 952, y: 338, w: 16, h: 16 };
-const HOST_ANCHOR_Z = 1;
+const HOST_ANCHOR_Z = 10;
 
 const CLUSTER_LAYER_NAMES = ['below_speed', 'gear_d', 'brake_rail', 'corner_left', 'corner_right'];
 const PANEL_ALL_LAYERS = [
@@ -1052,6 +1068,10 @@ function formatCornerRightMetric(t, units, mode, thresholds) {
         valText = formatTemp(t.oilTempC, units).text;
         col = (typeof t.oilTempC === 'number' && t.oilTempC >= th.oilWarnC) ? COL.red
             : (typeof t.oilTempC === 'number' && t.oilTempC < th.coldOilC ? COL.icyBlue : COL.white);
+    } else if (mode === 'coolant') {
+        tag = tr('CL');
+        valText = formatTemp(t.coolantTempC, units).text;
+        col = (typeof t.coolantTempC === 'number' && t.coolantTempC >= th.coolantWarnC) ? COL.red : COL.softBlue;
     } else if (mode === 'v12') {
         tag = '12V';
         valText = (typeof t.v12 === 'number' && isFinite(t.v12)) ? (t.v12.toFixed(1) + 'V') : '--';
@@ -1150,6 +1170,10 @@ class OverlayRenderer {
         this.hostModeActive = 'native';
         this.crHostLayers = false;
         this.crHostMask = false;
+        this.crHostMaskWings = 0;
+        this.panelTargetState = '';
+        this._wideMapLostPending = false;
+        this._wideMapGuardUntil = -1;
         this.crRenderState = false;
         this.crTexts = false;
         this._speedGpu = null;
@@ -1168,7 +1192,7 @@ class OverlayRenderer {
     }
 
     isMapHostedLive() {
-        return (this.hostModeActive === 'fullview_dials' || this.hostModeActive === 'center_masked' || this.hostModeActive === 'standby_center') &&
+        return (this.hostModeActive === 'fullview_dials' || this.hostModeActive === 'comfort_wings' || this.hostModeActive === 'center_masked' || this.hostModeActive === 'standby_center') &&
             (this.hostingState === 'live' || this.mapHostedInto === 'panel');
     }
 
@@ -1204,6 +1228,34 @@ class OverlayRenderer {
         };
     }
 
+    comfortWingsViewport() {
+        // The host is the bounding box of the mask_mode 3 aperture (revision 2): the
+        // widest point of the fitted wing rims is 446px half-width at y=345, so the box
+        // never clips the curve into a vertical edge. The shader trims everything else
+        // (wing rims, top chamfers, stock speed pocket).
+        const ms = this._parseMapTargetSize();
+        const dstX = 512;
+        const dstY = 112;
+        const dstW = 896;
+        const dstH = 496;
+        const srcX = Math.max(0, Math.min(ms.w - 32, Math.floor((ms.w * (dstX - 144)) / 1632) & ~1));
+        const srcY = Math.max(0, Math.min(ms.h - 32, Math.floor((ms.h * dstY) / 720) & ~1));
+        const srcW = Math.max(32, Math.min(ms.w - srcX, Math.floor((ms.w * dstW) / 1632) & ~1));
+        const srcH = Math.max(32, Math.min(ms.h - srcY, Math.floor((ms.h * dstH) / 720) & ~1));
+        return {
+            target: 'map',
+            x: dstX,
+            y: dstY,
+            w: dstW,
+            h: dstH,
+            src_x: srcX,
+            src_y: srcY,
+            src_w: srcW,
+            src_h: srcH,
+            shown: 1,
+        };
+    }
+
     _syncNativeMapZoom(rawVal) {
         const parsed = Math.round(Number(rawVal));
         const pct = (isFinite(parsed) && parsed >= 100 && parsed <= 150) ? parsed : 140;
@@ -1221,12 +1273,23 @@ class OverlayRenderer {
     _syncMapHost(mode, featherMode, standbyCenter, panelAllowed, customFeatherPx) {
         const cleanMode = (mode === 'native' || mode === 'off')
             ? 'native'
-            : ((mode === 'center_panel' || mode === 'center') ? 'center_panel' : 'fullview_dials');
+            : (mode === 'comfort_wings' ? 'comfort_wings'
+                : ((mode === 'center_panel' || mode === 'center') ? 'center_panel' : 'fullview_dials'));
         this.userMapMode = cleanMode;
-        const canShaderHost = Boolean(panelAllowed) && (!this.ready || this.crHostMask);
+        const canHostViewport = Boolean(panelAllowed) && (!this.ready || this.crHostLayers);
+        const canShaderHost = canHostViewport && (!this.ready || this.crHostMask);
+        // cluster-render <= 2.9.10 accepts mask_mode 3 but draws the soft Center mask for it,
+        // clipped by the host rect into hard vertical edges. Only hosts that advertise the
+        // fitted Comfort Wings shape (host_mask_wings >= 2) get mode 3.
+        const canWingsHost = canShaderHost && (!this.ready || this.crHostMaskWings >= COMFORT_WINGS_MASK_MIN_REVISION);
         let effectiveMode = 'native';
         let maskModeNum = 0;
-        if (canShaderHost && cleanMode === 'fullview_dials') {
+        if (canWingsHost && cleanMode === 'comfort_wings') {
+            effectiveMode = 'comfort_wings';
+            // Mode 3 is a dedicated curved aperture following the Comfort Wings' inner rims,
+            // with a pocket that keeps the stock digital speed visible. Thin antialiased edge only.
+            maskModeNum = 3;
+        } else if (canShaderHost && cleanMode === 'fullview_dials') {
             effectiveMode = 'fullview_dials';
             maskModeNum = this.crHostMask ? 1 : 0;
         }
@@ -1237,23 +1300,34 @@ class OverlayRenderer {
             : (featherMode === 'wide' ? 84
                 : (featherMode === 'custom' ? clamp(Math.round(Number(customFeatherPx) || 160), 28, 160) : 52));
         this.mapFeatherPx = featherPx;
-        this.bezelMaskMode = maskModeNum === 1 ? 'dials' : (maskModeNum === 2 ? 'center' : (maskModeNum === 3 ? 'standby' : 'off'));
+        this.bezelMaskMode = maskModeNum === 1 ? 'dials' : (maskModeNum === 2 ? 'center' : (maskModeNum === 3 ? 'comfort_wings' : 'off'));
         if (!this.cr) return;
 
-        const key = effectiveMode + '|' + maskModeNum + '|' + featherPx + '|' + (this.crHostMask ? '1' : '0');
+        const key = effectiveMode + '|' + maskModeNum + '|' + featherPx + '|' + (this.crHostMask ? '1' : '0') + '|' + this.crHostMaskWings;
         if (key === this.hostConfigKey) return;
         this.hostConfigKey = key;
 
         if (wantsHost) {
             if (typeof this.cr.host === 'function') {
-                const hostOpts = maskModeNum > 0
-                    ? Object.assign(this._fullviewHostRect(), { mask_mode: maskModeNum, mask_feather: featherPx })
-                    : this._fullviewHostRect();
+                const hostOpts = effectiveMode === 'comfort_wings'
+                    ? Object.assign(this.comfortWingsViewport(), { mask_mode: maskModeNum, mask_feather: COMFORT_WINGS_FEATHER_PX })
+                    : (maskModeNum > 0
+                        ? Object.assign(this._fullviewHostRect(), { mask_mode: maskModeNum, mask_feather: featherPx })
+                        : this._fullviewHostRect());
                 this.cr.host('panel', hostOpts);
             }
         } else if (typeof this.cr.unhost === 'function') {
             this.cr.unhost('map');
+            // cluster-render forgets an ended host and reports a new one from the start, so a
+            // 'live' kept from before must not count as lost when the next host starts 'waiting'.
+            this.hostingState = '';
+            this.hostingReason = '';
         }
+    }
+    _noteWideMapLoss() {
+        if (!isWideMapMode(this.hostModeActive)) return false;
+        this._wideMapLostPending = true;
+        return true;
     }
 
     canUsePanel() {
@@ -1400,6 +1474,7 @@ class OverlayRenderer {
             this.targets = cr.targets || '';
             this.crHostLayers = Boolean(cr.hostLayers);
             this.crHostMask = Boolean(cr.hostMask);
+            this.crHostMaskWings = Number(cr.hostMaskWings) || 0;
             this.crRenderState = Boolean(cr.renderState);
             this.crTexts = Boolean(cr.texts);
             if (!this.crTexts && this._speedGpu) {
@@ -1410,7 +1485,7 @@ class OverlayRenderer {
             for (let i = 0; i < keys.length; i++) {
                 this.layers[keys[i]].prevBuf = null;
             }
-            this.log.info('cluster-render ready (panelSlot=' + this.slotStatus.panelSlot + ', canPanel=' + this.canUsePanel() + ', hostLayers=' + this.crHostLayers + ', hostMask=' + this.crHostMask + ', texts=' + this.crTexts + ')');
+            this.log.info('cluster-render ready (panelSlot=' + this.slotStatus.panelSlot + ', canPanel=' + this.canUsePanel() + ', hostLayers=' + this.crHostLayers + ', hostMask=' + this.crHostMask + ', hostMaskWings=' + this.crHostMaskWings + ', texts=' + this.crTexts + ')');
         });
         cr.on('hosting', (target, ev) => {
             if (target !== 'map') return;
@@ -1418,6 +1493,9 @@ class OverlayRenderer {
             this.hostingState = (ev && ev.state) ? String(ev.state) : '';
             this.hostingReason = (ev && ev.reason) ? String(ev.reason) : '';
             this.hostConfigKey = '';
+            // Only the panel leaving the screen counts (reason "panel is not on screen (...)"), never
+            // the host waiting because no Cockpit+ layer is drawn over its rect for a moment.
+            if (prev === 'live' && this.hostingState !== 'live' && /not on screen/i.test(this.hostingReason)) this._noteWideMapLoss();
             if (this.hostingState !== prev && typeof this.onHostStateChange === 'function') {
                 try { this.onHostStateChange(); } catch (e) { /* ignore */ }
             }
@@ -1432,6 +1510,18 @@ class OverlayRenderer {
             }
         });
         cr.on('target', (target, state, holder, reason) => {
+            if (target === 'panel') {
+                // A KOMBI slot lock keeps the panel's scene and the map's host 'live', so the
+                // panel leaving the screen is the only sign of a short stock pop-up.
+                const prevPanel = this.panelTargetState;
+                this.panelTargetState = String(state || '');
+                const onScreen = (st) => st === 'shown' || st === 'lingering';
+                if (onScreen(prevPanel) && !onScreen(this.panelTargetState) && this._noteWideMapLoss() &&
+                    typeof this.onHostStateChange === 'function') {
+                    try { this.onHostStateChange(); } catch (e) { /* ignore */ }
+                }
+                return;
+            }
             if (target !== 'map') return;
             this.mapTargetState = String(state || '');
             this.mapTargetReason = String(reason || '');
@@ -1446,6 +1536,9 @@ class OverlayRenderer {
             this.connected = false;
             this.crHostLayers = false;
             this.crHostMask = false;
+            this.crHostMaskWings = 0;
+            this.panelTargetState = '';
+            this._wideMapLostPending = false;
             this.crRenderState = false;
             this.crTexts = false;
             this.hostingState = '';
@@ -1512,7 +1605,8 @@ class OverlayRenderer {
         this._readClusterRenderStatus(now);
         const rawMapMode = (s.mapHostMode === 'native' || s.mapHostMode === 'off')
             ? 'native'
-            : ((s.mapHostMode === 'center_panel' || s.mapHostMode === 'center') ? 'center_panel' : 'fullview_dials');
+            : (s.mapHostMode === 'comfort_wings' ? 'comfort_wings'
+                : ((s.mapHostMode === 'center_panel' || s.mapHostMode === 'center') ? 'center_panel' : 'fullview_dials'));
         const isPureNativeMode = rawMapMode === 'native';
         const isCenterPanelMode = rawMapMode === 'center_panel';
         const isNativeMapMode = isPureNativeMode || isCenterPanelMode;
@@ -1543,7 +1637,21 @@ class OverlayRenderer {
             panelAllowed = canPanel && !nativePanelReleased && !phoneCallYield;
             showMapOverlay = !canPanel && s.fallbackMapBar !== false && wazeOn && !phoneCallYield;
         }
-        const wantHostMode = (panelAllowed && !isOuterOnlyMode) ? rawMapMode : 'native';
+        let wantHostMode = (panelAllowed && !isOuterOnlyMode) ? rawMapMode : 'native';
+        // Re-host guard: only while the user keeps FullView / Comfort Wings selected and Cockpit+ on,
+        // so switching the mode by hand is never delayed.
+        const wideSelected = Boolean(wantCluster && isWideMapMode(rawMapMode));
+        if (this._wideMapLostPending) {
+            this._wideMapLostPending = false;
+            if (wideSelected) this._wideMapGuardUntil = Math.max(this._wideMapGuardUntil, now + WIDE_MAP_REHOST_GUARD_MS);
+        }
+        if (wideSelected && isWideMapMode(this.hostModeActive) && wantHostMode === 'native') {
+            // Our own yield (phone call, panel not allowed) turns it off.
+            this._wideMapGuardUntil = Math.max(this._wideMapGuardUntil, now + WIDE_MAP_REHOST_GUARD_MS);
+        }
+        if (!wideSelected || this._wideMapGuardUntil > now + WIDE_MAP_REHOST_GUARD_MS) this._wideMapGuardUntil = -1;
+        const wideMapGuardLeftMs = wideSelected && this._wideMapGuardUntil > now ? this._wideMapGuardUntil - now : 0;
+        if (wideMapGuardLeftMs > 0) wantHostMode = 'native';
         this._syncMapHost(wantHostMode, s.mapBezelFeather || 'custom', false, panelAllowed && !isOuterOnlyMode, s.mapBezelFeatherCustomPx);
         this._syncNativeMapZoom(s.nativeMapZoom);
 
@@ -1579,6 +1687,8 @@ class OverlayRenderer {
 
         const hx = clamp(Number(s.hudNudgeX) || 0, -40, 40);
         const hy = clamp(Number(s.hudNudgeY) || 0, -40, 40);
+        const headwayNudgeX = clamp(Number(s.hudHeadwayNudgeX) || 0, -284, 396);
+        const headwayNudgeY = clamp(Number(s.hudHeadwayNudgeY) || 0, -139, 300);
         const cx = clamp(Number(s.clusterNudgeX) || 0, -12, 12);
         const cy = clamp(Number(s.clusterNudgeY) || 0, -12, 12);
         const layoutState = this.layoutStore.get(now);
@@ -1895,7 +2005,7 @@ class OverlayRenderer {
             isParked, isCharging, showBrakeRail, brakeHold,
             belowSpeedLine1, belowSpeedLine2, showBelowSpeed,
             iceChargeActive, iceChargeKw, iceChargeLit,
-            panelAllowed, phoneCallYield, hudCallYield,
+            panelAllowed, phoneCallYield, hudCallYield, wideMapGuardLeftMs,
             showHud, showHudMain, showOwnHudNav, showHudRoad, showHudHeadway, hudHeadwayMode,
             showHvSocGauge, showCabinTemp,
             showClusterSpeed, showClusterTurnCard, showClusterEtaPill, showNativeMapTurnCard, showNativeMapEtaPill,
@@ -1910,6 +2020,8 @@ class OverlayRenderer {
             standbyRescue: this.standbyRescue,
             crHostLayers: this.crHostLayers,
             crHostMask: this.crHostMask,
+            crHostMaskWings: this.crHostMaskWings,
+            panelTargetState: this.panelTargetState,
             crRenderState: this.crRenderState,
             bezelMaskMode: this.bezelMaskMode,
             clusterProfile: rawClusterProfile,
@@ -1929,11 +2041,11 @@ class OverlayRenderer {
 
         // 1. CLUSTER PANEL LAYERS (slot 0x203)
         if (panelAllowed) {
-            // 1-0. FullView host anchor. Without a visible layer of ours over the host rect, cluster-render
-            // leaves the host waiting and waze-on-cluster stays on its stock 0x100 slot. At startup nothing
-            // else may cover the rect: the right widget can be blank, and the auto speed readout waits for
+            // 1-0. Host anchor for FullView and Comfort Wings. Without a visible layer of ours over the host rect,
+            // cluster-render leaves the host waiting and waze-on-cluster stays on its stock 0x100 slot. At startup
+            // nothing else may cover the rect: the right widget can be blank, and the auto speed readout waits for
             // the hosted map, so the map stayed at stock size until something (an alert) drew there.
-            if (this.hostModeActive === 'fullview_dials') {
+            if (isWideMapMode(this.hostModeActive)) {
                 this._ensureOrLocal('host_anchor', Object.assign({ target: 'panel', visible: true, z: HOST_ANCHOR_Z }, HOST_ANCHOR_RECT));
                 this._setVisible('host_anchor', true);
                 this._upload('host_anchor');
@@ -2458,11 +2570,12 @@ class OverlayRenderer {
             this._setVisible('hud_main', false);
         }
 
-        // 2b2. HUD LEAD-CAR HEADWAY BADGE (120x41 at x=284..404 < 405 nav, y=139..180 > 138 road & < 202 ACC)
+        // 2b2. HUD lead-car headway badge with independent placement across the 800x480 HUD canvas.
         if (showHudHeadway) {
-            const hwX = clamp(HUD_HEADWAY_BASE.x + hx, 268, 404 - HUD_HEADWAY_BASE.w);
-            const hwMinY = hudTopY + HUD_ROAD_H + 1;
-            const hwY = clamp(HUD_HEADWAY_BASE.y + hy, hwMinY, 201 - HUD_HEADWAY_BASE.h);
+            const hwX = clamp(HUD_HEADWAY_BASE.x + hx + headwayNudgeX,
+                120, 405 - HUD_HEADWAY_BASE.w - 1);
+            const hwY = clamp(HUD_HEADWAY_BASE.y + hy + headwayNudgeY,
+                100, 202 - HUD_HEADWAY_BASE.h);
             const lHudHw = this._ensureOrLocal('hud_headway', {
                 target: 'hud', klass: 'overlay', x: hwX, y: hwY, w: HUD_HEADWAY_BASE.w, h: HUD_HEADWAY_BASE.h, visible: true, z: 13,
             });
@@ -3340,7 +3453,8 @@ class OverlayRenderer {
         drawTextOutline(cv, heroFit.text, heroX, 210, heroFit.size, heroCol, { font: 'num', align: 'right' });
         const unitFit = fitTextLine(cv, scale.unit, 188, [21, 19, 17], 'bold');
         drawTextOutline(cv, unitFit.text, heroX, 242, unitFit.size, isEv ? COL.softBlue : '#d6e0ec', { font: 'bold', align: 'right' });
-        const pwrTag = isEv ? (isRegen ? tr('EV REGEN') : tr('EV DRIVE')) : (isDfco ? tr('COASTING') : tr('GAS ENGINE'));
+        const pwrTag = isEv ? (isRegen ? tr('EV REGEN') : tr('EV DRIVE'))
+            : (isDfco ? tr('COASTING') : tr(isPhev ? 'HYBRID DRIVE' : 'GAS ENGINE'));
         const pwrCol = isEv ? COL.cyan : (isDfco ? COL.cyan : (isIce ? '#f6ba67' : '#b6c6d8'));
         drawTextOutline(cv, pwrTag, heroX, 270, 16, pwrCol, { font: 'bold', align: 'right' });
 
@@ -4443,6 +4557,10 @@ class OverlayRenderer {
         this.hostModeActive = 'native';
         this.crHostLayers = false;
         this.crHostMask = false;
+        this.crHostMaskWings = 0;
+        this.panelTargetState = '';
+        this._wideMapLostPending = false;
+        this._wideMapGuardUntil = -1;
         this.crRenderState = false;
         this.crTexts = false;
         this._speedGpu = null;
@@ -4555,5 +4673,6 @@ module.exports = {
     MAP_FALLBACK_RECT: MAP_RIGHT_RECT,
     CLUSTER_LAYER_NAMES,
     PANEL_ALL_LAYERS,
+    HOST_ANCHOR_RECT,
     MAP_LAYER_NAMES,
 };

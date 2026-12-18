@@ -58,6 +58,10 @@ js() { node -e "console.log(require(process.argv[1]).$1)" "$PATCH"; }
 clone_at() { # <owner/repo> <dir> <sha>
   if [ ! -d "$2/.git" ]; then
     git clone -q "https://github.com/$1.git" "$2"
+  elif ! git -C "$2" rev-parse --git-dir >/dev/null 2>&1; then
+    # macOS's periodic /tmp cleanup can delete files inside an old clone
+    echo "validate-docker: $2 is a broken git clone (partly cleaned up?); remove it or pass another --work" >&2
+    exit 1
   fi
   git -C "$2" fetch -q --tags origin
   git -C "$2" reset -q --hard

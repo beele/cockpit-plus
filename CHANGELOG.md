@@ -1,5 +1,67 @@
 # Changelog
 
+## v0.9.38
+
+Brings in `bmw-apps/cockpit-plus-pl` v0.9.32 and the latest native components from `robertnisipeanu/idrive-apps`. Hyperionism has no new release.
+
+### New map mode: Comfort Wings (from bmw-apps)
+
+- **Full-screen CarPlay map host → Comfort Wings Map:** the map sits between the side panels of the cluster's Comfort layout, in a curved window fitted to their inner edges. A cut-out keeps the stock digital speed and its "km/h" visible, and the edges fade over 50 px. Cockpit+'s widgets stay as in FullView.
+- The Cockpit+ speed readout on **Auto** stays off in this mode, since the stock speed shows through.
+- It needs `cluster-render` 2.9.13 (this release). With an older one, Cockpit+ leaves the map in its small stock slot.
+
+### FullView and Comfort Wings
+
+- **After a stock pop-up, the map waits 5 seconds before covering the cluster again** (from bmw-apps). When the cluster shows a pop-up of its own (Traffic Camera Information, the audio source list) or a phone call takes over, the map steps back to its small stock slot, and now returns 5 seconds later instead of at once, so a short pop-up isn't covered again right away.
+- **While BMW's own navigation guides a route, the map steps aside** on the cluster and the HUD (`waze-on-cluster` 0.16.7), so BMW's map and route show. It comes back when the route ends. CarPlay and Android Auto routes never hide it.
+  - In FullView or Comfort Wings the cluster then shows its stock content under Cockpit+'s widgets, and the Auto speed readout hides, as when the phone isn't connected.
+  - Maps on cluster shows **Hidden while BMW navigation guides**.
+- **The map's upload adapts to the link to the cluster** (`cluster-render` 0.9.8–0.9.11). It slows down when the cluster answers late or briefly stops taking data, and speeds up again once it keeps up. If the cluster stops answering mid-drive, later drives start a step slower, so a cluster that can't keep up stops losing the map.
+
+### Settings
+
+- **Bottom-right indicator → Coolant only** (from bmw-apps). It turns red at the **Coolant red warning temp**.
+- **HUD headway horizontal offset** and **HUD headway vertical offset** (from bmw-apps) move the lead-car headway badge on its own, over a much wider range than the HUD offsets. In the **Widget Position Studio**, **Widget to adjust** has a matching entry, **Lead-car headway (HUD)**. The **Adjust HUD position (free X/Y)...** button still opens **HUD telemetry & nav**; bmw-apps changed it to open the headway badge.
+- **Efficiency card:** a plug-in hybrid running on fuel now reads **HYBRID DRIVE** under the value instead of GAS ENGINE (from bmw-apps).
+
+### Not taken from bmw-apps v0.9.32
+
+- **Their Trip and Fuel pages,** with a fuel card style setting (Simple: average + instant, or OEM). This fork keeps the Efficiency card it has had since v0.9.35. bmw-apps' OEM style is the same Hyperionism gauge, moved down, without the bottom row.
+- **The gauge's spring-animated bar.** It repaints the right widget up to 25 times a second while the bar moves, which is most of the time while driving, and that would take upload room from the map (see v0.9.37).
+- **Their media and Android Auto fixes, sleep guard and trip computer reads:** the same Hyperionism v0.9.29 changes this fork brought in with v0.9.35, so nothing changes here.
+- **Their own fix for FullView not starting with the car** (a transparent anchor layer): the same fix as this fork's since v0.9.32. Ours is kept, now also for Comfort Wings, and moved from z 1 to z 10 so the map keeps its place over other apps' lower layers.
+
+### Polish
+
+- The Efficiency card's tags use bmw-apps' Polish (by a native speaker) instead of this fork's own: EV DRIVE → JAZDA ELEKTRYCZNA, GAS ENGINE → CHWILOWE, HYBRID DRIVE and EV REGEN unchanged. COASTING keeps TOCZENIE, because this card also shows "COASTING - FUEL CUT" and ŻEGLOWANIE already stands for SAILING.
+
+### Native components
+
+- **`cluster-render` 2.9.13** (upstream 0.9.11, was 0.9.7): the upload changes above, and bmw-apps' Comfort Wings mask (`mask_mode` 3) in the map shaders.
+- **`waze-on-cluster` 2.9.14** (upstream 0.16.9, was 0.16.6):
+  - the map steps aside for BMW's own routes (0.16.7);
+  - **Save logs** adds `wifi-power.txt`: the car's Wi-Fi and P2P power changes and the Wi-Fi chip's failures, which show why wireless CarPlay or Android Auto dropped (0.16.8, 0.16.9).
+  - Its link to the navigation now always starts, not only once its own turn card is on. Cockpit+'s Waze reader therefore also stands down for the car's route box when that turn card is off, as it already did with the turn card on.
+- **`robertn_waze_cluster` 0.7.3** (upstream 0.7.2): the **Hidden while BMW navigation guides** status.
+
+### To check in the car
+
+- **Comfort Wings:** the map fills the space between the panels with clean, faded edges; the stock speed and "km/h" are fully visible; switching the BC page off keeps the map.
+- **After a stock pop-up** (the audio source list, for example), the map comes back after about 5 seconds, in FullView and in Comfort Wings.
+- **A BMW navigation route in FullView:** the map steps aside and the cluster stays readable with Cockpit+'s widgets over BMW's map; the map returns when the route ends. With a CarPlay or Waze route, the map stays.
+- **The FullView map still moves smoothly** with `cluster-render`'s new upload control. If it gets slower over a drive, or from one drive to the next, note it.
+- **The FullView edge fade** still looks as before.
+- **HUD headway badge:** it follows the new offsets, and **Adjust HUD position (free X/Y)...** still moves the HUD telemetry.
+- **Plug-in hybrids:** HYBRID DRIVE shows under the value while the engine runs.
+
+### Package versions in v0.9.38
+
+- `id7_cockpit_plus`: **0.9.38**
+- `cluster-render`: **2.9.13**
+- `waze-on-cluster`: **2.9.14**
+- `robertn_waze_cluster`: **0.7.3**
+- `cockpit-fullview`: **1.1.0**
+
 ## v0.9.37
 
 ### FullView map

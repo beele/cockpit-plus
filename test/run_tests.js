@@ -3339,9 +3339,9 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.9.37');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.12');
-        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.13');
+        assert.strictEqual(appSpec.version, '0.9.38');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.13');
+        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.14');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
         const langSetting = appSpec.settings.find((x) => x.key === 'uiLanguage');
@@ -3603,6 +3603,14 @@ function inBox(x, y, box) {
             }
         }
 
+        // cluster-render 2.9.10 had host_mask but drew mode 3 as the soft Center mask clipped into
+        // vertical edges; without host_mask_wings >= 2 Comfort Wings must not send mode 3.
+        const hostsBeforeWings = env1.ops.filter((o) => o.op === 'host').length;
+        r1.render(drivingModel, { enabled: true, mapHostMode: 'comfort_wings' }, 3800);
+        await wait(30);
+        assert.strictEqual(r1.lastSummary.hostModeActive, 'native', 'Comfort Wings needs host_mask_wings >= 2');
+        assert.strictEqual(env1.ops.filter((o) => o.op === 'host').length, hostsBeforeWings, 'no host may be sent to a binary without the wings shader');
+        assert.strictEqual(env1.ops.some((o) => o.op === 'host' && Number(o.mask_mode) === 3), false);
         // Disabling Cockpit+ unhosts back to native 0x100
         r1.render(drivingModel, { enabled: false, mapHostMode: 'native' }, 3900);
         await wait(30);
@@ -3623,8 +3631,26 @@ function inBox(x, y, box) {
         assert.strictEqual(env2.ops.some((o) => o.op === 'layer' && o.kind === 'effect'), false);
         assert.strictEqual(env2.ops.some((o) => o.op === 'host'), false, 'fallback must not host over dials');
         assert(env2.ops.some((o) => o.op === 'unhost' && o.target === 'map'));
+        r2.render(model, { enabled: true, mapHostMode: 'comfort_wings' }, 3050);
+        await wait(30);
+        assert.strictEqual(r2.lastSummary.hostModeActive, 'native', 'Comfort Wings must fall back when the renderer cannot apply a curved host mask');
+        assert.strictEqual(env2.ops.some((o) => o.op === 'host'), false, 'Comfort Wings must never fall back to a rectangular host');
         r2.close();
         env2.closeServer();
+        // 3. cluster-render 2.9.11 (host_mask_wings: 2): Comfort Wings goes over the wire as mask_mode 3.
+        const env3 = makeMockCR({ host_layers: 1, host_mask: 1, host_mask_wings: 2, render_state: 1 });
+        const r3 = new OverlayRenderer({ ClusterRender: env3.MockCR, confDir, wazeStatusPath: wazeFile, allowPanel: true });
+        r3.connect();
+        await wait(50);
+        r3.render(model, { enabled: true, mapHostMode: 'comfort_wings' }, 3100);
+        await wait(30);
+        const wingsHost = env3.ops.filter((o) => o.op === 'host').pop();
+        assert(wingsHost, 'Comfort Wings must host on 2.9.11');
+        assert.strictEqual(Number(wingsHost.mask_mode), 3);
+        assert.strictEqual(wingsHost.x, 512);
+        assert.strictEqual(wingsHost.w, 896);
+        r3.close();
+        env3.closeServer();
 
         fs.rmSync(tmpDir, { recursive: true, force: true });
     });
@@ -4819,6 +4845,14 @@ function inBox(x, y, box) {
         assert.strictEqual(i18nMod.t('INDIVIDUAL'), 'WYBRANY MOMENT');
         assert.strictEqual(i18nMod.t('SINCE REFUEL'), 'TANKOWANIE');
         assert.strictEqual(i18nMod.t('SINCE CHARGE'), 'OD ŁADOWANIA');
+        assert.strictEqual(i18nMod.t('AVG. FUEL'), 'ŚR. SPALANIE');
+        assert.strictEqual(i18nMod.t('INSTANT FUEL'), 'SPALANIE CHWILOWE');
+        assert.strictEqual(i18nMod.t('GAS ENGINE'), 'CHWILOWE');
+        // Not ŻEGLOWANIE: the card also shows 'COASTING  -  FUEL CUT', and ŻEGLOWANIE is SAILING
+        assert.strictEqual(i18nMod.t('COASTING'), 'TOCZENIE');
+        assert.strictEqual(i18nMod.t('HYBRID DRIVE'), 'NAPĘD HYBRYDOWY');
+        assert.strictEqual(i18nMod.t('EV DRIVE'), 'JAZDA ELEKTRYCZNA');
+        assert.strictEqual(i18nMod.t('EV REGEN'), 'REKUPERACJA');
         i18nMod.setLanguage('en');
 
         // Verify the period label (top left of the Efficiency card) repaints when the Car Status period changes
@@ -5401,6 +5435,20 @@ function inBox(x, y, box) {
         const countNz = (cv) => { let n = 0; for (let i = 3; i < cv.d.length; i += 4) if (cv.d[i] > 0) n++; return n; };
         assert(countNz(cvIceEff) > 15000 && countNz(cvPhevEff) > 15000 && countNz(cvBevEff) > 15000, 'Curved Efficiency gauge must paint across ICE/PHEV/BEV');
         assert.ok(formatEfficiencyStatus({ sailing: true }, {}, { vehicleType: 'ice', isEv: false }, unitsMod.METRIC_PRESET).text.length > 0);
+
+        // Power tag under the value: a PHEV burning fuel reads HYBRID DRIVE, an ICE car GAS ENGINE
+        const tagsOf = (profile) => {
+            const cv = new Canvas(536, 520);
+            const texts = [];
+            const origText = cv.text.bind(cv);
+            cv.text = (str, x, y, size, color, opts) => { texts.push(str); return origText(str, x, y, size, color, opts); };
+            rEff._paintRightTrip(cv, Object.assign({}, baseTel, { hvKw: 8 }), { value: '6.8', unit: 'L/100' }, profile, unitsMod.METRIC_PRESET, { fuelLPer100km: 6.8, isDfco: false });
+            return texts;
+        };
+        const phevFuelTags = tagsOf({ vehicleType: 'phev', isEv: false, mode: 'hybrid' });
+        const iceTags = tagsOf({ vehicleType: 'ice', isEv: false, mode: 'gas_warm' });
+        assert.ok(phevFuelTags.includes('HYBRID DRIVE') && !phevFuelTags.includes('GAS ENGINE'), 'PHEV on fuel: HYBRID DRIVE');
+        assert.ok(iceTags.includes('GAS ENGINE') && !iceTags.includes('HYBRID DRIVE'), 'ICE: GAS ENGINE');
         rEff.close();
         fs.rmSync(tmpD, { recursive: true, force: true });
     });
@@ -5422,6 +5470,14 @@ function inBox(x, y, box) {
 
         const gbxRight = formatCornerRightMetric({ gearboxOilC: 96 }, unitsMod.METRIC_PRESET, 'gbx', customThresh);
         assert.strictEqual(gbxRight.col, '#ef4444', 'GBX corner_right must turn red at custom gearboxWarnC=95');
+        // Coolant only on the right corner follows the coolant red warning temp too, not a fixed 108
+        const clRight = (c, th) => formatCornerRightMetric({ coolantTempC: c }, unitsMod.METRIC_PRESET, 'coolant', th);
+        assert.strictEqual(clRight(101, customThresh).col, '#ef4444', 'coolant corner_right red at custom coolantWarnC=100');
+        assert.notStrictEqual(clRight(99, customThresh).col, '#ef4444', 'coolant corner_right not red below coolantWarnC');
+        assert.notStrictEqual(clRight(105).col, '#ef4444', 'default coolantWarnC (108): 105 is not red');
+        assert.strictEqual(clRight(108).col, '#ef4444', 'default coolantWarnC (108): 108 is red');
+        assert.strictEqual(clRight(90).tag, 'CL');
+        assert.strictEqual(clRight(90).valText, '90\u00B0C');
         const gbxAlert = detectAnomaly({ gearboxOilC: 96 }, unitsMod.METRIC_PRESET, {}, 5000, { gearboxWarnC: 95 });
         assert(gbxAlert && gbxAlert.id === 'gbox', 'detectAnomaly must respect custom gearboxWarnC=95');
 
