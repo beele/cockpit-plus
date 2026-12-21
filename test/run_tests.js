@@ -271,9 +271,11 @@ function inBox(x, y, box) {
         };
 
         [-12, 0, 12].forEach((nudgeX) => {
-            r.render(modelBase, { enabled: true, gearDisplay: 'next_to_d', clusterNudgeX: nudgeX }, 1000);
+            r.render(modelBase, { enabled: true, gearDisplay: 'next_to_d', gearFontSize: '2', clusterNudgeX: nudgeX }, 1000);
             assert.strictEqual(r.layers.gear_d.visible, true);
             const gd = r.layers.gear_d;
+            assert.strictEqual(gd.rect.w, 26, 'gear_d width must stay fixed at 100% (26px) regardless of gearFontSize=2');
+            assert.strictEqual(gd.rect.h, 56, 'gear_d height must stay fixed at 100% (56px) regardless of gearFontSize=2');
             assert(gd.rect.x >= 1461 && gd.rect.x <= 1464, 'gear_d layer rect must stay strictly clear of GEAR_WIN (1461..1464), got x=' + gd.rect.x);
             assert(r.layers.cabin_temp.rect.x >= gd.rect.x + gd.rect.w - 3 && r.layers.cabin_temp.rect.x + r.layers.cabin_temp.rect.w <= 1540,
                 'cabin_temp must sit cleanly between gear_d and AMBIENT_TEMP (1540), got ' + JSON.stringify(r.layers.cabin_temp.rect));
@@ -943,6 +945,20 @@ function inBox(x, y, box) {
             assert(hu.stack.includes('CLUSTER'), 'TAB_CLUSTER must open CLUSTER page');
             assert(!Object.values(clusterCont.components).some((c) => c.name === 'SET_CLUSTERSLOTMODE'), 'clusterSlotMode must be removed from UI');
             assert(!Object.values(clusterCont.components).some((c) => c.name === 'SET_CLUSTERPROFILE'), 'clusterProfile must be removed from UI');
+            assert.strictEqual(hu.settings.get('gearFontSize'), '2', 'gearFontSize must default to 200% ("2")');
+            assert.strictEqual(enabledStates.SET_GEARFONTSIZE, false, 'SET_GEARFONTSIZE must start disabled when gearDisplay is off');
+            hu.ui.comp('SET_GEARDISPLAY').emit('action', { row: 0 }); // 'below_speed'
+            await wait(15);
+            assert.strictEqual(hu.settings.get('gearDisplay'), 'below_speed');
+            assert.strictEqual(enabledStates.SET_GEARFONTSIZE, true, 'SET_GEARFONTSIZE must enable when gearDisplay is below_speed');
+            hu.ui.comp('SET_GEARDISPLAY').emit('action', { row: 1 }); // 'next_to_d'
+            await wait(15);
+            assert.strictEqual(hu.settings.get('gearDisplay'), 'next_to_d');
+            assert.strictEqual(enabledStates.SET_GEARFONTSIZE, false, 'SET_GEARFONTSIZE must disable when gearDisplay is next_to_d');
+            hu.ui.comp('SET_GEARDISPLAY').emit('action', { row: 2 }); // back to 'off'
+            await wait(15);
+            assert.strictEqual(hu.settings.get('gearDisplay'), 'off');
+            assert.strictEqual(enabledStates.SET_GEARFONTSIZE, false, 'SET_GEARFONTSIZE must stay disabled when gearDisplay is off');
             hu.ui.comp('SET_CORNERRIGHTDISPLAY').emit('action', { row: 2 }); // 'batt'
             await wait(15);
             assert.strictEqual(hu.settings.get('cornerRightDisplay'), 'batt');
@@ -1023,6 +1039,36 @@ function inBox(x, y, box) {
             await wait(15);
             assert.strictEqual(hu.settings.get('yanosikBarNudgeX'), 0);
             assert.strictEqual(hu.settings.get('yanosikBarNudgeY'), 0);
+            const hudYanRow = posTargetOpts.findIndex((o) => o[0] === 'hud_yanosik');
+            assert(hudYanRow >= 0, 'posTarget must include hud_yanosik');
+            hu.ui.comp('SET_POSTARGET').emit('action', { row: hudYanRow });
+            await wait(15);
+            assert.strictEqual(hu.settings.get('posTarget'), 'hud_yanosik');
+            assert(cellsUpdated.POS_STATUS.Text1stRow.indexOf('Ostrze') >= 0, 'POS_STATUS must show HUD Yanosik label');
+            hu.ui.comp('BTN_POS_RIGHT').emit('action', {});
+            hu.ui.comp('BTN_POS_DOWN').emit('action', {});
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudYanosikNudgeX'), 2);
+            assert.strictEqual(hu.settings.get('hudYanosikNudgeY'), 2);
+            hu.ui.comp('SET_POSSTEP').emit('action', { row: 2 }); // Fast 30 px
+            await wait(15);
+            hu.ui.comp('BTN_POS_LEFT').emit('action', {});
+            hu.ui.comp('BTN_POS_UP').emit('action', {});
+            hu.ui.comp('BTN_POS_UP').emit('action', {});
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudYanosikNudgeX'), -16, 'hudYanosikNudgeX must clamp at >= -16');
+            assert.strictEqual(hu.settings.get('hudYanosikNudgeY'), -2, 'hudYanosikNudgeY must clamp at >= -2');
+            hu.ui.comp('BTN_POS_RESET_ONE').emit('action', {});
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudYanosikNudgeX'), 0);
+            assert.strictEqual(hu.settings.get('hudYanosikNudgeY'), 0);
+            hu.ui.comp('BTN_POS_RIGHT').emit('action', {});
+            hu.ui.comp('BTN_POS_DOWN').emit('action', {});
+            await wait(15);
+            hu.ui.comp('BTN_POS_RESET_ALL').emit('action', {});
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudYanosikNudgeX'), 0);
+            assert.strictEqual(hu.settings.get('hudYanosikNudgeY'), 0);
             hu.ui.comp('SET_POSTARGET').emit('action', { row: 0 });
             hu.ui.comp('SET_POSSTEP').emit('action', { row: 1 }); // Standard 10 px
             await wait(15);
@@ -1048,16 +1094,26 @@ function inBox(x, y, box) {
             assert.strictEqual(hu.settings.get('mapHostMode'), 'fullview_dials');
             assert.strictEqual(enabledStates.SET_COMFORTWINGSGAUGETYPE, false, 'SET_COMFORTWINGSGAUGETYPE must disable again when leaving comfort_wings');
             assert.strictEqual(hu.settings.get('yanosikAlerts'), true, 'yanosikAlerts must default to true');
+            assert.strictEqual(hu.settings.get('hudYanosik'), true, 'hudYanosik must default to true');
             assert.strictEqual(hu.settings.get('wazeTurnEta'), false, 'wazeTurnEta must default to false');
             assert.strictEqual(enabledStates.SET_WAZETURNETA, false, 'SET_WAZETURNETA must be locked while yanosikAlerts is on');
+            assert.strictEqual(enabledStates.SET_HUDYANOSIK, true, 'SET_HUDYANOSIK must be enabled while yanosikAlerts is on');
+            hu.ui.comp('SET_HUDYANOSIK').emit('action', {});
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudYanosik'), false);
+            hu.ui.comp('SET_HUDYANOSIK').emit('action', {});
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudYanosik'), true);
             hu.ui.comp('SET_YANOSIKALERTS').emit('action', {});
             await wait(15);
             assert.strictEqual(hu.settings.get('yanosikAlerts'), false);
+            assert.strictEqual(enabledStates.SET_HUDYANOSIK, false, 'SET_HUDYANOSIK must disable when yanosikAlerts is off');
             assert.strictEqual(enabledStates.SET_WAZETURNETA, true, 'SET_WAZETURNETA must unlock once yanosikAlerts is turned off');
             hu.ui.comp('SET_WAZETURNETA').emit('action', {});
             await wait(15);
             assert.strictEqual(hu.settings.get('wazeTurnEta'), true);
             assert.strictEqual(enabledStates.SET_YANOSIKALERTS, false, 'SET_YANOSIKALERTS must lock while wazeTurnEta is on');
+            assert.strictEqual(enabledStates.SET_HUDYANOSIK, false, 'SET_HUDYANOSIK must lock while wazeTurnEta is on');
             hu.ui.comp('SET_WAZETURNETA').emit('action', {});
             await wait(15);
             assert.strictEqual(hu.settings.get('wazeTurnEta'), false);
@@ -3459,11 +3515,11 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.9.33');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.12');
-        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.10');
-        assert.strictEqual(appSpec.requires && appSpec.requires['robertn_waze_cluster'], '0.6.18');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.0');
+        assert.strictEqual(appSpec.version, '0.9.34');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.10.0');
+        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.18.5');
+        assert.strictEqual(appSpec.requires && appSpec.requires['robertn_waze_cluster'], '0.10.2');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.2');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
         assert(fs.existsSync(path.join(APP_DIR, 'jpeg_decoder.js')));
 
@@ -5270,6 +5326,8 @@ function inBox(x, y, box) {
         const cnavWazeIdx = cnavScreen.settings.indexOf('wazeTurnEta');
         assert(cnavWazeIdx >= 0 && cnavScreen.settings[cnavWazeIdx + 1] === 'yanosikAlerts',
             'COCKPIT_NAV menu must list yanosikAlerts immediately after wazeTurnEta');
+        assert.strictEqual(cnavScreen.settings[cnavWazeIdx + 2], 'hudYanosik',
+            'COCKPIT_NAV menu must list hudYanosik immediately below yanosikAlerts');
 
         const distUiDesc = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'rhmiData', 'uiDescriptions', 'ID7', 'uiDescription.json');
         const distTexts = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'rhmiData', 'variantGroups', 'Common', 'texts', 'en_US.json');
@@ -5604,7 +5662,7 @@ function inBox(x, y, box) {
     /* 43. Yanosik reckonStep & zero-drop PBT (P-RECKON, Task 4.3) */
     await test('Yanosik reckonStep monotonic non-increasing and 0 m drop property (P-RECKON)', () => {
         const fc = loadFastCheck();
-        const { reckonStep, YanosikTracker } = require(path.join(APP_DIR, 'yanosik_tracker'));
+        const { reckonStep, quantizeYanosikStep, YanosikTracker } = require(path.join(APP_DIR, 'yanosik_tracker'));
 
         // Feature: yanosik-alerts, Property 7: P-RECKON (Req 8.4, 8.5, 8.6)
         fc.assert(fc.property(
@@ -5617,16 +5675,34 @@ function inBox(x, y, box) {
                     const next = reckonStep(d, vKmh, dts[i]);
                     assert(isFinite(next) && next >= 0 && next <= d,
                         'reckon must satisfy 0 <= d\' <= d: prev=' + d + ' next=' + next + ' v=' + vKmh + ' dt=' + dts[i]);
+                    assert(quantizeYanosikStep(d0, next) <= quantizeYanosikStep(d0, d));
                     d = next;
                 }
             }
         ), { numRuns: PBT_MIN_RUNS });
 
-        // Tracker drops Active_Alert when hidden CarPlay reckon reaches 0 m across positive speed & dt steps
+        // Quantization invariants: 650 m counts 650->550->...->50->0; 1400 m counts 1400->1300->...->100->0
+        assert.strictEqual(quantizeYanosikStep(650, 650), 650);
+        assert.strictEqual(quantizeYanosikStep(650, 550.1), 650);
+        assert.strictEqual(quantizeYanosikStep(650, 550), 550);
+        assert.strictEqual(quantizeYanosikStep(650, 50.1), 150);
+        assert.strictEqual(quantizeYanosikStep(650, 50), 50);
+        assert.strictEqual(quantizeYanosikStep(650, 0.1), 50);
+        assert.strictEqual(quantizeYanosikStep(650, 0), 0);
+        assert.strictEqual(quantizeYanosikStep(1400, 1400), 1400);
+        assert.strictEqual(quantizeYanosikStep(1400, 1300), 1300);
+        assert.strictEqual(quantizeYanosikStep(1400, 1000), 1000);
+        assert.strictEqual(quantizeYanosikStep(1400, 900), 900);
+        assert.strictEqual(quantizeYanosikStep(1400, 100), 100);
+        assert.strictEqual(quantizeYanosikStep(1400, 1), 100);
+        assert.strictEqual(quantizeYanosikStep(1400, 0), 0);
+
+        // Tracker drops Active_Alert only once driven distance reaches d0 (whether CarPlay visible or hidden)
         fc.assert(fc.property(
             fc.integer({ min: 10, max: 2000 }),
             fc.integer({ min: 20, max: 200 }),
-            (d0, vKmh) => {
+            fc.boolean(),
+            (d0, vKmh, keepPopupVisible) => {
                 const trk = new YanosikTracker({ pollIntervalMs: 100000 });
                 let wall = 1700000000000;
                 let m = 1000;
@@ -5638,9 +5714,8 @@ function inBox(x, y, box) {
                 const live = trk.snapshot(wall, m, vKmh, true);
                 assert(live && live.distM === d0);
 
-                // CarPlay hidden: drive enough 1s steps (within < 60s hold limit) so speed reaches 0 m
                 const stepM = vKmh / 3.6;
-                const stepsToZero = Math.ceil(d0 / stepM) + 1;
+                const stepsToZero = Math.ceil(d0 / stepM) + 2;
                 let prev = d0;
                 let dropped = false;
                 for (let s = 1; s <= stepsToZero; s++) {
@@ -5648,8 +5723,8 @@ function inBox(x, y, box) {
                     m += 1000;
                     trk.feedRaw({
                         v: 1, ts_ms: wall, mode: 'yanosik',
-                        carplay_visible: false, carplay_session: true, popup_visible: false,
-                        category: 'speed_camera', dist_m: d0,
+                        carplay_visible: keepPopupVisible, carplay_session: true, popup_visible: keepPopupVisible,
+                        category: 'speed_camera', dist_m: keepPopupVisible ? d0 : -1,
                     }, m);
                     const snap = trk.snapshot(wall, m, vKmh, true);
                     if (!snap) {
@@ -5658,14 +5733,8 @@ function inBox(x, y, box) {
                     }
                     assert(snap.distM <= prev, 'tracker distM must not grow during reckon');
                     prev = snap.distM;
-                    if (s >= 60) {
-                        // Past 60 s it would also drop via Req 8.7; pick d0/vKmh or verify drop by 0 m first
-                        break;
-                    }
                 }
-                if (stepsToZero < 60) {
-                    assert.strictEqual(dropped, true, 'must drop Active_Alert when hidden CarPlay reckon reaches 0 m (d0=' + d0 + ', v=' + vKmh + ')');
-                }
+                assert.strictEqual(dropped, true, 'must drop Active_Alert only when driven distance reaches d0 (d0=' + d0 + ', v=' + vKmh + ')');
             }
         ), { numRuns: PBT_MIN_RUNS });
 
@@ -6176,9 +6245,10 @@ function inBox(x, y, box) {
         }
     });
 
-    /* 48. YanosikTracker FSM / hold / reckon / file-tolerance example tests (Task 4.2) */
-    await test('YanosikTracker: publish, replace, background hold/reckon, 60 s expiry, carplay_session, and 12 s error tolerance', () => {
-        const { YanosikTracker, STALE_FILE_MS, RECKON_MAX_MS } = require(path.join(APP_DIR, 'yanosik_tracker'));
+    /* 48. YanosikTracker FSM: 100 m speedometer countdown, static-popup resilience & file tolerance */
+    await test('YanosikTracker: 100 m speedometer countdown (1.4 km & 650 m), static popup handling, carplay_session, and 12 s error tolerance', () => {
+        const { YanosikTracker, STALE_FILE_MS } = require(path.join(APP_DIR, 'yanosik_tracker'));
+        const { formatYanosikDistance } = require(path.join(APP_DIR, 'yanosik_format'));
         const { setLanguage, getLanguage } = require(path.join(KIT_RT, 'i18n'));
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-tracker-test-'));
         const prevLang = getLanguage();
@@ -6227,23 +6297,31 @@ function inBox(x, y, box) {
             assert.strictEqual(dHold.paused, true);
             assert.strictEqual(dHold.pauseReason, 'carplay_not_on_screen');
 
-            // 4. Transient JSON parse / read error preserves reckoned alert up to 12 s (D8b / Req 8.10)
+            // 4. Transient JSON parse / read error preserves alert and continues 100 m quantized countdown
             m += 2000; wall += 2000;
             fs.writeFileSync(alertPath, '{corrupt json', 'utf8');
-            const sDuringErr = trk.snapshot(wall, m, 72, true); // 550 - 2*20 = 510
-            assert(sDuringErr && sDuringErr.distM === 510, 'transient parse error keeps reckoning: ' + JSON.stringify(sDuringErr));
+            const sDuringErr = trk.snapshot(wall, m, 72, true); // 100 + 40 = 140 m driven (< 200 m -> keeps 550 m)
+            assert(sDuringErr && sDuringErr.distM === 550, 'transient parse error keeps 100m step: ' + JSON.stringify(sDuringErr));
             assert.strictEqual(trk.diagnostics(m).readState, 'read_error');
 
-            // Recover when a valid background file returns
+            // Recover when a valid background file returns; cross 200 m driven -> drops to 450 m
             m += 1000; wall += 1000;
             writeAlert({
                 v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: false, carplay_session: true,
                 paused: true, pause_reason: 'carplay_not_on_screen',
                 popup_visible: false, category: 'speed_camera', dist_m: 650,
             });
-            const sRecov = trk.snapshot(wall, m, 72, true);
-            assert(sRecov && sRecov.distM === 490);
+            const sRecov = trk.snapshot(wall, m, 72, true); // 160 m driven -> still 550 m
+            assert(sRecov && sRecov.distM === 550);
             assert.strictEqual(trk.diagnostics(m).readState, 'ok');
+            m += 2000; wall += 2000;
+            writeAlert({
+                v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: false, carplay_session: true,
+                paused: true, pause_reason: 'carplay_not_on_screen',
+                popup_visible: false, category: 'speed_camera', dist_m: 650,
+            });
+            const sStep450 = trk.snapshot(wall, m, 72, true); // 200 m driven -> updates to 450 m
+            assert(sStep450 && sStep450.distM === 450);
 
             // Persistent read error past STALE_FILE_MS (12 s) drops Active_Alert (Req 8.10)
             fs.writeFileSync(alertPath, '{still corrupt', 'utf8');
@@ -6264,22 +6342,87 @@ function inBox(x, y, box) {
             assert.strictEqual(sNew.shortName, 'Inspekcja');
             assert.strictEqual(sNew.distM, 400);
 
-            // 6. Expiry after 60 s since last visible popup while CarPlay hidden (Req 8.7)
-            const lastVisM = m;
+            // 6. KONTROLA 1.4 km: static popup / dismissed popup keeps counting down every 100 m past 60 s and < 1000 m, hidden only at 0 m
+            m += 200; wall += 200;
             writeAlert({
-                v: 1, ts_ms: wall + 30000, mode: 'yanosik', carplay_visible: false, carplay_session: true,
-                popup_visible: false, category: 'inspection', dist_m: 400,
+                v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                popup_visible: true, category: 'police_check', dist_m: 1400,
             });
-            assert(trk.snapshot(wall + 30000, lastVisM + 30000, 0, true), 'held at 30 s when speed=0');
+            const s14 = trk.snapshot(wall, m, 72, true); // 20 m/s
+            assert(s14 && s14.distM === 1400 && formatYanosikDistance(s14.distM, 'pl') === '1,4 km');
+
+            // Stationary for 75 s (no 60 s expiry!) keeps 1,4 km intact
+            for (let t = 0; t < 15; t++) {
+                m += 5000; wall += 5000;
+                writeAlert({
+                    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                    popup_visible: false, category: '', dist_m: -1,
+                });
+                const sWait = trk.snapshot(wall, m, 0, true);
+                assert(sWait && sWait.distM === 1400, 'stationary past 60s must retain alert until driven');
+            }
+
+            // Drive 1400 m in 5 s (100 m) increments at 72 km/h: 1,3 -> 1,2 -> 1,1 -> 1,0 -> 900 -> ... -> 100 -> null
+            const expected14 = [1300, 1200, 1100, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100];
+            for (let idx = 0; idx < expected14.length; idx++) {
+                m += 5000; wall += 5000;
+                writeAlert({
+                    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                    popup_visible: false, category: '', dist_m: -1,
+                });
+                const st = trk.snapshot(wall, m, 72, true);
+                assert.strictEqual(st && st.distM, expected14[idx], '1.4 km step #' + idx + ' must equal ' + expected14[idx]);
+            }
+            // Drive 99 m more -> still 100 m; drive remaining 1 m -> gone (null)
+            m += 4950; wall += 4950;
             writeAlert({
-                v: 1, ts_ms: wall + RECKON_MAX_MS, mode: 'yanosik', carplay_visible: false, carplay_session: true,
-                popup_visible: false, category: 'inspection', dist_m: 400,
+                v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                popup_visible: false, category: '', dist_m: -1,
             });
-            assert.strictEqual(trk.snapshot(wall + RECKON_MAX_MS, lastVisM + RECKON_MAX_MS, 0, true), null, 'expires at 60 s');
+            assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 100);
+            m += 100; wall += 100;
+            writeAlert({
+                v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                popup_visible: false, category: '', dist_m: -1,
+            });
+            assert.strictEqual(trk.snapshot(wall, m, 72, true), null, '1.4 km disappears once full 1400 m is driven');
+
+            // 6b. FOTORADAR 650 m while static popup stays open on CarPlay: 650->550->...->50, stays 50 until full 50 m driven, then does not re-trigger
+            m += 500; wall += 500;
+            writeAlert({
+                v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                popup_visible: true, category: 'speed_camera', dist_m: 650,
+            });
+            assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 650);
+            for (const want650 of [550, 450, 350, 250, 150, 50]) {
+                m += 5000; wall += 5000;
+                writeAlert({
+                    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                    popup_visible: true, category: 'speed_camera', dist_m: 650,
+                });
+                const st = trk.snapshot(wall, m, 72, true);
+                assert.strictEqual(st && st.distM, want650, 'static 650m popup must count down to ' + want650);
+            }
+            // Drive 40 m of the last 50 m -> still 50 m
+            m += 2000; wall += 2000;
+            writeAlert({
+                v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                popup_visible: true, category: 'speed_camera', dist_m: 650,
+            });
+            assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 50);
+            // Drive remaining 10 m -> exact 650 m total driven -> disappears and does not re-arm on same lingering static popup
+            m += 500; wall += 500;
+            writeAlert({
+                v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                popup_visible: true, category: 'speed_camera', dist_m: 650,
+            });
+            assert.strictEqual(trk.snapshot(wall, m, 72, true), null, '650 m alert disappears after final 50 m is driven');
+            m += 200; wall += 200;
+            assert.strictEqual(trk.snapshot(wall, m, 72, true), null, 'same unclosed static popup must not re-trigger after finishing');
 
             // 7. carplay_session: false drops Active_Alert instead of reckoning (Req 8.11)
-            m = lastVisM + RECKON_MAX_MS + 500;
-            wall += RECKON_MAX_MS + 500;
+            m += 500;
+            wall += 500;
             writeAlert({
                 v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
                 popup_visible: true, category: 'speed_check', dist_m: 500,
@@ -6306,18 +6449,35 @@ function inBox(x, y, box) {
                 v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: false,
                 popup_visible: false, category: 'stopped_vehicle', dist_m: 700,
             });
-            const sLegacy = trk.snapshot(wall, m, 36, true); // 10 m/s * 1s -> 690
-            assert(sLegacy && sLegacy.distM === 690);
+            const sLegacy10 = trk.snapshot(wall, m, 36, true); // 10 m/s * 1s -> 10 m driven, keeps 700 m step
+            assert(sLegacy10 && sLegacy10.distM === 700);
             assert.strictEqual(trk.diagnostics(m).carplaySession, null);
+            for (let t = 0; t < 2; t++) {
+                m += 4500; wall += 4500;
+                writeAlert({
+                    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: false,
+                    popup_visible: false, category: 'stopped_vehicle', dist_m: 700,
+                });
+                trk.snapshot(wall, m, 36, true);
+            }
+            const sLegacy100 = trk.snapshot(wall, m, 36, true); // 100 m driven -> 600 m step
+            assert(sLegacy100 && sLegacy100.distM === 600);
 
-            // 9. Withdrawal while CarPlay visible (Req 8.9), stale ts_ms (Req 8.10), and missing file
+            // 9. Popup dismissal on visible CarPlay keeps countdown alive; stale ts_ms (12 s) and missing file clear it
             m += 500; wall += 500;
             writeAlert({
                 v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
                 popup_visible: false, category: '', dist_m: -1,
             });
-            assert.strictEqual(trk.snapshot(wall, m, 36, true), null, 'carplay_visible without alert clears Active_Alert');
-            assert.strictEqual(trk.diagnostics(m).reason, 'no_popup');
+            const sAfterDismiss = trk.snapshot(wall, m, 36, true);
+            assert(sAfterDismiss && sAfterDismiss.distM === 600, 'popup dismissal on CarPlay must keep speedometer countdown');
+            m += 5000; wall += 5000;
+            writeAlert({
+                v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                popup_visible: false, category: 'speed_camera', dist_m: 700,
+            });
+            // Even if popup cleared before, total 155 m driven keeps 600 m until 200 m
+            assert.strictEqual(trk.snapshot(wall, m, 36, true).distM, 600);
 
             // Stale ts_ms > 12 s
             m += 500; wall += 500;
@@ -6342,6 +6502,129 @@ function inBox(x, y, box) {
         } finally {
             setLanguage(prevLang);
             fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    /* 49. HUD Yanosik plain-text alert, toggle gating, countdown sync, and Position Studio nudging */
+    await test('HUD Yanosik plain-text alert: formatting, toggle below yanosikAlerts, countdown sync, and HUD bounds', () => {
+        const {
+            OverlayRenderer, HUD_YANOSIK_BASE, clampHudYanosikNudge, yanosikHudTextParts,
+        } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { formatYanosikHudParts } = require(path.join(APP_DIR, 'yanosik_format'));
+        const { YANOSIK_CATEGORIES } = require(path.join(APP_DIR, 'yanosik_catalog'));
+        const { setLanguage, getLanguage } = require(path.join(KIT_RT, 'i18n'));
+
+        assert.strictEqual(formatYanosikHudParts('Policja', 1400, 'pl').text, 'POLICJA 1,4 KM');
+        assert.strictEqual(formatYanosikHudParts('Fotoradar', 650, 'pl').text, 'FOTORADAR 650 M');
+        assert.strictEqual(formatYanosikHudParts('Police', 1400, 'en').text, 'POLICE 1.4 KM');
+        assert.strictEqual(formatYanosikHudParts('Speed camera', 650, 'en').text, 'SPEED CAMERA 650 M');
+        assert.deepStrictEqual(clampHudYanosikNudge(-500, 999), { x: -16, y: 244 });
+
+        const prevLang = getLanguage();
+        try {
+            setLanguage('pl');
+            const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+            const hudYanSetting = appSpec.settings.find((x) => x.key === 'hudYanosik');
+            assert(hudYanSetting && hudYanSetting.type === 'bool' && hudYanSetting.default === true,
+                'app.json must define hudYanosik bool setting defaulting to true');
+            assert.strictEqual(hudYanSetting.label, 'Ostrzeżenia Yanosik na HUD');
+            const hxSet = appSpec.settings.find((x) => x.key === 'hudYanosikNudgeX');
+            const hySet = appSpec.settings.find((x) => x.key === 'hudYanosikNudgeY');
+            const ptSet = appSpec.settings.find((x) => x.key === 'posTarget');
+            assert(hxSet && hySet && hxSet.type === 'number' && hySet.type === 'number',
+                'app.json must define hudYanosikNudgeX and hudYanosikNudgeY');
+            assert(ptSet && ptSet.options.some((o) => o[0] === 'hud_yanosik' && o[1] === 'Ostrzeżenie Yanosik (HUD)'),
+                'posTarget must expose hud_yanosik');
+
+            const distTexts = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'rhmiData', 'variantGroups', 'Common', 'texts', 'en_US.json');
+            const distUiDesc = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'rhmiData', 'uiDescriptions', 'ID7', 'uiDescription.json');
+            if (fs.existsSync(distTexts) && fs.existsSync(distUiDesc)) {
+                assert(fs.readFileSync(distUiDesc, 'utf8').indexOf('SET_HUDYANOSIK') >= 0, 'uiDescription.json must include SET_HUDYANOSIK');
+                const strVals = Object.values(JSON.parse(fs.readFileSync(distTexts, 'utf8')));
+                assert(strVals.includes('Ostrzeżenia Yanosik na HUD'), 'RHMI strings must include Ostrzeżenia Yanosik na HUD');
+                assert(strVals.includes('Ostrzeżenie Yanosik (HUD)'), 'RHMI strings must include Ostrzeżenie Yanosik (HUD)');
+            }
+
+            const r = new OverlayRenderer({ allowPanel: true });
+            const mkModel = (distM, cat, previewHudYanosik) => ({
+                units: unitsMod.METRIC_PRESET,
+                profile: { vehicleType: 'ice', engineOn: true, mode: 'gas_warm', isEv: false, isCold: false, coldCeilingRpm: null, alert: null },
+                telemetry: {
+                    speedKmh: 72, rpm: 2000, oilTempC: 92, coolantTempC: 90,
+                    stage: 'D', program: 'D', gear: 5, frictionG: 0,
+                    yanosikAlert: distM === null ? null : {
+                        category: cat || 'police',
+                        distM,
+                        carplayVisible: true,
+                        popupVisible: true,
+                        mode: 'live',
+                        src: 'yanosik',
+                    },
+                },
+                efficiency: { evKmPerKwh: null, fuelLPer100km: 7.1, isDfco: false },
+                previewHudYanosik: Boolean(previewHudYanosik),
+            });
+            const baseSet = {
+                enabled: true, displayTarget: 'both', mapHostMode: 'fullview_dials',
+                wazeTurnEta: false, yanosikAlerts: true, hudYanosik: true,
+                hudLine1: 'efficiency_gear', hudLine2: 'power', hudLine3: 'temps',
+            };
+
+            // 1. Default un-nudged position passes HUD_WINDOW + BMW keepouts & tracks speedometer countdown
+            r.render(mkModel(1400, 'police', false), baseSet, 1000);
+            const hl = r.layers.hud_yanosik;
+            assert(hl && hl.visible, 'hud_yanosik must render when yanosikAlerts & hudYanosik are enabled');
+            assert.strictEqual(r.layers.yanosik_alert_bar.visible, true, 'panel bar also renders');
+            assert.strictEqual(hl.rect.x, HUD_YANOSIK_BASE.x);
+            assert.strictEqual(hl.rect.y, HUD_YANOSIK_BASE.y);
+            const hudIssues = visible.check([{ id: 'hud_yanosik', ...hl.rect }], 'hud');
+            assert.strictEqual(hudIssues.length, 0, 'hud_yanosik default rect must pass visible.check: ' + hudIssues.join(', '));
+            assert(hl.rect.y + hl.rect.h < 139, 'hud_yanosik sits strictly above hud_main telemetry rows (y>=139)');
+            assert(hl._renderedKey.indexOf('police|POLICJA 1,4 KM|pl|') === 0, 'unexpected HUD key: ' + hl._renderedKey);
+
+            // Live 100 m steps update both cluster bar and HUD plain text
+            for (const step of [[1300, 'POLICJA 1,3 KM'], [950, 'POLICJA 950 M'], [50, 'POLICJA 50 M']]) {
+                r.render(mkModel(step[0], 'police', false), baseSet, 2000 + step[0]);
+                assert(r.layers.hud_yanosik._renderedKey.indexOf('police|' + step[1] + '|pl|') === 0,
+                    'HUD must update to ' + step[1] + ', got ' + r.layers.hud_yanosik._renderedKey);
+            }
+
+            // All categories format without truncation / throw at 1400 m
+            for (const cat of YANOSIK_CATEGORIES) {
+                const pPl = yanosikHudTextParts({ category: cat.category, distM: 1400 }, 'pl');
+                assert(pPl && pPl.text.length > 0 && pPl.text.indexOf('ZA ') < 0, 'HUD string omits filler za: ' + JSON.stringify(pPl));
+            }
+
+            // 2. Disabling hudYanosik hides HUD text while keeping cluster Yanosik bar visible
+            r.render(mkModel(650, 'speed_camera', false), Object.assign({}, baseSet, { hudYanosik: false }), 5000);
+            assert.strictEqual(r.layers.yanosik_alert_bar.visible, true, 'panel bar stays on when only hudYanosik is off');
+            assert.strictEqual(r.layers.hud_yanosik.visible, false, 'hud_yanosik must hide when hudYanosik=false');
+
+            // 3. Disabling yanosikAlerts, Waze conflict, cluster-only displayTarget, or active phone call hides hud_yanosik
+            r.render(mkModel(650, 'speed_camera', false), Object.assign({}, baseSet, { yanosikAlerts: false }), 5100);
+            assert.strictEqual(r.layers.hud_yanosik.visible, false);
+            r.render(mkModel(650, 'speed_camera', false), Object.assign({}, baseSet, { wazeTurnEta: true, yanosikAlerts: true }), 5200);
+            assert.strictEqual(r.layers.hud_yanosik.visible, false);
+            r.render(mkModel(650, 'speed_camera', false), Object.assign({}, baseSet, { displayTarget: 'cluster' }), 5300);
+            assert.strictEqual(r.layers.hud_yanosik.visible, false);
+
+            // 4. Position Studio preview + X/Y nudging + clamping within HUD_WINDOW (120..680 x 100..380)
+            r.render(mkModel(null, null, true), Object.assign({}, baseSet, {
+                hudYanosik: false, hudYanosikNudgeX: 120, hudYanosikNudgeY: 90,
+            }), 5400);
+            assert.strictEqual(r.layers.hud_yanosik.visible, true, 'Position Studio preview shows hud_yanosik even without live alert');
+            assert(r.layers.hud_yanosik._renderedKey.indexOf('police|POLICJA 1,4 KM|pl|') === 0);
+            assert.strictEqual(r.layers.hud_yanosik.rect.x, HUD_YANOSIK_BASE.x + 120);
+            assert.strictEqual(r.layers.hud_yanosik.rect.y, HUD_YANOSIK_BASE.y + 90);
+
+            // Extreme nudges clamp cleanly inside HUD_WINDOW
+            r.render(mkModel(null, null, true), Object.assign({}, baseSet, {
+                hudYanosikNudgeX: 999, hudYanosikNudgeY: 999, hudNudgeX: 40, hudNudgeY: 40,
+            }), 5500);
+            assert.strictEqual(r.layers.hud_yanosik.rect.x + r.layers.hud_yanosik.rect.w, visible.HUD_WINDOW.x + visible.HUD_WINDOW.w);
+            assert.strictEqual(r.layers.hud_yanosik.rect.y + r.layers.hud_yanosik.rect.h, visible.HUD_WINDOW.y + visible.HUD_WINDOW.h);
+        } finally {
+            setLanguage(prevLang);
         }
     });
 

@@ -51,7 +51,30 @@ function formatYanosikBarText(shortName, meters, lang) {
     return lang === 'pl' ? (shortName + ' za ' + dist) : (shortName + ' in ' + dist);
 }
 
+/**
+ * Compose plain-text HUD Yanosik alert parts without filler words or glass plate
+ * ("POLICJA 1,4 KM" / "FOTORADAR 650 M" / "POLICE 1.4 KM").
+ *
+ * @param {string} shortName Short_Name already localized for lang
+ * @param {number} meters distance in meters
+ * @param {string} lang 'pl' or 'en'
+ * @returns {{name:string,dist:string,lead:string,text:string}|null}
+ */
+function formatYanosikHudParts(shortName, meters, lang) {
+    const name = String(shortName || '').trim().toUpperCase();
+    const dist = formatYanosikDistance(meters, lang).toUpperCase();
+    if (!name && !dist) return null;
+    const lead = name ? (name + (dist ? ' ' : '')) : '';
+    return {
+        name,
+        dist,
+        lead,
+        text: lead + dist,
+    };
+}
+
 module.exports = {
     formatYanosikDistance,
     formatYanosikBarText,
+    formatYanosikHudParts,
 };

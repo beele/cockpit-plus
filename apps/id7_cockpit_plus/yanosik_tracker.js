@@ -5,11 +5,13 @@
  *
  * Reads `/run/waze-on-cluster/yanosik_alert.json` emitted by `waze-on-cluster`
  * (`YanosikReader` in `waze_nav_vision.cpp`) while the vision mode is `yanosik`.
- * A visible popup sets (or replaces) the Active_Alert distance from the file; while the
- * popup is hidden the distance is reckoned down from vehicle speed and the alert is
- * dropped at 0 m or 60 s after the last visible popup (CarPlay hidden), when the native
- * reader withdraws it (CarPlay visible), when the car reports no CarPlay stream
- * (`carplay_session: false`, phone disconnected), or when the file is missing/unreadable/stale.
+ * Yanosik's CarPlay popup displays a static initial distance, so once an alert is read
+ * we count down continuously from vehicle speed on every tick regardless of whether the
+ * popup stays static, disappears on CarPlay, or moves to background. The displayed
+ * distance steps down every 100 m (e.g. 1.4 km -> 1.3 km -> ... -> 1.0 km -> 900 m -> ... -> 100 m,
+ * or 650 m -> 550 m -> ... -> 50 m) and hides only once the full distance has been driven
+ * (<= 0 m), a different/new alert arrives, `carplay_session` becomes `false`, Yanosik
+ * alerts are turned off, or the state file goes missing/unreadable/stale.
  *
  * Strict Node 8.16.2 (ES2017): no optional chaining (?.) or nullish coalescing (??).
  */
@@ -27,8 +29,9 @@ try {
 const DEFAULT_YANOSIK_ALERT_PATH = '/run/waze-on-cluster/yanosik_alert.json';
 const POLL_INTERVAL_MS = 200;
 const STALE_FILE_MS = 12000;
-const RECKON_MAX_MS = 60000;
 const MAX_STEP_SEC = 5;
+const STEP_INTERVAL_M = 100;
+const DIST_EPSILON_M = 1e-6;
 const DIAG_LOG_REPEAT_MS = 15000;
 const SERVICE_UNSUPPORTED_MS = 10000;
 
@@ -63,6 +66,21 @@ function reckonStep(distM, speedKmh, dtSec) {
     return next > 0 ? Math.min(next, distM) : 0;
 }
 
+/**
+ * Quantize remaining distance into 100 m driven steps anchored to `initialDistM`:
+ * - 1400 -> 1400, 1300, 1200, 1100, 1000, 900, ..., 100, then 0 once driven >= 1400 m.
+ * - 650 -> 650, 550, 450, 350, 250, 150, 50, then 0 once driven >= 650 m (i.e. 50 m past 50 m).
+ */
+function quantizeYanosikStep(initialDistM, remainingM) {
+    if (!isFiniteNumber(initialDistM) || initialDistM <= 0) return 0;
+    if (!isFiniteNumber(remainingM) || remainingM <= DIST_EPSILON_M) return 0;
+    const rem = Math.min(remainingM, initialDistM);
+    const driven = initialDistM - rem;
+    const steps = Math.floor((driven + DIST_EPSILON_M) / STEP_INTERVAL_M);
+    const out = Math.round(initialDistM - steps * STEP_INTERVAL_M);
+    return out > 0 ? out : 0;
+}
+
 /** True when the file carries a published alert: non-empty category and a distance >= 0. */
 function hasPublishedAlert(raw) {
     return Boolean(raw && typeof raw.category === 'string' && raw.category.length > 0
@@ -80,6 +98,7 @@ class YanosikTracker {
         this.lastReadAtM = -1;
         this.raw = null;
         this.active = null;
+        this.completedPopup = null;
         this.activeMode = '';
         this.disabled = false;
         this.tsStale = false;
@@ -92,7 +111,10 @@ class YanosikTracker {
     reset(preserveRaw) {
         this.active = null;
         this.activeMode = '';
-        if (!preserveRaw) this.raw = null;
+        if (!preserveRaw) {
+            this.raw = null;
+            this.completedPopup = null;
+        }
     }
 
     /** Inject a parsed state object (tests / bench) instead of reading the file. */
@@ -163,7 +185,7 @@ class YanosikTracker {
         let distM = null;
         if (this.active) {
             category = this.active.category;
-            distM = Math.max(0, Math.round(this.active.distM));
+            distM = quantizeYanosikStep(this.active.initialDistM, this.active.remM);
         } else if (published) {
             category = raw.category;
             distM = raw.dist_m;
@@ -247,6 +269,7 @@ class YanosikTracker {
         if (!raw || raw.mode !== 'yanosik' || this.tsStale
             || (this.lastReadAtM >= 0 && m - this.lastReadAtM > STALE_FILE_MS)) {
             this.reset(true);
+            this.completedPopup = null;
             this._maybeLogDiag(m);
             return null;
         }
@@ -256,31 +279,47 @@ class YanosikTracker {
         const popupVisible = freshRead ? (raw.popup_visible === true) : false;
         const published = hasPublishedAlert(raw);
 
+        if (freshRead && this.completedPopup && (raw.carplay_session === false || !published
+            || raw.category !== this.completedPopup.category || raw.dist_m !== this.completedPopup.initialDistM)) {
+            this.completedPopup = null;
+        }
+
+        const isSuppressedSame = Boolean(freshRead && this.completedPopup && published
+            && raw.category === this.completedPopup.category && raw.dist_m === this.completedPopup.initialDistM);
+        const isActiveSameStatic = Boolean(freshRead && this.active && published
+            && raw.category === this.active.category && raw.dist_m === this.active.initialDistM && !this.active.sawGone);
+
         if (freshRead && raw.carplay_session === false) {
             // The car reports no CarPlay stream (phone disconnected): nothing to reckon towards.
             // Only an explicit false counts; older services without the field keep the hold below.
             this.reset(true);
-        } else if (freshRead && published && popupVisible) {
-            // Req 8.1/8.8: a visible popup sets or replaces the (reckoned) distance.
+            this.completedPopup = null;
+        } else if (freshRead && published && popupVisible && raw.dist_m > 0 && !isSuppressedSame && !isActiveSameStatic) {
+            // New event or updated popup: initialize underlying speedometer distance countdown.
+            this.completedPopup = null;
             this.active = {
                 category: raw.category,
-                distM: raw.dist_m,
-                lastVisibleM: m,
+                initialDistM: raw.dist_m,
+                remM: raw.dist_m,
                 lastStepM: m,
+                sawGone: false,
             };
             this.activeMode = 'live';
-        } else if (freshRead && carplayVisible && !published) {
-            // Req 8.9: native reader withdrew the alert while CarPlay is on screen.
-            this.reset(true);
         } else if (this.active) {
-            // Popup hidden (CarPlay in background, or the native short hold): reckon down.
+            // Static popup still on screen, popup dismissed on CarPlay, or CarPlay in background:
+            // ignore popup disappearance and continuously count down remaining distance by speed.
             const a = this.active;
+            if (freshRead && !published) {
+                a.sawGone = true;
+            }
             const dt = clamp((m - a.lastStepM) / 1000, 0, MAX_STEP_SEC);
             a.lastStepM = m;
-            a.distM = reckonStep(a.distM, speedKmh, dt);
-            this.activeMode = 'reckon';
-            if (!carplayVisible && (a.distM <= 0 || m - a.lastVisibleM >= RECKON_MAX_MS)) {
-                // Req 8.6 (reached 0 m) / Req 8.7 (60 s since the last visible popup).
+            a.remM = reckonStep(a.remM, speedKmh, dt);
+            this.activeMode = (freshRead && popupVisible && !a.sawGone) ? 'live' : 'reckon';
+            if (a.remM <= DIST_EPSILON_M) {
+                if (!a.sawGone) {
+                    this.completedPopup = { category: a.category, initialDistM: a.initialDistM };
+                }
                 this.reset(true);
             }
         }
@@ -291,7 +330,7 @@ class YanosikTracker {
         return {
             category: this.active.category,
             shortName: shortName(this.active.category, lang),
-            distM: Math.max(0, Math.round(this.active.distM)),
+            distM: quantizeYanosikStep(this.active.initialDistM, this.active.remM),
             carplayVisible,
             popupVisible,
             mode: this.activeMode,
@@ -342,11 +381,12 @@ function formatYanosikDiagRow(diag, visionRec, modeWritten, modeAgeMs, barShown)
 module.exports = {
     YanosikTracker,
     reckonStep,
+    quantizeYanosikStep,
     resolveYanosikDiagReason,
     formatYanosikDiagRow,
     DEFAULT_YANOSIK_ALERT_PATH,
     STALE_FILE_MS,
-    RECKON_MAX_MS,
+    STEP_INTERVAL_M,
     DIAG_LOG_REPEAT_MS,
     SERVICE_UNSUPPORTED_MS,
 };

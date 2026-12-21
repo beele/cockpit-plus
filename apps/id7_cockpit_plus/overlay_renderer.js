@@ -44,7 +44,7 @@ const { COVER_SIDE, computeTitleMarquee, resolveRightWidgetPage } = require('./m
 const { computeIceBatteryCharge } = require('./signals');
 const { LayoutStore, resolveWidgetRect } = require('./layout_config');
 const { reconcileVisionSettings } = require('./vision_settings');
-const { formatYanosikDistance, formatYanosikBarText } = require('./yanosik_format');
+const { formatYanosikDistance, formatYanosikBarText, formatYanosikHudParts } = require('./yanosik_format');
 const {
     shortName: yanosikShortName,
     getCategory: yanosikGetCategory,
@@ -53,6 +53,7 @@ const {
 } = require('./yanosik_catalog');
 
 const DEFAULT_CONF_DIR = '/var/opt/cluster-render';
+const DEFAULT_WOC_DIR = '/var/opt/waze-on-cluster';
 const DEFAULT_CR_STATUS = '/run/cluster-render/status.txt';
 const DEFAULT_WAZE_STATUS = '/run/waze-on-cluster/status.json';
 const ICE_CHARGE_MAX_KW = 15.0;
@@ -268,6 +269,8 @@ const ETA_PILL_BASE = { x: 760, y: 628, w: 400, h: 46 };
 
 // Strictly y=100..200 (<= 202 Assisted Driving / ACC set-speed & green car keep-out)
 const HUD_BASE = { x: 136, y: 100, w: 268, h: 100 };
+// Plain-text HUD Yanosik alert strip (top-left row 1 clear of ACC y=202, HUD nav x=405, and hud_main metrics py>=56)
+const HUD_YANOSIK_BASE = { x: 136, y: 102, w: 268, h: 34 };
 // Dedicated Lead-Car Headway badge right above BMW's green ACC car (x=284..404 < 405 nav, y=139..180 > 138 road & well above Row 3 brake)
 const HUD_HEADWAY_BASE = { x: 284, y: 139, w: 120, h: 41 };
 // Full-width top-row street & highway exit badge banner (x=132..676 <= 680, y=100..138)
@@ -527,6 +530,28 @@ function yanosikBarTextParts(alert, lang) {
     const connector = lang === 'pl' ? ' za ' : ' in ';
     const dist = formatYanosikDistance(Number(alert.distM) || 0, lang);
     return { name, connector, dist, lead: name + connector };
+}
+
+const HUD_YANOSIK_NUDGE_X_MIN = -16;
+const HUD_YANOSIK_NUDGE_X_MAX = 276;
+const HUD_YANOSIK_NUDGE_Y_MIN = -2;
+const HUD_YANOSIK_NUDGE_Y_MAX = 244;
+
+/** Clamp HUD Yanosik X/Y nudge cleanly within HUD_WINDOW (120..680 x 100..380). */
+function clampHudYanosikNudge(x, y) {
+    const nx = Number(x);
+    const ny = Number(y);
+    return {
+        x: Math.round(clamp(isFinite(nx) ? nx : 0, HUD_YANOSIK_NUDGE_X_MIN, HUD_YANOSIK_NUDGE_X_MAX)),
+        y: Math.round(clamp(isFinite(ny) ? ny : 0, HUD_YANOSIK_NUDGE_Y_MIN, HUD_YANOSIK_NUDGE_Y_MAX)),
+    };
+}
+
+/** Plain-text HUD alert parts ("POLICJA 1,4 KM" / "POLICE 1.4 KM"). */
+function yanosikHudTextParts(alert, lang) {
+    if (!alert) return null;
+    const name = yanosikShortName(alert.category, lang);
+    return formatYanosikHudParts(name, Number(alert.distM) || 0, lang);
 }
 
 const YANOSIK_TEXT_OPTS = Object.freeze({ font: 'bold', literal: true });
@@ -857,6 +882,42 @@ function inspectClusterSlotConfig(confDir) {
         foundLocal,
         panelSlot: panelSlot || '0x203 (default)',
         sceneId: resolvedScene,
+    };
+}
+
+/**
+ * Inspect /var/opt/waze-on-cluster/features.conf so Cockpit+ can warn if
+ * cockpit-fullview missed enabling VPP scaling / 4x4 packed block updates.
+ */
+function inspectWazeFeaturesConfig(wocDir) {
+    const dir = wocDir || process.env.COCKPIT_WOC_DIR || DEFAULT_WOC_DIR;
+    if (!fs.existsSync(dir)) {
+        return { wocPresent: false, ok: true, missing: false, missingFile: false, hostedVppScale: null, alwaysPacked: null };
+    }
+    const featPath = path.join(dir, 'features.conf');
+    let txt = '';
+    try { txt = fs.readFileSync(featPath, 'utf8'); } catch (e) {
+        return { wocPresent: true, ok: false, missing: true, missingFile: true, hostedVppScale: null, alwaysPacked: null };
+    }
+    let hostedVppScale = null;
+    let alwaysPacked = null;
+    const lines = txt.split(/\r?\n/);
+    for (let k = 0; k < lines.length; k++) {
+        const line = lines[k].replace(/#.*/, '').trim();
+        if (!line) continue;
+        const m = line.match(/^([a-zA-Z0-9_]+)\s*=\s*(\S+)/);
+        if (!m) continue;
+        if (m[1] === 'hosted_vpp_scale') hostedVppScale = m[2];
+        else if (m[1] === 'always_packed') alwaysPacked = m[2];
+    }
+    const ok = hostedVppScale === '1' && alwaysPacked === '1';
+    return {
+        wocPresent: true,
+        ok,
+        missing: !ok,
+        missingFile: false,
+        hostedVppScale,
+        alwaysPacked,
     };
 }
 
@@ -1326,6 +1387,7 @@ class OverlayRenderer {
         installStockBmwFonts(fontsMod, { cacheDir: o.dataDir, fontDir: o.fontDir, log: this.log });
         this.socketPath = o.socketPath || process.env.COCKPIT_PLUS_SOCKET || process.env.CLUSTER_METRICS_SOCKET || process.env.HUD_CLUSTER_SOCKET || DEFAULT_PATH;
         this.confDir = o.confDir || process.env.CLUSTER_RENDER_CONF_DIR || DEFAULT_CONF_DIR;
+        this.wocDir = o.wocDir || process.env.COCKPIT_WOC_DIR || DEFAULT_WOC_DIR;
         this.crStatusPath = o.crStatusPath || process.env.CLUSTER_RENDER_STATUS_PATH || DEFAULT_CR_STATUS;
         this.wazeStatusPath = o.wazeStatusPath || process.env.WAZE_STATUS_PATH || DEFAULT_WAZE_STATUS;
         this.nativeZoomPath = o.nativeZoomPath || process.env.COCKPIT_NATIVE_ZOOM_PATH ||
@@ -1350,6 +1412,8 @@ class OverlayRenderer {
         this.lastWazeCheck = 0;
         this.lastCrStatusCheck = 0;
         this.slotStatus = inspectClusterSlotConfig(this.confDir);
+        this.wazeFeaturesStatus = inspectWazeFeaturesConfig(this.wocDir);
+        this.lastWazeFeatCheck = 0;
         this.bytesSent = 0;
         this.lastHudNavKey = '';
         this.lastHudRoadKey = '';
@@ -1774,6 +1838,10 @@ class OverlayRenderer {
         const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
         const s = settingsObj || {};
         this.slotStatus = inspectClusterSlotConfig(this.confDir);
+        if (!this.lastWazeFeatCheck || now - this.lastWazeFeatCheck >= 5000) {
+            this.lastWazeFeatCheck = now;
+            this.wazeFeaturesStatus = inspectWazeFeaturesConfig(this.wocDir);
+        }
         const enabled = s.enabled !== false;
         const targetPref = s.displayTarget || 'both';
         const wantHud = enabled && (targetPref === 'both' || targetPref === 'hud');
@@ -1892,6 +1960,7 @@ class OverlayRenderer {
         const hy = clamp(Number(s.hudNudgeY) || 0, -40, 40);
         const headwayNudgeX = clamp(Number(s.hudHeadwayNudgeX) || 0, -284, 396);
         const headwayNudgeY = clamp(Number(s.hudHeadwayNudgeY) || 0, -139, 300);
+        const hudYanosikNudge = clampHudYanosikNudge(s.hudYanosikNudgeX, s.hudYanosikNudgeY);
         const cx = clamp(Number(s.clusterNudgeX) || 0, -12, 12);
         const cy = clamp(Number(s.clusterNudgeY) || 0, -12, 12);
         const layoutState = this.layoutStore.get(now);
@@ -1905,7 +1974,6 @@ class OverlayRenderer {
         const rawGearDisplay = s.gearDisplay === 'left_of_speed' ? 'below_speed' : (s.gearDisplay || 'below_speed');
         const gearDisplay = isBevCar ? 'off' : ((autoSafeBottom && rawGearDisplay === 'next_to_d') ? 'below_speed' : rawGearDisplay);
         const gearFontScale = gearFontScaleOf(s.gearFontSize);
-        const gearFontSize = Math.round(38 * gearFontScale);
         const gearFont = s.speedFontStyle === 'oem' || s.speedFontStyle === 'num' ? 'num' : 'sport';
         const rightWidgetTextOutline = s.rightWidgetTextOutline !== false;
         const odoFontScale = odoFontScaleOf(s.odoFontSize);
@@ -2194,6 +2262,18 @@ class OverlayRenderer {
         const showNativeMapYanosikBar = Boolean(allowNativeMapNav && renderYanAlert);
         const yanosikBarNudgeX = Number(s.yanosikBarNudgeX) || 0;
         const yanosikBarNudgeY = Number(s.yanosikBarNudgeY) || 0;
+        const hudYanosikEnabled = Boolean(yanosikEnabled && s.hudYanosik !== false);
+        const previewHudYanosik = Boolean(model && model.previewHudYanosik && !(hudYanosikEnabled && yanosikAlert));
+        const renderHudYanAlert = (hudYanosikEnabled ? yanosikAlert : null) || (previewHudYanosik ? {
+            category: 'police',
+            shortName: yanosikShortName('police', getLanguage()),
+            distM: 1400,
+            carplayVisible: true,
+            popupVisible: true,
+            mode: 'preview',
+            src: 'yanosik',
+        } : null);
+        const showHudYanosik = Boolean(showHud && renderHudYanAlert);
         if (isWazeNav && this.log && typeof this.log.info === 'function') {
             const diag = {
                 guide: hn.guide || '',
@@ -2231,10 +2311,10 @@ class OverlayRenderer {
             belowSpeedLine1, belowSpeedLine2, showBelowSpeed,
             iceChargeActive, iceChargeKw, iceChargeLit,
             panelAllowed, phoneCallYield, hudCallYield, wideMapGuardLeftMs,
-            showHud, showHudMain, showOwnHudNav, showHudRoad, showHudHeadway, hudHeadwayMode,
+            showHud, showHudMain, showOwnHudNav, showHudRoad, showHudHeadway, showHudYanosik, hudHeadwayMode,
             showHvSocGauge, showCabinTemp,
             showClusterSpeed, showClusterTurnCard, showClusterEtaPill, showNativeMapTurnCard, showNativeMapEtaPill,
-            yanosikEnabled, yanosikAlert, previewYanosikBar, showPanelYanosikBar, showNativeMapYanosikBar,
+            yanosikEnabled, hudYanosikEnabled, yanosikAlert, previewYanosikBar, previewHudYanosik, showPanelYanosikBar, showNativeMapYanosikBar,
             nativeMapZoomPct: this.nativeMapZoomPct, turnDistMeters,
             hostModeActive: this.hostModeActive,
             userMapMode: this.userMapMode,
@@ -2467,11 +2547,11 @@ class OverlayRenderer {
             if (showGearDigit) {
                 const gdNx = clamp(gearNudgeX, 0, 120);
                 const gdNy = clamp(gearNudgeY, -12, 12);
-                const gdH = Math.round(GEAR_D_BASE.h * gearFontScale);
+                const gdH = GEAR_D_BASE.h;
                 const gdBase = Object.assign({}, GEAR_D_BASE, {
                     x: GEAR_D_BASE.x,
-                    y: GEAR_D_BASE.y + GEAR_D_BASE.h - gdH,
-                    w: Math.round(GEAR_D_BASE.w * gearFontScale),
+                    y: GEAR_D_BASE.y,
+                    w: GEAR_D_BASE.w,
                     h: gdH,
                 });
                 const gdRect = resolveWidgetRect(layoutState, 'gear_d', gdBase, cx + gdNx, cy + gdNy, {
@@ -2482,7 +2562,7 @@ class OverlayRenderer {
                 });
                 gdRect.x = Math.max(1461, gdRect.x);
                 const lGd = this._ensureOrLocal('gear_d', Object.assign({ target: 'panel', visible: true, z: 14 }, gdRect));
-                this._paintGearNextToD(lGd.cv, String(Math.round(t.gear)), gearFontSize, gearFont);
+                this._paintGearNextToD(lGd.cv, String(Math.round(t.gear)), 38, gearFont);
                 this._setVisible('gear_d', true);
                 this._upload('gear_d');
             } else {
@@ -2764,7 +2844,7 @@ class OverlayRenderer {
                 [hudLine1, hudLine2, hudLine3],
                 hero, heroCol, heroUnitCol, subText, subCol, subBolt,
                 gearDisplay !== 'off' ? dGearText : '',
-                gearFont, gearFontScale,
+                gearFont, 1,
                 t, profile, units, fg, brakeLit, brakeHold, activeAlert,
                 showHudRoad, showHudHeadway, iceChargeKw
             );
@@ -2791,6 +2871,28 @@ class OverlayRenderer {
             this._upload('hud_headway');
         } else {
             this._setVisible('hud_headway', false);
+        }
+
+        // 2b3. HUD Yanosik plain-text distance countdown (synced to YanosikTracker 100 m steps)
+        if (showHudYanosik) {
+            const hyX = clamp(HUD_YANOSIK_BASE.x + hx + hudYanosikNudge.x, 120, 680 - HUD_YANOSIK_BASE.w);
+            const hyY = clamp(HUD_YANOSIK_BASE.y + hy + hudYanosikNudge.y, 100, 380 - HUD_YANOSIK_BASE.h);
+            const lHudYan = this._ensureOrLocal('hud_yanosik', {
+                target: 'hud', klass: 'overlay', x: hyX, y: hyY, w: HUD_YANOSIK_BASE.w, h: HUD_YANOSIK_BASE.h, visible: true, z: 15,
+            });
+            const lang = getLanguage();
+            const hyParts = yanosikHudTextParts(renderHudYanAlert, lang);
+            const hyk = [renderHudYanAlert.category, hyParts ? hyParts.text : '', lang, HUD_YANOSIK_BASE.w, HUD_YANOSIK_BASE.h].join('|');
+            if (hyk !== lHudYan._renderedKey || (this.cr && !lHudYan.prevBuf)) {
+                this._paintHudYanosik(lHudYan.cv, renderHudYanAlert, lang);
+                lHudYan._renderedKey = hyk;
+            }
+            this.lastSummary.hudYanosikRect = { x: hyX, y: hyY, w: HUD_YANOSIK_BASE.w, h: HUD_YANOSIK_BASE.h };
+            this._setVisible('hud_yanosik', true);
+            this._upload('hud_yanosik');
+        } else {
+            this.lastSummary.hudYanosikRect = null;
+            this._setVisible('hud_yanosik', false);
         }
 
         // 2c. HUD NAVIGATION LAYER (264x232 right-side slot x=412..676, y=140..372 below road banner; yields for mini-map)
@@ -2871,7 +2973,7 @@ class OverlayRenderer {
                     lMapRight.cv, gearOnMapRight, t, units, cornerRightMode,
                     showBrakeRail, brakeMode === 'bar_num' && (brakeLit === 0 || !brakeHold),
                     fg, brakeLit, Boolean(t.absActive), alertMap, iceChargeKw,
-                    gearFont, gearFontSize
+                    gearFont, 38
                 );
                 this._setVisible('map_right', true);
                 this._upload('map_right');
@@ -4145,6 +4247,36 @@ class OverlayRenderer {
         }
     }
 
+    _paintHudYanosik(cv, alert, lang) {
+        cv.clear(COL.clear);
+        const parts = yanosikHudTextParts(alert, lang || getLanguage());
+        if (!parts || !parts.text) return false;
+        const maxW = Math.max(40, cv.w - 8);
+        const sizes = [22, 20, 18, 16, 14];
+        const textOpts = { font: 'bold', literal: true };
+        let fontSize = sizes[sizes.length - 1];
+        let fitsWhole = false;
+        for (let i = 0; i < sizes.length; i++) {
+            if (cv.textWidth(parts.text, sizes[i], textOpts) <= maxW) {
+                fontSize = sizes[i];
+                fitsWhole = true;
+                break;
+            }
+        }
+        const drawOpts = { font: 'bold', align: 'left' };
+        if (!fitsWhole) {
+            const fit = fitTextLine(cv, parts.text, maxW, sizes, 'bold');
+            drawTextOutline(cv, fit.text, 4, Math.round(cv.h / 2 + fit.size * 0.35), fit.size, COL.amber, drawOpts);
+            return true;
+        }
+        const baseline = Math.round(cv.h / 2 + fontSize * 0.35);
+        const leadW = parts.lead ? drawTextOutline(cv, parts.lead, 4, baseline, fontSize, COL.white, drawOpts) : 0;
+        if (parts.dist) {
+            drawTextOutline(cv, parts.dist, 4 + leadW, baseline, fontSize, COL.amber, drawOpts);
+        }
+        return true;
+    }
+
     _paintHud(cv, lineModes, hero, heroCol, heroUnitCol, subText, subCol, subBolt, gearStr, gearFont, gearFontScale, t, profile, units, fg, brakeLit, brakeHold, alertObj, compactBelowRoad, headwayShown, iceChargeKw) {
         cv.clear(COL.clear); // Borderless 3-line black-outlined text (strictly y=100..200 <= 202 ACC)
         const modes = Array.isArray(lineModes) ? lineModes.slice(0, 3) : ['efficiency_gear', 'power', 'brake'];
@@ -4882,6 +5014,7 @@ function formatEfficiencyStatus(t, eff, profile, units) {
 module.exports = {
     OverlayRenderer,
     inspectClusterSlotConfig,
+    inspectWazeFeaturesConfig,
     changes,
     resolveCornerRightMode,
     formatLeadHeadwayParts,
@@ -4907,11 +5040,14 @@ module.exports = {
     layoutYanosikBar,
     yanosikBarTextOf,
     yanosikBarTextParts,
+    yanosikHudTextParts,
+    clampHudYanosikNudge,
     drawYanosikEventIcon,
     drawYanosikSourceMark,
     NATIVE_MAP_BOUNDS,
     ETA_PILL_BASE,
     HUD_BASE,
+    HUD_YANOSIK_BASE,
     HUD_HEADWAY_BASE,
     HUD_ROAD_BASE,
     HUD_NAV_BASE,

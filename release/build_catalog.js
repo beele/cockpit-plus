@@ -325,7 +325,8 @@ function main() {
         url: `${baseReleaseUrl}/${toolTgzName}`
       },
       uninstallable: toolManifest.uninstallable !== false,
-      mguHmi: toolManifest.mguHmi || ['ID7']
+      mguHmi: toolManifest.mguHmi || ['ID7'],
+      requires: toolManifest.requires || {}
     },
     {
       id: appManifest.id,
@@ -335,7 +336,7 @@ function main() {
       texts: {
         pl: {
           title: 'Cockpit+',
-          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.33 dodaje: Ostrzeżenia Yanosik (dla CarPlay) na zegarach oraz poprawkę trybu Comfort Wings dla zegarów (Standardowe / M Style). WAŻNE: Ostrzeżenia Yanosik nie działają razem z odczytem Kart Manewru Waze ze względu na ograniczenia CPU. Aby funkcje te działały poprawnie: 1) dla Ostrzeżeń Yanosik trzeba mieć uruchomionego Yanosika w tle oraz widoczny ekran CarPlay na ekranie głównym, a 2) dla Kart Manewru Waze otwartą aplikację Waze w widoku pełnoekranowym.'
+          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.34: usprawnienie odczytu ostrzeżeń Yanosik oraz wyświetlanie na HUD, poprawki błędów mapy dzień/noc, poprawka wyświetlania D1-D8 w dolnej części ekranu. WAŻNE: Ostrzeżenia Yanosik nie działają razem z odczytem Kart Manewru Waze ze względu na ograniczenia CPU. Aby funkcje te działały poprawnie: 1) dla Ostrzeżeń Yanosik trzeba mieć uruchomionego Yanosika w tle oraz widoczny ekran CarPlay na ekranie głównym, a 2) dla Kart Manewru Waze otwartą aplikację Waze w widoku pełnoekranowym. PROBLEM Z INSTALACJĄ? Rozwiązanie na stronie: tinyurl.com/3ttw2cva'
         },
         'zh-CN': {
           title: 'Cockpit+ 驾驶舱增强',
@@ -362,12 +363,9 @@ function main() {
     }
   ];
 
-  // Put tools first, then apps cleanly
-  const allComponents = mergedExtras.entries.concat(localComponents);
-  allComponents.sort((a, b) => {
-    if (a.kind !== b.kind) return a.kind === 'tool' ? -1 : 1;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
+  // Put tools before apps, and within each kind place dependencies before dependents
+  // (alphabetical tie-break) so sequential installers activate waze-on-cluster before cockpit-fullview.
+  const allComponents = sortComponentsForInstall(mergedExtras.entries.concat(localComponents));
 
   const catalog = {
     schema: 2,
@@ -398,10 +396,57 @@ if (require.main === module) {
   main();
 }
 
+function sortComponentsForInstall(components) {
+  const sortGroup = (items) => {
+    const byId = new Map();
+    for (const c of items) {
+      if (c && c.id) byId.set(c.id, c);
+    }
+    const inDegree = new Map();
+    const dependents = new Map();
+    for (const c of items) {
+      inDegree.set(c.id, 0);
+      dependents.set(c.id, []);
+    }
+    for (const c of items) {
+      const reqs = c.requires && typeof c.requires === 'object' ? Object.keys(c.requires) : [];
+      for (const depId of reqs) {
+        if (!byId.has(depId) || depId === c.id) continue;
+        dependents.get(depId).push(c.id);
+        inDegree.set(c.id, inDegree.get(c.id) + 1);
+      }
+    }
+    const ready = items.filter((c) => inDegree.get(c.id) === 0).map((c) => c.id).sort();
+    const out = [];
+    const seen = new Set();
+    while (ready.length > 0) {
+      const id = ready.shift();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(byId.get(id));
+      for (const nextId of dependents.get(id)) {
+        const deg = inDegree.get(nextId) - 1;
+        inDegree.set(nextId, deg);
+        if (deg === 0) ready.push(nextId);
+      }
+      ready.sort();
+    }
+    if (out.length < items.length) {
+      const rest = items.filter((c) => !seen.has(c.id)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      return out.concat(rest);
+    }
+    return out;
+  };
+  const tools = sortGroup(components.filter((c) => c && c.kind === 'tool'));
+  const apps = sortGroup(components.filter((c) => c && c.kind !== 'tool'));
+  return tools.concat(apps);
+}
+
 module.exports = {
   readTarEntries,
   verifyPackage,
   verifyToolPackage,
   buildToolArchive,
-  loadExtraCatalogEntries
+  loadExtraCatalogEntries,
+  sortComponentsForInstall
 };

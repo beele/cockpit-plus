@@ -266,7 +266,8 @@ function createBackgroundRuntime(bg) {
                 state.alertPreviewUntilMs = 0;
             }
             const previewYanosikBar = Boolean(state.layoutPosVisible && settings.get('posTarget') === 'yanosik_bar');
-            return { telemetry, units, profile, efficiency, previewAlert, alertPreviewRemSec, previewYanosikBar };
+            const previewHudYanosik = Boolean(state.layoutPosVisible && settings.get('posTarget') === 'hud_yanosik');
+            return { telemetry, units, profile, efficiency, previewAlert, alertPreviewRemSec, previewYanosikBar, previewHudYanosik };
         },
         tick(nowMs, forceUi) {
             const now = typeof nowMs === 'number' ? nowMs : Date.now();
@@ -494,11 +495,13 @@ mgu.run({
         let lastVisionLocks = null;
         const syncVisionLocks = (force) => {
             const r = reconcileVisionSettings(settings);
-            const pair = (r.wazeLocked ? 'W' : 'w') + (r.yanosikLocked ? 'Y' : 'y');
+            const hudDisabled = r.yanosikLocked || !r.yanosikEnabled;
+            const pair = (r.wazeLocked ? 'W' : 'w') + (r.yanosikLocked ? 'Y' : 'y') + (hudDisabled ? 'H' : 'h');
             if (!force && pair === lastVisionLocks) return;
             lastVisionLocks = pair;
             ui.enabled('SET_WAZETURNETA', !r.wazeLocked);
             ui.enabled('SET_YANOSIKALERTS', !r.yanosikLocked);
+            ui.enabled('SET_HUDYANOSIK', !hudDisabled);
         };
         syncVisionLocks(true);
 
@@ -512,6 +515,17 @@ mgu.run({
         };
         syncComfortWingsGaugeSetting(true);
 
+        // Gear font-size selector only applies when gearDisplay is 'below_speed'.
+        let lastGearFontSizeEnabled = null;
+        const syncGearFontSizeSetting = (force) => {
+            const gd = settings.get('gearDisplay');
+            const enabled = gd === 'below_speed' || gd === 'left_of_speed';
+            if (!force && enabled === lastGearFontSizeEnabled) return;
+            lastGearFontSizeEnabled = enabled;
+            ui.enabled('SET_GEARFONTSIZE', enabled);
+        };
+        syncGearFontSizeSetting(true);
+
         settings.onChange((key) => {
             if (key === 'uiLanguage') {
                 syncUiLanguage(true);
@@ -521,6 +535,7 @@ mgu.run({
             // yanosikAlerts and the background reconcile's nested yanosikAlerts=false
             syncVisionLocks(false);
             syncComfortWingsGaugeSetting(false);
+            syncGearFontSizeSetting(false);
         });
         function setTwoRow(name, row1, row2) {
             const r1 = asciiOnly(row1);
@@ -549,6 +564,7 @@ mgu.run({
             cluster_all:    { label: 'Cluster outer readouts',   xKey: 'clusterNudgeX',       yKey: 'clusterNudgeY',      minX: -12,  maxX: 12,  minY: -12,  maxY: 12  },
             hud_all:        { label: 'HUD telemetry & nav',      xKey: 'hudNudgeX',           yKey: 'hudNudgeY',          minX: -40,  maxX: 40,  minY: -40,  maxY: 40  },
             hud_headway:    { label: 'Odstęp od auta z przodu (HUD)', xKey: 'hudHeadwayNudgeX', yKey: 'hudHeadwayNudgeY', minX: -284, maxX: 396, minY: -139, maxY: 300 },
+            hud_yanosik:    { label: 'Ostrzeżenie Yanosik (HUD)', xKey: 'hudYanosikNudgeX', yKey: 'hudYanosikNudgeY', minX: -16, maxX: 276, minY: -2, maxY: 244 },
         };
 
         function currentPosTarget() {
@@ -626,6 +642,14 @@ mgu.run({
                     isScene
                         ? tm('panel_scene_id 0x010004f0 conflicts with map; reinstall cockpit-fullview or set 0x010004f8')
                         : tm('Slot 0x202 hides Power Gauge; reinstall cockpit-fullview to restore 0x203')
+                );
+                return;
+            }
+            if (renderer.wazeFeaturesStatus && renderer.wazeFeaturesStatus.missing) {
+                setTwoRow(
+                    'STATUS_SUMMARY',
+                    tm('Action Needed: FullView map acceleration off'),
+                    tm('Missing waze-on-cluster features.conf (always_packed=1); reinstall cockpit-fullview')
                 );
                 return;
             }
@@ -1099,6 +1123,7 @@ mgu.run({
                 clusterVisible = shown;
                 if (shown) {
                     syncChargingWidgetCheckbox(computeModel(Date.now()), true);
+                    syncGearFontSizeSetting(true);
                 }
             } else if (name === 'ALERTS') {
                 alertsVisible = shown;

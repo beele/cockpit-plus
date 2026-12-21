@@ -7,6 +7,7 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const childProcess = require('child_process');
@@ -17,10 +18,13 @@ const ROOT = path.resolve(__dirname, '..');
 const {
   PROFILE_NAME,
   buildCockpitProfileText,
+  configureCarplayView,
+  restoreCarplayView,
+  notifyPatchdCarplayView,
   activate,
   deactivate
 } = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_fullview.js'));
-const { readTarEntries, verifyToolPackage, loadExtraCatalogEntries } = require(path.join(ROOT, 'release', 'build_catalog.js'));
+const { readTarEntries, verifyToolPackage, loadExtraCatalogEntries, sortComponentsForInstall } = require(path.join(ROOT, 'release', 'build_catalog.js'));
 const { patchIdriveApps, patchMguStore } = require(path.join(ROOT, 'native', 'fullview-patch.js'));
 const { EventEmitter } = require('events');
 
@@ -80,16 +84,22 @@ function testActivateAndDeactivateWithExistingLocalConf() {
   const featuresOut = fs.readFileSync(path.join(wocDir, 'features.conf'), 'utf8');
   assert.ok(/^\s*hosted_vpp_scale\s*=\s*1\s*$/m.test(featuresOut), 'must enable hosted_vpp_scale in features.conf');
   assert.ok(/^\s*always_packed\s*=\s*1\s*$/m.test(featuresOut), 'must enable always_packed in features.conf');
+  const carplayViewOut = JSON.parse(fs.readFileSync(path.join(wocDir, 'state', 'carplay-view.json'), 'utf8'));
+  assert.deepStrictEqual(carplayViewOut, { colours: 'auto', same_view: 0, dropped: false }, 'must default CarPlay cluster colours to auto');
+  assert.strictEqual(actRes.viewChanged, true);
 
   // Idempotent second activate must not overwrite .cockpit-bak backup
   fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.local.conf'), updatedLocal + '\nspeed_pod = 0\n', 'utf8');
-  activate({ wocDir, skipSystemctl: true, mockLog });
+  const secondAct = activate({ wocDir, skipSystemctl: true, mockLog });
+  assert.strictEqual(secondAct.viewChanged, false, 'second activate must keep existing carplay-view.json');
   assert.strictEqual(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.local.conf.cockpit-bak'), 'utf8'), origLocal);
 
   const deactRes = deactivate({ wocDir, skipSystemctl: true, mockLog });
   assert.ok(deactRes.status.includes('Restored'));
   assert.strictEqual(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.local.conf'), 'utf8'), origLocal);
   assert.strictEqual(fs.existsSync(path.join(wocDir, 'features.conf')), false, 'must remove generated features.conf on deactivate');
+  assert.strictEqual(fs.existsSync(path.join(wocDir, 'state', 'carplay-view.json')), false, 'must remove generated carplay-view.json on deactivate');
+  assert.strictEqual(fs.existsSync(path.join(wocDir, 'cockpit-fullview.view-state.json')), false);
   assert.strictEqual(fs.existsSync(path.join(wocDir, 'vehicles', `${PROFILE_NAME}.conf`)), false);
   assert.strictEqual(fs.existsSync(path.join(wocDir, 'waze-on-cluster.local.conf.cockpit-bak')), false);
   assert.strictEqual(fs.existsSync(path.join(wocDir, 'cockpit-fullview.state.json')), false);
@@ -160,13 +170,43 @@ function testActivateNoOpWhenWazeAbsent() {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+function testActivatePendingRecoveryWhenWazeArrivesLater() {
+  const tmp = mkTempDir();
+  const wocDir = path.join(tmp, 'waze-on-cluster');
+  const crDir = path.join(tmp, 'cluster-render');
+  const mockLog = path.join(tmp, 'systemctl.log');
+  fs.mkdirSync(crDir, { recursive: true });
+
+  // 1. Clean install where cockpit-fullview activates before waze-on-cluster exists
+  const earlyRes = activate({ wocDir, crDir, skipSystemctl: true, mockLog });
+  assert.ok(earlyRes.status.includes('skipped'));
+  const crStateEarly = JSON.parse(fs.readFileSync(path.join(crDir, 'cockpit-fullview.cr-state.json'), 'utf8'));
+  assert.strictEqual(crStateEarly.pendingWocActivate, true, 'must record pendingWocActivate when wocDir absent');
+  assert.ok(crStateEarly.scriptPath && fs.existsSync(crStateEarly.scriptPath), 'must record valid cockpit_fullview.js path');
+
+  // 2. waze-on-cluster installs afterwards -> re-running activate clears pending state and enables features.conf
+  fs.mkdirSync(path.join(wocDir, 'vehicles'), { recursive: true });
+  fs.writeFileSync(path.join(wocDir, 'vehicles', 'ID7.conf'), SAMPLE_ID7_CONF, 'utf8');
+  const lateRes = activate({ wocDir, crDir, skipSystemctl: true, skipWazeRestart: true, mockLog });
+  assert.ok(lateRes.status.includes(PROFILE_NAME));
+  assert.ok(lateRes.status.includes('enabled hosted_vpp_scale + always_packed'));
+  const crStateAfter = JSON.parse(fs.readFileSync(path.join(crDir, 'cockpit-fullview.cr-state.json'), 'utf8'));
+  assert.strictEqual(crStateAfter.pendingWocActivate, undefined, 'must clear pendingWocActivate once wocDir configured');
+  const featOut = fs.readFileSync(path.join(wocDir, 'features.conf'), 'utf8');
+  assert.ok(/^\s*hosted_vpp_scale\s*=\s*1\s*$/m.test(featOut));
+  assert.ok(/^\s*always_packed\s*=\s*1\s*$/m.test(featOut));
+  assert.strictEqual(fs.readFileSync(mockLog, 'utf8').includes('waze-on-cluster.service'), false, 'skipWazeRestart suppresses waze service restart');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.9.33');
-  assert.strictEqual(appJson.requires['cluster-render'], '2.9.12');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.10');
-  assert.strictEqual(appJson.requires['robertn_waze_cluster'], '0.6.18');
-  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
+  assert.strictEqual(appJson.version, '0.9.34');
+  assert.strictEqual(appJson.requires['cluster-render'], '2.10.0');
+  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.18.5');
+  assert.strictEqual(appJson.requires['robertn_waze_cluster'], '0.10.2');
+  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.2');
 
   const dryRes = childProcess.execFileSync(
     process.execPath,
@@ -184,16 +224,38 @@ function testAppRequiresAndSchema2Catalog() {
   const appEntry = catalog.components.find((c) => c.id === 'id7_cockpit_plus');
   assert.ok(toolEntry && toolEntry.kind === 'tool' && toolEntry.artifact && toolEntry.artifact.sha256);
   assert.ok(appEntry && appEntry.kind === 'app' && appEntry.artifact && appEntry.artifact.sha256);
+  assert.deepStrictEqual(toolEntry.requires, { 'cluster-render': '2.10.0', 'waze-on-cluster': '2.18.5' });
   assert.ok(toolEntry.texts && toolEntry.texts['zh-CN'] && toolEntry.texts['zh-CN'].title, 'tool catalog entry must include zh-CN texts');
   assert.ok(appEntry.texts && appEntry.texts['zh-CN'] && appEntry.texts['zh-CN'].title, 'app catalog entry must include zh-CN texts');
   assert.ok(toolEntry.texts && toolEntry.texts['zh-TW'] && toolEntry.texts['zh-TW'].title, 'tool catalog entry must include zh-TW texts');
   assert.ok(appEntry.texts && appEntry.texts['zh-TW'] && appEntry.texts['zh-TW'].title, 'app catalog entry must include zh-TW texts');
-  assert.strictEqual(appEntry.requires['robertn_waze_cluster'], '0.6.18');
+  assert.strictEqual(appEntry.requires['robertn_waze_cluster'], '0.10.2');
   assert.strictEqual(appEntry.requires['cockpit-fullview'], toolEntry.version);
+  const plDesc = appEntry.texts && appEntry.texts.pl && appEntry.texts.pl.description;
+  const repoJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
+  const repoApp = repoJson.components.find((c) => c.id === 'id7_cockpit_plus');
+  assert.strictEqual(plDesc, repoApp.texts.pl.description, 'Schema 2 Polish description must match mgu-repo.json');
+  assert.ok(plDesc.includes('Wersja 0.9.34: usprawnienie odczytu ostrzeżeń Yanosik oraz wyświetlanie na HUD, poprawki błędów mapy dzień/noc, poprawka wyświetlania D1-D8 w dolnej części ekranu.'));
+  assert.ok(plDesc.includes('WAŻNE:') && plDesc.includes('1)') && plDesc.includes('2)'));
+  assert.ok(plDesc.endsWith('PROBLEM Z INSTALACJĄ? Rozwiązanie na stronie: tinyurl.com/3ttw2cva'));
+
+  const sorted = sortComponentsForInstall([
+    appEntry,
+    toolEntry,
+    { id: 'waze-on-cluster', kind: 'tool', requires: { 'cluster-render': '2.10.0' } },
+    { id: 'cluster-render', kind: 'tool' },
+    { id: 'app-privacy', kind: 'tool' },
+  ]);
+  assert.deepStrictEqual(
+    sorted.map((c) => c.id),
+    ['app-privacy', 'cluster-render', 'waze-on-cluster', 'cockpit-fullview', 'id7_cockpit_plus'],
+    'catalog order must place waze-on-cluster & cluster-render before cockpit-fullview'
+  );
 
   const toolTgz = path.join(ROOT, 'dist', toolEntry.artifact.name);
   const verifiedTool = verifyToolPackage(toolTgz);
   assert.strictEqual(verifiedTool.id, 'cockpit-fullview');
+  assert.deepStrictEqual(verifiedTool.requires, { 'cluster-render': '2.10.0', 'waze-on-cluster': '2.18.5' });
   const entries = readTarEntries(toolTgz);
   assert.ok(entries.has('component.json'));
   assert.ok(entries.has('files/cockpit_fullview.js'));
@@ -232,7 +294,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    bool operator!=(const VideoEdge &o) const { return !(*this == o); }',
     '};',
     'extern const char *const kEdgeAtlasFragmentShader;',
-    'extern const char *const kEdgeBlockFragmentShader;',
+    'std::string edge_block_shader(bool indexed);',
     'bool set_edge(const VideoEdge &e, int atlas_effect, int block_effect);',
     '    void make_edge_quads();',
     '    void drop_edge_quads();'
@@ -254,6 +316,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;',
     '    block_quad_ = g->quad(block_effect_, drawn_params().rect);',
     '    return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&',
+    '           (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&',
     '           g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&',
     '           g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);',
     '}',
@@ -286,7 +349,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    set_opacity();'
   ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'src', 'compositor.h'), [
-    '    int edge_fx_[2] = {0, 0};   /* kEdgeAtlasFragmentShader, kEdgeBlockFragmentShader; 0: no edges */',
+    '    int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */',
     '    bool edge_tried_ = false;',
     '    bool edge_effects();'
   ].join('\n'), 'utf8');
@@ -297,7 +360,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '}',
     '                if (ed.on() && !edge_effects())',
     '                    ed = VideoEdge();',
-    '                if (static_cast<VideoLayer *>(e.layer.get())->set_edge(ed, edge_fx_[0], edge_fx_[1])) {',
+    '                auto *video = static_cast<VideoLayer *>(e.layer.get());',
+    '                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {',
     'if (!h.shown || !h.edge.on() || x0 < h.rect.x',
     'return lh && lh->host.edge.on() ? clamped(lh->host.edge) : VideoEdge();'
   ].join('\n'), 'utf8');
@@ -310,11 +374,23 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    h.edge.dim = (uint32_t)ev[3];',
     '    h.edge.blur = (uint32_t)ev[4];'
   ].join('\n'), 'utf8');
-  fs.writeFileSync(path.join(crDir, 'component.json'), JSON.stringify({ id: 'cluster-render', kind: 'tool', version: '0.8.13' }), 'utf8');
+  fs.writeFileSync(path.join(crDir, 'component.json'), JSON.stringify({ id: 'cluster-render', kind: 'tool', version: '0.10.0' }), 'utf8');
   fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'tex_size = 1088x480\nhosted_vpp_scale = 0\nalways_packed = 0\nidle_ms = 60000\nstall_ms = 6000\npan_blocks = 1\ntex_level_bits = 2\ndirty_threshold = 8\ndirty_settle_ms = 1000\ntarget_fps = 30\npicture_fps = 0\n', 'utf8');
   fs.writeFileSync(
     path.join(wocDir, 'patch', 'patchd.js'),
-    "function planArgs(panel, mode, unproven) {\n    var args = ['--panel', panel, '--coding', CODING].concat(unproven ? ['--unproven'] : []);\n    return args;\n}\nvar keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? rec.args : null;\n",
+    [
+      'function planArgs(panel, mode) {',
+      "    var args = ['--panel', panel];",
+      "    if (mode === 'udp') args.push('--sink', 'udp://127.0.0.1:' + UDP_PORT + '?mime_type=video/H264');",
+      "    else if (mode !== 'avb') args.push('--capture', FIFO);",
+      '    return args;',
+      '}',
+      'var keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? rec.args : null;',
+      'function main() {',
+      '    carplayView = readCarplayView();',
+      '}',
+      "if (process.argv[2] === 'activate' || process.argv[2] === 'deactivate') oneShot(process.argv[2]);"
+    ].join('\n') + '\n',
     'utf8'
   );
   fs.writeFileSync(
@@ -352,7 +428,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       '',
       '}  // namespace',
       '    } else if (cfg_.target == "hud" && cfg_.scale_down) {',
-      '        shape_.radius = cfg_.hud_round_corners ? (sh / 12 > 6 ? sh / 12 : 6) : 0;',
+      '        shape_.radius = cfg_.hud_round_corners ? (dh / 12 > 6 ? dh / 12 : 6) : 0;',
       '        shape_.black = cfg_.hud_black_background;',
       '    }',
       'void MapFeed::poll(int64_t now_ms) {',
@@ -368,14 +444,12 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     path.join(wocDir, 'Makefile'),
     [
       'WOC_SRC = src/main.cpp \\',
-      '          src/route_box.cpp src/guidance_link.cpp \\',
+      '          src/route_box.cpp src/guidance_hook.cpp src/guidance_link.cpp \\',
       '          src/keys.cpp',
       'CPP_TESTS = $(BUILD)/host/map_rect_test \\',
-      '\t\t$(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test \\',
+      '\t\t$(BUILD)/host/map_rect_test $(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test $(BUILD)/host/guidance_hook_test \\',
       '\t\t$(BUILD)/host/keys_test',
-      '$(BUILD)/host/route_box_test: test/route_box_test.cpp src/route_box.cpp src/route_box.h src/guided_card.h src/turn_card.h',
-      '\tmkdir -p $(@D)',
-      '\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp'
+      '$(eval $(call host_test,guidance_hook,test/guidance_hook_test.cpp src/guidance_hook.cpp src/route_box.cpp))'
     ].join('\n'),
     'utf8'
   );
@@ -393,16 +467,18 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       '};',
       'int serve(Config cfg) {',
       '    Range ranges[] = {',
-      '        {"always_packed", 0, 1}};',
+      '        {"always_packed", 0, 1},     {"map_updates", 0, 1}};',
       '    bool map_aa = false;   /* the map is Android Auto\'s, as far as can be told */',
       '    for (;;) {',
-      '        if (producer.take(&frame, &id, &same, &part)) {',
-      '            if (same)',
+      '        if (producer.take(&frame, &id, &same, &part, &frame_w, &frame_h, &hud_part)) {',
+      '            if (same) {',
       '                feed.repeat(id, now);',
-      '            else if (part.set())',
+      '            } else if (part.set()) {',
       '                feed.offer_part(&frame, id, part, now);',
-      '            else',
+      '            } else {',
+      '                feed.set_frame_size(frame_w, frame_h, hud_part);   /* a layout\'s, or the texture\'s */',
       '                feed.offer(&frame, id, now);',
+      '            }',
       '        }',
       '        producer.retry_sources(now);',
       '    }',
@@ -410,20 +486,20 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     ].join('\n'),
     'utf8'
   );
-  fs.writeFileSync(path.join(wocDir, 'component.json'), JSON.stringify({ id: 'waze-on-cluster', kind: 'tool', version: '0.14.15', requires: { 'cluster-render': '0.5.3' } }), 'utf8');
-  fs.writeFileSync(path.join(wocAppDir, 'release.json'), JSON.stringify({ requires: { 'waze-on-cluster': '0.14.2' } }), 'utf8');
-  fs.writeFileSync(path.join(wocAppDir, 'package', 'package.json'), JSON.stringify({ name: 'robertn_waze_cluster', version: '0.6.16' }), 'utf8');
-  fs.writeFileSync(path.join(wocAppDir, 'mgu-app.json'), JSON.stringify({ id: 'robertn_waze_cluster', version: '0.6.16' }), 'utf8');
+  fs.writeFileSync(path.join(wocDir, 'component.json'), JSON.stringify({ id: 'waze-on-cluster', kind: 'tool', version: '0.18.5', requires: { 'cluster-render': '0.9.2' } }), 'utf8');
+  fs.writeFileSync(path.join(wocAppDir, 'release.json'), JSON.stringify({ requires: { 'waze-on-cluster': '0.18.2' } }), 'utf8');
+  fs.writeFileSync(path.join(wocAppDir, 'package', 'package.json'), JSON.stringify({ name: 'robertn_waze_cluster', version: '0.10.1' }), 'utf8');
+  fs.writeFileSync(path.join(wocAppDir, 'mgu-app.json'), JSON.stringify({ id: 'robertn_waze_cluster', version: '0.10.1' }), 'utf8');
   fs.writeFileSync(
     path.join(wocAppDir, 'src', 'waze_cluster_control.js'),
-    "const SIZE = '1088x480';\nconst SAFE = '504x368+286+72';\nfunction outdated(ps) { return !!((ps.mode && ps.mode !== 'avb') || (ps.panel && ps.panel !== 'high') || (ps.res && ps.res !== SIZE) || (ps.safe && ps.safe !== SAFE) || ps.mapurl === 'no-eta'); }\n",
+    "const SIZE = '1088x480';\nfunction outdated(ps) { return !!((ps.mode && ps.mode !== 'avb') || (ps.panel && ps.panel !== 'high') || (ps.res && ps.res !== SIZE) || ps.safe || ps.mapurl === 'outdated'); }\n",
     'utf8'
   );
 
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.9.12');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.9.10');
-  assert.strictEqual(res.robertnWazeAppVersion, '0.6.18');
+  assert.strictEqual(res.clusterRenderVersion, '2.10.0');
+  assert.strictEqual(res.wazeOnClusterVersion, '2.18.5');
+  assert.strictEqual(res.robertnWazeAppVersion, '0.10.2');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('kMaskAtlasFragmentShader'));
@@ -463,8 +539,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(srvCpp.includes('32, 4, 160}'), 'server.cpp edge_max must allow mask_mode 4');
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(crDir, 'component.json'), 'utf8')).uninstallable, true);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocDir, 'component.json'), 'utf8')).uninstallable, true);
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.6.18');
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.6.18');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.10.2');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.10.2');
   assert.ok(fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8').includes("ps.res !== '1632x720'"));
   const patchedWazeControl = fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8');
   assert.ok(patchedWazeControl.includes("ps.res !== '1632x720'"));
@@ -476,6 +552,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(patchedPatchd.includes("out[si + 1] === '690x490+380+110'"));
   assert.ok(patchedPatchd.includes("out[si + 1] === '504x368+286+72'"));
   assert.ok(patchedPatchd.includes("out[si + 1] === '8x368+534+72'"));
+  assert.ok(patchedPatchd.indexOf('cockpitEnsureFullviewFeatures();\n    carplayView = readCarplayView();') >= 0, 'patchd main must bootstrap cockpit-fullview before readCarplayView');
   assert.ok(fs.readFileSync(path.join(crDir, 'kit', 'map_geometry.h'), 'utf8').includes('kMaxMapTexWidth = 1632'));
   assert.ok(fs.readFileSync(path.join(crDir, 'kit', 'map_geometry.cpp'), 'utf8').includes('tex_h > kMaxMapTexHeight'));
   assert.ok(/^\s*tex_size\s*=\s*1632x720\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
@@ -493,6 +570,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   Object.keys(wantQuality).forEach((k) => assert.strictEqual(quality[k], String(wantQuality[k]), k));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitFullviewResArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitMigrateKeepArgs'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitEnsureFullviewFeatures'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'carplay_locate.js'), 'utf8').includes("ALT_URL + '/map'"));
   assert.ok(fs.existsSync(path.join(wocDir, 'src', 'waze_nav_vision.h')));
   assert.ok(fs.existsSync(path.join(wocDir, 'src', 'waze_nav_vision.cpp')));
@@ -504,9 +582,9 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
 
   const mguRoot = path.join(tmp, 'mgu-store');
   fs.mkdirSync(path.join(mguRoot, 'native', 'mgu-render'), { recursive: true });
-  fs.writeFileSync(path.join(mguRoot, 'native', 'mgu-render', 'component.json'), JSON.stringify({ id: 'mgu-render', kind: 'tool', version: '0.6.26' }), 'utf8');
+  fs.writeFileSync(path.join(mguRoot, 'native', 'mgu-render', 'component.json'), JSON.stringify({ id: 'mgu-render', kind: 'tool', version: '0.8.2' }), 'utf8');
   const mguRes = patchMguStore(mguRoot);
-  assert.strictEqual(mguRes.mguRenderVersion, '0.6.26');
+  assert.strictEqual(mguRes.mguRenderVersion, '0.8.2');
 
   // Verify loadExtraCatalogEntries merges upstream-built tool & app artifacts cleanly
   const upDir = path.join(tmp, 'upstream-out');
@@ -536,7 +614,18 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
 function testOverlayRendererFullviewMapHost() {
   const builtJsDir = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript');
   assert.ok(fs.existsSync(path.join(builtJsDir, 'overlay_renderer.js')), 'run build.py --stub-sdk before fullview_companion_test.js');
-  const { OverlayRenderer } = require(path.join(builtJsDir, 'overlay_renderer.js'));
+  const { OverlayRenderer, inspectWazeFeaturesConfig } = require(path.join(builtJsDir, 'overlay_renderer.js'));
+
+  const wocCheckDir = mkTempDir();
+  assert.strictEqual(inspectWazeFeaturesConfig(path.join(wocCheckDir, 'absent')).ok, true);
+  const presentWoc = path.join(wocCheckDir, 'woc');
+  fs.mkdirSync(presentWoc, { recursive: true });
+  assert.strictEqual(inspectWazeFeaturesConfig(presentWoc).missing, true, 'woc dir without features.conf must flag missing');
+  fs.writeFileSync(path.join(presentWoc, 'features.conf'), 'hosted_vpp_scale = 1\nalways_packed = 0\n', 'utf8');
+  assert.strictEqual(inspectWazeFeaturesConfig(presentWoc).missing, true, 'always_packed = 0 must flag missing');
+  fs.writeFileSync(path.join(presentWoc, 'features.conf'), 'hosted_vpp_scale = 1\nalways_packed = 1\n', 'utf8');
+  assert.strictEqual(inspectWazeFeaturesConfig(presentWoc).ok, true, 'both flags = 1 must pass');
+  fs.rmSync(wocCheckDir, { recursive: true, force: true });
   const { resolveUnits, decodeCarUnits } = require(path.join(builtJsDir, 'units.js'));
 
   const calls = { hosts: [], unhosts: [], effects: [], sets: [], uniforms: [] };
@@ -1495,8 +1584,10 @@ async function testBenchRunAppYanosikSync() {
       if (!lastYanosikDiag || !lastYanosikDiag.active || lastYanosikDiag.category !== 'speed_camera') return false;
       const stRes = await reqHttp('GET', '/state');
       const st = JSON.parse(stRes.body.toString('utf8'));
-      return Array.isArray(st.layers) && st.layers.some((l) => l.target === 'panel' && l.z === 16 && l.visible);
-    }, 5000, 'Expected Yanosik fixture to trigger active panel Alert_Bar layer (z=16)');
+      return Array.isArray(st.layers) &&
+        st.layers.some((l) => l.target === 'panel' && l.z === 16 && l.visible) &&
+        st.layers.some((l) => l.target === 'hud' && l.z === 15 && l.visible);
+    }, 5000, 'Expected Yanosik fixture to trigger active panel Alert_Bar (z=16) and HUD text layer (z=15)');
 
     // 4. Upload raw JPEG screenshots via POST /yanosik/frame (inspection 300 m + unmarked_police 2.9 km)
     const insBytes = fs.readFileSync(path.join(wazeProbe.YANOSIK_FIXTURES_DIR, 'inspekcja.JPG'));
@@ -1538,8 +1629,9 @@ async function testBenchRunAppYanosikSync() {
       if (!lastYanosikDiag || lastYanosikDiag.active || lastYanosikDiag.reason !== 'carplay_disconnected') return false;
       const stRes = await reqHttp('GET', '/state');
       const st = JSON.parse(stRes.body.toString('utf8'));
-      return !st.layers.some((l) => l.target === 'panel' && l.z === 16 && l.visible);
-    }, 3000, 'Expected /yanosik/clear to withdraw alert and hide z=16 layer');
+      return !st.layers.some((l) => l.target === 'panel' && l.z === 16 && l.visible) &&
+        !st.layers.some((l) => l.target === 'hud' && l.z === 15 && l.visible);
+    }, 3000, 'Expected /yanosik/clear to withdraw alert and hide z=16 panel and z=15 HUD layers');
   } finally {
     if (!exited) {
       try { srv.kill('SIGTERM'); } catch (e) {}
@@ -1552,12 +1644,169 @@ async function testBenchRunAppYanosikSync() {
   }
 }
 
+async function testCarplayViewAutoConfigAndLiveNotify() {
+  const tmp = mkTempDir();
+  const wocDir = path.join(tmp, 'waze-on-cluster');
+  const stateDir = path.join(wocDir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  // 1. Existing user choice must be preserved across activate & deactivate
+  const customViewPath = path.join(stateDir, 'carplay-view.json');
+  const customContent = JSON.stringify({ colours: 'day', same_view: 1, dropped: false }) + '\n';
+  fs.writeFileSync(customViewPath, customContent, 'utf8');
+  const preserveRes = configureCarplayView(wocDir);
+  assert.strictEqual(preserveRes.changed, false);
+  assert.strictEqual(fs.readFileSync(customViewPath, 'utf8'), customContent);
+  restoreCarplayView(wocDir);
+  assert.strictEqual(fs.readFileSync(customViewPath, 'utf8'), customContent, 'must keep pre-existing user carplay-view.json');
+
+  // 2. Clean/upgrade without carplay-view.json sets colours=auto and sends patch.sock command
+  fs.unlinkSync(customViewPath);
+  const autoRes = configureCarplayView(wocDir);
+  assert.deepStrictEqual(autoRes, { changed: true, colours: 'auto' });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(customViewPath, 'utf8')), { colours: 'auto', same_view: 0, dropped: false });
+
+  const sockPath = path.join(tmp, 'patch.sock');
+  const received = [];
+  const srv = net.createServer((sock) => {
+    let buf = '';
+    sock.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      if (buf.includes('\n')) {
+        received.push(JSON.parse(buf.trim()));
+        sock.write(JSON.stringify({ ev: 'carplay-view-reply', ok: true, carplay_view: { colours: 'auto' } }) + '\n');
+      }
+    });
+  });
+  await new Promise((resolve) => srv.listen(sockPath, resolve));
+  const ok = await new Promise((resolve) => notifyPatchdCarplayView('auto', sockPath, resolve));
+  assert.strictEqual(ok, true, 'notifyPatchdCarplayView must deliver carplay-view command to mock patch.sock');
+  assert.deepStrictEqual(received, [{ cmd: 'carplay-view', colours: 'auto' }]);
+  await new Promise((resolve) => srv.close(resolve));
+
+  restoreCarplayView(wocDir);
+  assert.strictEqual(fs.existsSync(customViewPath), false, 'deactivate must clean up generated carplay-view.json');
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+function testYanosikSpeedometerCountdown() {
+  const { YanosikTracker, STALE_FILE_MS } = require(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'yanosik_tracker'));
+  const { formatYanosikDistance } = require(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'yanosik_format'));
+  const trk = new YanosikTracker({ pollIntervalMs: 100000, getLanguage: () => 'pl' });
+  let wall = 1700000200000;
+  let m = 1000;
+
+  // 1. KONTROLA 1.4 km: stays active while stopped > 60 s and after CarPlay popup dismisses;
+  //    updates every 100 m (1,4 -> 1,3 -> 1,2 -> 1,1 -> 1,0 -> 900 m -> ... -> 100 m) and drops at 0 m.
+  trk.feedRaw({
+    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+    popup_visible: true, category: 'police_check', dist_m: 1400
+  }, m);
+  let snap = trk.snapshot(wall, m, 72, true);
+  assert.strictEqual(snap.distM, 1400);
+  assert.strictEqual(formatYanosikDistance(snap.distM, 'pl'), '1,4 km');
+
+  for (let i = 0; i < 15; i++) {
+    wall += 5000;
+    m += 5000;
+    trk.feedRaw({
+      v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+      popup_visible: false, category: '', dist_m: -1
+    }, m);
+    snap = trk.snapshot(wall, m, 0, true);
+    assert.strictEqual(snap && snap.distM, 1400, 'stationary 75s past 60s must retain 1.4 km alert');
+  }
+
+  for (const [wantM, wantTxt] of [
+    [1300, '1,3 km'], [1200, '1,2 km'], [1100, '1,1 km'], [1000, '1,0 km'],
+    [900, '900 m'], [800, '800 m'], [700, '700 m'], [600, '600 m'],
+    [500, '500 m'], [400, '400 m'], [300, '300 m'], [200, '200 m'], [100, '100 m']
+  ]) {
+    wall += 5000;
+    m += 5000;
+    trk.feedRaw({
+      v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+      popup_visible: false, category: '', dist_m: -1
+    }, m);
+    snap = trk.snapshot(wall, m, 72, true);
+    assert.strictEqual(snap && snap.distM, wantM);
+    assert.strictEqual(formatYanosikDistance(snap.distM, 'pl'), wantTxt);
+  }
+  wall += 4950; m += 4950;
+  trk.feedRaw({
+    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+    popup_visible: false, category: '', dist_m: -1
+  }, m);
+  assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 100);
+  wall += 100; m += 100;
+  trk.feedRaw({
+    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+    popup_visible: false, category: '', dist_m: -1
+  }, m);
+  assert.strictEqual(trk.snapshot(wall, m, 72, true), null, '1.4 km must disappear once 1400 m is driven');
+
+  // 2. FOTORADAR 650 m with static CarPlay popup staying open: 650 -> 550 -> ... -> 50 -> null after 50 m
+  wall += 500; m += 500;
+  trk.feedRaw({
+    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+    popup_visible: true, category: 'speed_camera', dist_m: 650
+  }, m);
+  assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 650);
+
+  for (const want650 of [550, 450, 350, 250, 150, 50]) {
+    wall += 5000; m += 5000;
+    trk.feedRaw({
+      v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+      popup_visible: true, category: 'speed_camera', dist_m: 650
+    }, m);
+    assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, want650);
+  }
+  wall += 2450; m += 2450; // 49 m of final 50 m
+  trk.feedRaw({
+    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+    popup_visible: true, category: 'speed_camera', dist_m: 650
+  }, m);
+  assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 50);
+
+  wall += 100; m += 100; // >= 50 m driven
+  trk.feedRaw({
+    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+    popup_visible: true, category: 'speed_camera', dist_m: 650
+  }, m);
+  assert.strictEqual(trk.snapshot(wall, m, 72, true), null, '650 m must hide once final 50 m is driven');
+
+  // Same lingering static popup must not re-arm; once withdrawn, a fresh 650 m popup can arm again
+  wall += 200; m += 200;
+  trk.feedRaw({
+    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+    popup_visible: true, category: 'speed_camera', dist_m: 650
+  }, m);
+  assert.strictEqual(trk.snapshot(wall, m, 72, true), null);
+
+  wall += 200; m += 200;
+  trk.feedRaw({
+    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+    popup_visible: false, category: '', dist_m: -1
+  }, m);
+  assert.strictEqual(trk.snapshot(wall, m, 72, true), null);
+
+  wall += 200; m += 200;
+  trk.feedRaw({
+    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+    popup_visible: true, category: 'speed_camera', dist_m: 650
+  }, m);
+  assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 650);
+  assert.strictEqual(trk.snapshot(wall + STALE_FILE_MS + 100, m + 500, 72, true), null);
+}
+
 async function main() {
   const tests = [
     testBuildCockpitProfileDisablesPodsOnly,
     testActivateAndDeactivateWithExistingLocalConf,
     testRepairAndRestoreStaleClusterRenderLocalConf,
     testActivateNoOpWhenWazeAbsent,
+    testActivatePendingRecoveryWhenWazeArrivesLater,
+    testCarplayViewAutoConfigAndLiveNotify,
     testOverlayRendererFullviewMapHost,
     testWideMapRehostGuard,
     testWideMapHostAnchor,
@@ -1565,6 +1814,7 @@ async function main() {
     testAppRequiresAndSchema2Catalog,
     testFullviewUpstreamPatcherAndExtraCatalog,
     testSimplifiedChineseLocaleAndPackage,
+    testYanosikSpeedometerCountdown,
     testBenchWazeVisionExtractorAndFixtures,
     testBenchRunAppWazeSync,
     testBenchRunAppYanosikSync
