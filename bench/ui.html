@@ -54,7 +54,7 @@
   .two-col { display: grid; grid-template-columns: minmax(320px, 480px) 1fr; gap: 12px; align-items: start; }
   .waze-grid { display: grid; grid-template-columns: minmax(300px, 480px) 1fr; gap: 14px; align-items: start; }
   @media (max-width: 900px) { .two-col, .waze-grid { grid-template-columns: 1fr; } }
-  canvas#wazeSrcCanvas { display: block; width: 100%; max-width: 480px; aspect-ratio: 1920 / 720; height: auto; background: #070b12; border-radius: 8px; border: 1px solid #1e2d42; }
+  canvas#wazeSrcCanvas, canvas#yanosikSrcCanvas { display: block; width: 100%; max-width: 480px; aspect-ratio: 1920 / 720; height: auto; background: #070b12; border-radius: 8px; border: 1px solid #1e2d42; }
   .waze-diag { margin-top: 8px; padding: 8px 10px; background: #0a1019; border: 1px solid #1e2b3e; border-radius: 8px; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: #b7c8dc; }
   .waze-diag b { color: var(--cyan); }
   .waze-section { margin-bottom: 10px; }
@@ -187,6 +187,63 @@
               <input type="file" id="wazeFileInput" accept="image/*,video/*" style="font-size:12px;color:var(--text);">
               <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
                 <input type="checkbox" id="wazeDrawRois" checked> Show ROI boxes (740×265 / 740×165)
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <strong>Yanosik simulator: CarPlay alerts (C++ OCR)</strong>
+        <span id="yanosikStatusBadge" class="waze-pill">ready · no active frame</span>
+      </div>
+      <div class="waze-grid">
+        <div>
+          <canvas id="yanosikSrcCanvas" width="1920" height="720"></canvas>
+          <div class="waze-diag" id="yanosikDiagBox">Click a sample screenshot, start the 4 fps simulation or upload your own CarPlay screenshot (PNG/JPG) or video to run frames through the real C++ Yanosik reader (<code>waze_nav_vision.cpp</code>) and see the bar on the cluster.</div>
+        </div>
+        <div>
+          <div class="waze-section">
+            <div class="waze-section-title">
+              <span>Vision mode, turn card and Yanosik setting</span>
+              <span id="yanosikSettingState" class="waze-pill warn">Yanosik alerts: OFF</span>
+            </div>
+            <div class="waze-btns">
+              <button type="button" id="btn_yanEnable">Turn Yanosik on (Waze off)</button>
+              <button type="button" id="btn_yanWithTurnCard">Navigation: SOME/IP (with turn card)</button>
+              <button type="button" id="btn_yanNoTurnCard">Navigation: no route (bar only)</button>
+              <button type="button" id="btn_yanToggleSetting">Toggle the Yanosik setting</button>
+              <button type="button" id="btn_yanClear">Clear Yanosik</button>
+            </div>
+          </div>
+          <div class="waze-section">
+            <div class="waze-section-title">
+              <span>CarPlay Yanosik screenshots + negative controls (C++ OCR)</span>
+              <span id="yanosikDbCount">loading...</span>
+            </div>
+            <div class="waze-btns" id="yanosikFixtureBtns"></div>
+          </div>
+          <div class="waze-section">
+            <div class="waze-section-title">
+              <span>4 fps stream / countdown from speed (frame by frame through C++)</span>
+              <span id="yanosikStreamMeta">idle</span>
+            </div>
+            <div class="waze-btns">
+              <button type="button" id="btn_yanVidPopup">▶ Clip 1: speed camera (650→500→350→200 m)</button>
+              <button type="button" id="btn_yanVidBg">▶ Clip 2: CarPlay in the background (real screenshot + countdown)</button>
+              <button type="button" id="btn_yanVidStop">■ Stop the stream</button>
+            </div>
+          </div>
+          <div class="waze-section" style="margin-bottom:0;">
+            <div class="waze-section-title">
+              <span>Your own test file: Yanosik screenshot (PNG/JPG) or video (MP4/MOV/WebM @ 4 fps)</span>
+            </div>
+            <div class="waze-file-row">
+              <input type="file" id="yanosikFileInput" accept="image/*,video/*" style="font-size:12px;color:var(--text);">
+              <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="checkbox" id="yanosikDrawRois" checked> Pokazuj ramki ROI (popup 1264×160 + dok 160×720)
               </label>
             </div>
           </div>
@@ -813,35 +870,49 @@ function getSplitEllipseBezelCanvas(featherPx) {
   return cv;
 }
 
-// Mirrors cluster-render mask_mode 3 revision 2 (native/fullview-patch.js COMFORT_WINGS_MASK_GLSL).
-function comfortWingsSdf(wx, wy) {
+// Mirrors cluster-render mask_mode 3 (M Style 330) & mask_mode 4 (Standard 260) revision 3
+// (native/fullview-patch.js COMFORT_WINGS_MASK_GLSL).
+function comfortWingsSdf(wx, wy, maskMode = 3) {
   const smin = (a, b, k) => {
     const h = Math.max(0, Math.min(1, 0.5 + 0.5 * (b - a) / k));
     return b + (a - b) * h - k * h * (1 - h);
   };
+  const isStd260 = maskMode === 4;
   const ax = Math.abs(wx - 960);
   const d = wy - 345;
-  const s = d < 0 ? 0.764 : 0.425;
-  const q = Math.sqrt(d * d + 1600);
-  const sideW = 446 - s * (q - 40);
-  const slope = s * d / q;
-  let sd = (ax - sideW) / Math.sqrt(1 + slope * slope);
-  sd = -smin(-sd, -((ax - 202 - 5.2 * (wy - 112)) * 0.18886), 4);
+  let sd;
+  if (!isStd260) {
+    const s = d < 0 ? 0.764 : 0.425;
+    const q = Math.sqrt(d * d + 1600);
+    const sideW = 446 - s * (q - 40);
+    const slope = s * d / q;
+    sd = (ax - sideW) / Math.sqrt(1 + slope * slope);
+    sd = -smin(-sd, -((ax - 202 - 5.2 * (wy - 112)) * 0.18886), 4);
+  } else {
+    const s = d < 0 ? 0.79 : 0.435;
+    const q = Math.sqrt(d * d + 4225);
+    const sideW = 544 - s * (q - 65);
+    const slope = s * d / q;
+    sd = (ax - sideW) / Math.sqrt(1 + slope * slope);
+    sd = -smin(-sd, -((ax - 320 - 4.5 * (wy - 112)) * 0.21693), 8);
+  }
   sd = -smin(-sd, -(112 - wy), 10);
   sd = -smin(-sd, -(wy - 608), 30);
   if (wx < 960) {
-    const px = Math.abs(wx - 528.5) - 120.5, py = Math.abs(wy - 368) - 24;
+    const px = Math.abs(wx - (isStd260 ? 468 : 528.5)) - (isStd260 ? 128 : 120.5);
+    const py = Math.abs(wy - (isStd260 ? 354 : 368)) - (isStd260 ? 26 : 24);
     const box = Math.hypot(Math.max(px, 0), Math.max(py, 0)) + Math.min(Math.max(px, py), 0) - 28;
     sd = -smin(-sd, box, 24);
   }
   return sd;
 }
-// Edge fade of mask_mode 3 (mask_feather px inward), drawn as the bench's dark backdrop over the map.
-let cachedComfortWingsFade = null;
-let cachedComfortWingsFadePx = -1;
-function getComfortWingsFadeCanvas(featherPx) {
-  if (cachedComfortWingsFade && cachedComfortWingsFadePx === featherPx) return cachedComfortWingsFade;
-  const x0 = 512, y0 = 112, w = 896, h = 496;
+// Edge fade of mask_mode 3 / 4 (mask_feather px inward), drawn as the bench's dark backdrop over the map.
+const cachedComfortWingsFade = {};
+function getComfortWingsFadeCanvas(featherPx, maskMode = 3) {
+  const cacheKey = maskMode + ':' + featherPx;
+  if (cachedComfortWingsFade[cacheKey]) return cachedComfortWingsFade[cacheKey];
+  const isStd260 = maskMode === 4;
+  const x0 = isStd260 ? 400 : 512, y0 = 112, w = isStd260 ? 1120 : 896, h = 496;
   const cv = document.createElement('canvas');
   cv.width = w;
   cv.height = h;
@@ -850,7 +921,7 @@ function getComfortWingsFadeCanvas(featherPx) {
   const d = img.data;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const sd = comfortWingsSdf(x0 + x, y0 + y);
+      const sd = comfortWingsSdf(x0 + x, y0 + y, maskMode);
       if (sd >= 0 || sd <= -featherPx) continue;
       const t = (sd + featherPx) / featherPx;
       const o = (y * w + x) * 4;
@@ -859,19 +930,21 @@ function getComfortWingsFadeCanvas(featherPx) {
     }
   }
   c.putImageData(img, 0, 0);
-  cachedComfortWingsFade = cv;
-  cachedComfortWingsFadePx = featherPx;
+  cachedComfortWingsFade[cacheKey] = cv;
   return cv;
 }
-let cachedComfortWingsPath = null;
-function comfortWingsPath() {
-  if (cachedComfortWingsPath) return cachedComfortWingsPath;
+const cachedComfortWingsPath = {};
+function comfortWingsPath(maskMode = 3) {
+  if (cachedComfortWingsPath[maskMode]) return cachedComfortWingsPath[maskMode];
+  const isStd260 = maskMode === 4;
+  const minX = isStd260 ? 400 : 512;
+  const maxX = isStd260 ? 1520 : 1408;
   // Trace the zero level per row (leftmost/rightmost inside x); the shape has no holes.
   const left = [], right = [];
   for (let y = 112; y <= 608; y += 2) {
     let l = -1, r = -1;
-    for (let x = 512; x <= 1408; x += 1) {
-      if (comfortWingsSdf(x, y) <= 0) { if (l < 0) l = x; r = x; }
+    for (let x = minX; x <= maxX; x += 1) {
+      if (comfortWingsSdf(x, y, maskMode) <= 0) { if (l < 0) l = x; r = x; }
     }
     if (l < 0) continue;
     left.push([l, y]);
@@ -881,7 +954,7 @@ function comfortWingsPath() {
   right.forEach(([x, y], i) => (i ? p.lineTo(x, y) : p.moveTo(x, y)));
   for (let i = left.length - 1; i >= 0; i--) p.lineTo(left[i][0], left[i][1]);
   p.closePath();
-  cachedComfortWingsPath = p;
+  cachedComfortWingsPath[maskMode] = p;
   return p;
 }
 function fullviewMaskHalfWidth(y) {
@@ -916,9 +989,9 @@ function traceFullviewMask(ctx) {
 function drawHostedFullviewMap(ctx, rect, applyBezelMask, featherPx) {
   const rx = rect.x, ry = rect.y, rw = rect.w, rh = rect.h;
   ctx.save();
-  if (rect.mask_mode === 3) {
+  if (rect.mask_mode === 3 || rect.mask_mode === 4) {
     ctx.beginPath();
-    ctx.clip(comfortWingsPath());
+    ctx.clip(comfortWingsPath(rect.mask_mode));
     ctx.beginPath();
   } else if (rect.mask_mode === 1) {
     traceFullviewMask(ctx);
@@ -1029,8 +1102,12 @@ function drawHostedFullviewMap(ctx, rect, applyBezelMask, featherPx) {
   if (applyBezelMask && rw >= 1600 && rh >= 700) {
     ctx.drawImage(getSplitEllipseBezelCanvas(featherPx), rx, ry);
   }
-  if (rect.mask_mode === 3 && Number(rect.mask_feather) > 1.5) {
-    ctx.drawImage(getComfortWingsFadeCanvas(Math.min(160, Number(rect.mask_feather))), 512, 112);
+  if ((rect.mask_mode === 3 || rect.mask_mode === 4) && Number(rect.mask_feather) > 1.5) {
+    ctx.drawImage(
+      getComfortWingsFadeCanvas(Math.min(160, Number(rect.mask_feather)), rect.mask_mode),
+      rect.mask_mode === 4 ? 400 : 512,
+      112
+    );
   }
   ctx.restore();
 }
@@ -1275,7 +1352,9 @@ function renderPanel() {
 
   if (showGuides) drawGuides(ctx, 'panel');
   const hostDesc = (mapSource === 'carplay' && hostState && hostState.shown)
-    ? (hostState.mask_mode === 3 ? 'Comfort Wings · 896×496 · fade ' + (hostState.mask_feather || 0) + 'px' : (hostState.mask_mode === 1 ? 'FullView · mask feather ' + (hostState.mask_feather || bezelFeather) + 'px' : 'Map ' + hostState.w + '×' + hostState.h))
+    ? ((hostState.mask_mode === 3 || hostState.mask_mode === 4)
+        ? ('Comfort Wings ' + (hostState.mask_mode === 4 ? 'Std 260 · 1120×496' : 'M330 · 896×496') + ' · fade ' + (hostState.mask_feather || 0) + 'px')
+        : (hostState.mask_mode === 1 ? 'FullView · mask feather ' + (hostState.mask_feather || bezelFeather) + 'px' : 'Map ' + hostState.w + '×' + hostState.h))
     : 'Center Small Map · native 0x100';
   document.getElementById('panelMeta').textContent = list.length + ' layers visible · ' + hostDesc + ' · ' + clusterStyle;
 }
@@ -1442,7 +1521,7 @@ function renderWazeDiag(msg, elapsedMs) {
   const box = document.getElementById('wazeDiagBox');
   if (!badge || !box) return;
   if (!msg || msg.cleared) {
-    badge.textContent = 'wyczyszczono';
+    badge.textContent = 'cleared';
     badge.className = 'waze-pill';
     box.innerHTML = 'No active Waze frame. Click a screenshot from the library or start a 4 fps clip.';
     return;
@@ -1479,7 +1558,7 @@ function stopWazeStream() {
     wazeVideoEl = null;
   }
   const meta = document.getElementById('wazeStreamMeta');
-  if (meta) meta.textContent = 'zatrzymany';
+  if (meta) meta.textContent = 'stopped';
   document.getElementById('btn_vidApproach').className = '';
   document.getElementById('btn_vidBackground').className = '';
 }
@@ -1645,6 +1724,8 @@ function drawSimCarPlayWazeFrame(spec) {
 
 async function runWazeFixture(item) {
   stopWazeStream();
+  stopYanosikStream();
+  ensureVisionMode('waze');
   activeWazeFixtureId = item.id;
   document.querySelectorAll('#wazeFixtureBtns button').forEach((b) => {
     b.className = b.dataset.id === item.id ? 'active' : '';
@@ -1669,6 +1750,8 @@ async function runWazeFixture(item) {
 
 function startApproachVideo() {
   stopWazeStream();
+  stopYanosikStream();
+  ensureVisionMode('waze');
   updateWazeNavSourceUi('waze');
   document.getElementById('btn_vidApproach').className = 'active';
   document.getElementById('wazeStreamMeta').textContent = '4 fps · Clip 1';
@@ -1710,6 +1793,8 @@ function startApproachVideo() {
 
 function startBackgroundReckonVideo() {
   stopWazeStream();
+  stopYanosikStream();
+  ensureVisionMode('waze');
   updateWazeNavSourceUi('waze');
   document.getElementById('btn_vidBackground').className = 'active';
   document.getElementById('wazeStreamMeta').textContent = '4 fps · Clip 2 (background)';
@@ -1782,6 +1867,8 @@ document.getElementById('wazeFileInput').onchange = (ev) => {
   const file = ev.target.files && ev.target.files[0];
   if (!file) return;
   stopWazeStream();
+  stopYanosikStream();
+  ensureVisionMode('waze');
   updateWazeNavSourceUi('waze');
   const url = URL.createObjectURL(file);
   if (/^video\//i.test(file.type)) {
@@ -1832,6 +1919,448 @@ document.getElementById('wazeFileInput').onchange = (ev) => {
 buildUiControls();
 loadWazeFixtures();
 
+// --- Yanosik CarPlay Alert OCR interactive bench (real C++ extractor) ---
+const yanosikSrcCv = document.getElementById('yanosikSrcCanvas');
+const yanosikSrcCtx = yanosikSrcCv.getContext('2d');
+const yanosikWorkCv = document.createElement('canvas');
+yanosikWorkCv.width = 1920;
+yanosikWorkCv.height = 720;
+const yanosikWorkCtx = yanosikWorkCv.getContext('2d', { willReadFrequently: true });
+let yanosikStreamTimer = null;
+let yanosikVideoEl = null;
+let yanosikNightFixtureImg = null;
+
+function escHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;'
+  ));
+}
+
+async function ensureVisionMode(mode) {
+  const vals = (latestSettings && latestSettings.values) || {};
+  if (mode === 'yanosik' && vals.wazeTurnEta === false && vals.yanosikAlerts === true) return;
+  if (mode === 'waze' && vals.wazeTurnEta !== false && vals.yanosikAlerts !== true) return;
+  await fetch('/vision-mode', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  });
+}
+
+function ensureYanosikLiveTelemetry() {
+  if (simMode === 'manual') return;
+  simMode = 'manual';
+  activePreset = 'custom';
+  syncPresetButtons();
+  syncSliders();
+  pushManual();
+}
+
+function updateYanosikSettingPill() {
+  const pill = document.getElementById('yanosikSettingState');
+  if (!pill) return;
+  const vals = (latestSettings && latestSettings.values) || {};
+  const wazeOn = vals.wazeTurnEta !== false;
+  const yanOn = vals.yanosikAlerts === true && !wazeOn;
+  if (yanOn) {
+    pill.textContent = 'Yanosik alerts: ON';
+    pill.className = 'waze-pill ok';
+  } else if (wazeOn) {
+    pill.textContent = 'Yanosik alerts: OFF (Waze has priority)';
+    pill.className = 'waze-pill warn';
+  } else {
+    pill.textContent = 'Yanosik alerts: OFF';
+    pill.className = 'waze-pill warn';
+  }
+}
+
+function presentYanosikWorkCanvas() {
+  yanosikSrcCtx.clearRect(0, 0, 1920, 720);
+  yanosikSrcCtx.drawImage(yanosikWorkCv, 0, 0, 1920, 720);
+  if (document.getElementById('yanosikDrawRois') && document.getElementById('yanosikDrawRois').checked) {
+    yanosikSrcCtx.save();
+    yanosikSrcCtx.lineWidth = 4;
+    yanosikSrcCtx.setLineDash([12, 8]);
+    // Dock ROI: x 0..160, y 0..720
+    yanosikSrcCtx.strokeStyle = 'rgba(56, 199, 255, 0.78)';
+    yanosikSrcCtx.strokeRect(2, 2, 156, 716);
+    // Popup ROI: x 400..1664, y 541..701
+    yanosikSrcCtx.strokeStyle = 'rgba(255, 179, 71, 0.88)';
+    yanosikSrcCtx.strokeRect(400, 541, 1264, 160);
+    yanosikSrcCtx.restore();
+  }
+}
+
+function renderYanosikDiag(msg, elapsedMs) {
+  const badge = document.getElementById('yanosikStatusBadge');
+  const box = document.getElementById('yanosikDiagBox');
+  if (!badge || !box) return;
+  if (!msg || msg.cleared) {
+    badge.textContent = 'cleared';
+    badge.className = 'waze-pill';
+    box.innerHTML = 'No active Yanosik frame. Click a sample screenshot, start a 4 fps clip or upload your own CarPlay screenshot.';
+    return;
+  }
+  const snap = msg.snapshot || {};
+  const rp = msg.raw_popup || {};
+  const cpVis = typeof msg.carplay_visible === 'boolean' ? msg.carplay_visible : Boolean(snap.carplay_visible);
+  const timing = typeof elapsedMs === 'number' ? (' · ' + Math.round(elapsedMs) + ' ms C++') : '';
+  if (rp.valid || snap.popup_visible || snap.category) {
+    badge.textContent = 'C++ OK · ' + (snap.category || rp.category || 'alert') + ' ' + (typeof snap.dist_m === 'number' ? snap.dist_m : rp.dist_m) + ' m' + timing;
+    badge.className = 'waze-pill ok';
+  } else {
+    badge.textContent = (cpVis ? 'no Yanosik popup' : 'CarPlay not on screen') + timing;
+    badge.className = 'waze-pill warn';
+  }
+  const layoutName = rp.layout === 2 ? '2 (DistanceFirst)' : (rp.layout === 1 ? '1 (TitleFirst)' : String(rp.layout || 0));
+  const colorNames = ['unknown', 'yellow', 'blue', 'green', 'orange', 'red', 'white'];
+  const colorLabel = (rp.icon_color >= 0 && rp.icon_color < colorNames.length) ? (rp.icon_color + ' (' + colorNames[rp.icon_color] + ')') : String(rp.icon_color);
+  const lines = [
+    '<b>Source:</b> ' + escHtml(msg.source || '—') + ' | <b>CarPlay dock:</b> ' + cpVis + ' | <b>paused:</b> ' + Boolean(snap.paused) + (snap.pause_reason ? (' (' + escHtml(snap.pause_reason) + ')') : ''),
+    '<b>Raw Popup (OCR):</b> valid=' + Boolean(rp.valid) + ' | cat=<b>' + escHtml(rp.category || '—') + '</b> | dist=<b>' + rp.dist_m + ' m</b> | layout=' + escHtml(layoutName) + ' | night=' + Boolean(rp.night) + ' | colour=' + escHtml(colorLabel) + ' | score=' + (typeof rp.score === 'number' ? rp.score.toFixed(2) : '—'),
+    '<b>Raw text:</b> title="<b>' + escHtml(rp.title_raw || '') + '</b>" | detail="' + escHtml(rp.detail_raw || '') + '"',
+    '<b>Snapshot (yanosik_alert.json):</b> popup_visible=' + Boolean(snap.popup_visible) + ' | category=<b>' + escHtml(snap.category || '—') + '</b> | dist_m=<b>' + snap.dist_m + '</b> | carplay_session=' + Boolean(snap.carplay_session),
+  ];
+  box.innerHTML = lines.join('<br>');
+}
+
+function stopYanosikStream() {
+  if (yanosikStreamTimer) {
+    clearInterval(yanosikStreamTimer);
+    yanosikStreamTimer = null;
+  }
+  if (yanosikVideoEl) {
+    try { yanosikVideoEl.pause(); } catch (e) {}
+    if (yanosikVideoEl._objUrl) URL.revokeObjectURL(yanosikVideoEl._objUrl);
+    yanosikVideoEl = null;
+  }
+  const meta = document.getElementById('yanosikStreamMeta');
+  if (meta) meta.textContent = 'stopped';
+  const b1 = document.getElementById('btn_yanVidPopup');
+  const b2 = document.getElementById('btn_yanVidBg');
+  if (b1) b1.className = '';
+  if (b2) b2.className = '';
+}
+
+async function sendYanosikWorkCanvasFrame(opts) {
+  const o = opts || {};
+  presentYanosikWorkCanvas();
+  // Popup crop: x 400..1664, y 541..701 (1264x160); Dock crop: x 0..160, y 0..720 (160x720)
+  const yanData = yanosikWorkCtx.getImageData(400, 541, 1264, 160).data;
+  const dockData = yanosikWorkCtx.getImageData(0, 0, 160, 720).data;
+  const payload = new Uint8Array(yanData.length + dockData.length);
+  payload.set(yanData, 0);
+  payload.set(dockData, yanData.length);
+  const qs = new URLSearchParams({
+    ts_ms: String(typeof o.ts_ms === 'number' ? o.ts_ms : Date.now()),
+    yw: '1264', yh: '160', dw: '160', dh: '720',
+    fmt: 'rgba',
+    single_shot: o.single_shot ? '1' : '0',
+    live: o.live === false ? '0' : '1',
+    reset: o.reset ? '1' : '0',
+    label: o.label || 'stream',
+  });
+  const t0 = performance.now();
+  const res = await fetch('/yanosik/frame?' + qs.toString(), {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: payload,
+  });
+  const json = await res.json();
+  renderYanosikDiag(json, performance.now() - t0);
+  return json;
+}
+
+function drawSimCarPlayYanosikFrame(spec) {
+  const ctx = yanosikWorkCtx;
+  if (spec.bgApp) {
+    // Non-CarPlay / BMW background screen (no CarPlay dock -> carplay_visible = false)
+    ctx.fillStyle = '#14171f';
+    ctx.fillRect(0, 0, 1920, 720);
+    ctx.fillStyle = '#1db954';
+    ctx.beginPath(); ctx.roundRect(180, 190, 300, 300, 28); ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 46px "SF Pro Display", Roboto, Arial, sans-serif';
+    ctx.fillText('Outside CarPlay (BMW menu, radio)', 540, 300);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '30px "SF Pro Display", Roboto, Arial, sans-serif';
+    ctx.fillText('C++ pauses the grabber after 3 frames, Cockpit+ counts down from speed', 540, 360);
+    return;
+  }
+
+  if (spec.useRealImg && yanosikNightFixtureImg && yanosikNightFixtureImg.complete) {
+    ctx.clearRect(0, 0, 1920, 720);
+    ctx.drawImage(yanosikNightFixtureImg, 0, 0, 1920, 720);
+    return;
+  }
+
+  // CarPlay map backdrop + left dock
+  ctx.fillStyle = '#1e283b';
+  ctx.fillRect(0, 0, 1920, 720);
+  ctx.strokeStyle = '#33415c';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.moveTo(200, 340); ctx.lineTo(1880, 340);
+  ctx.moveTo(860, 20); ctx.lineTo(860, 700);
+  ctx.stroke();
+
+  // Left CarPlay dock (matches yanosik_carplay_visible_rgb)
+  ctx.fillStyle = '#111216';
+  ctx.fillRect(0, 0, 112, 720);
+  ctx.fillStyle = '#f4f6fa';
+  ctx.font = 'bold 24px "SF Pro Text", Roboto, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('14:32', 56, 56);
+  ctx.fillStyle = '#2563eb';
+  ctx.beginPath(); ctx.roundRect(22, 160, 68, 68, 18); ctx.fill();
+  ctx.fillStyle = '#f59e0b';
+  ctx.beginPath(); ctx.roundRect(22, 260, 68, 68, 18); ctx.fill();
+
+  if (spec.showPopup !== false) {
+    // Popup band x=400..1664, y=541..701 (anchor Y0..Y1 = 553..687)
+    ctx.fillStyle = '#161a24';
+    ctx.beginPath(); ctx.roundRect(410, 545, 1244, 152, 32); ctx.fill();
+
+    // Neutral bright Yanosik app icon tile (local x=44..128 -> global 444..528)
+    ctx.fillStyle = '#eef2f7';
+    ctx.beginPath(); ctx.roundRect(444, 579, 84, 84, 18); ctx.fill();
+    ctx.fillStyle = '#161a24';
+    ctx.font = 'bold 42px "SF Pro Display", Roboto, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Y', 486, 636);
+
+    // Saturated yellow event disk (local x=176..256 -> global 576..656)
+    ctx.fillStyle = '#f5b800';
+    ctx.beginPath(); ctx.arc(616, 621, 40, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#161a24';
+    ctx.beginPath(); ctx.roundRect(603, 606, 26, 22, 4); ctx.fill();
+
+    // Light grey circular dismiss button (local x=1122..1204 -> global 1522..1604)
+    ctx.fillStyle = '#d4d8e0';
+    ctx.beginPath(); ctx.arc(1563, 621, 41, 0, Math.PI * 2); ctx.fill();
+
+    // Text block (local tx >= 280 -> global x >= 680)
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 34px "SF Pro Display", "Helvetica Neue", Arial, sans-serif';
+    ctx.fillText(spec.title || 'Fotoradar', 696, 606);
+    ctx.fillStyle = '#e8edf5';
+    ctx.font = '600 28px "SF Pro Display", "Helvetica Neue", Arial, sans-serif';
+    ctx.fillText(spec.distance || '650 m', 696, 654);
+  }
+}
+
+async function runYanosikFixture(item) {
+  stopWazeStream();
+  stopYanosikStream();
+  document.querySelectorAll('#yanosikFixtureBtns button').forEach((b) => {
+    b.className = b.dataset.id === item.id ? 'active' : '';
+  });
+  ensureYanosikLiveTelemetry();
+  await ensureVisionMode('yanosik');
+  const img = new Image();
+  img.onload = () => {
+    yanosikWorkCtx.clearRect(0, 0, 1920, 720);
+    yanosikWorkCtx.drawImage(img, 0, 0, 1920, 720);
+    presentYanosikWorkCanvas();
+  };
+  img.src = '/yanosik/fixture-img/' + encodeURIComponent(item.id);
+  const t0 = performance.now();
+  const res = await fetch('/yanosik/fixture', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: item.id }),
+  });
+  const json = await res.json();
+  renderYanosikDiag(json, performance.now() - t0);
+}
+
+function startYanosikPopupVideo() {
+  stopWazeStream();
+  stopYanosikStream();
+  ensureYanosikLiveTelemetry();
+  ensureVisionMode('yanosik');
+  document.getElementById('btn_yanVidPopup').className = 'active';
+  document.getElementById('yanosikStreamMeta').textContent = '4 fps · clip 1';
+  const seq = [
+    { t: 'Fotoradar', d: '650 m' },
+    { t: 'Fotoradar', d: '650 m' },
+    { t: 'Fotoradar', d: '500 m' },
+    { t: 'Fotoradar', d: '500 m' },
+    { t: 'Fotoradar', d: '350 m' },
+    { t: 'Fotoradar', d: '350 m' },
+    { t: 'Fotoradar', d: '200 m' },
+    { t: 'Fotoradar', d: '200 m' },
+  ];
+  let idx = 0;
+  let busy = false;
+  const tick = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const f = seq[idx % seq.length];
+      drawSimCarPlayYanosikFrame({ title: f.t, distance: f.d });
+      await sendYanosikWorkCanvasFrame({
+        ts_ms: Date.now(), single_shot: false, reset: idx === 0, label: 'yanosik_video:popup#' + idx,
+      });
+      idx++;
+    } finally { busy = false; }
+  };
+  tick();
+  yanosikStreamTimer = setInterval(tick, 450);
+}
+
+function startYanosikBgVideo() {
+  stopWazeStream();
+  stopYanosikStream();
+  ensureYanosikLiveTelemetry();
+  ensureVisionMode('yanosik');
+  document.getElementById('btn_yanVidBg').className = 'active';
+  document.getElementById('yanosikStreamMeta').textContent = '4 fps · clip 2 (background)';
+  if (!yanosikNightFixtureImg) {
+    yanosikNightFixtureImg = new Image();
+    yanosikNightFixtureImg.src = '/yanosik/fixture-img/yanosik_fotoradar_na_swiatlach_650m_night';
+  }
+  let step = 0;
+  let busy = false;
+  const tick = async () => {
+    const inBg = step >= 4;
+    if (busy || (!inBg && (!yanosikNightFixtureImg || !yanosikNightFixtureImg.complete))) return;
+    busy = true;
+    try {
+      drawSimCarPlayYanosikFrame({ useRealImg: true, bgApp: inBg });
+      await sendYanosikWorkCanvasFrame({
+        ts_ms: Date.now(), single_shot: false, reset: step === 0, label: 'yanosik_video:bg_reckon#' + step,
+      });
+      step++;
+      if (step >= 36) step = 0;
+    } finally { busy = false; }
+  };
+  if (yanosikNightFixtureImg.complete) tick();
+  else yanosikNightFixtureImg.onload = () => { if (yanosikStreamTimer) tick(); };
+  yanosikStreamTimer = setInterval(tick, 350);
+}
+
+async function loadYanosikFixtures() {
+  try {
+    const res = await fetch('/yanosik/fixtures');
+    const data = await res.json();
+    const list = data.fixtures || [];
+    document.getElementById('yanosikDbCount').textContent = list.length + ' screenshots';
+    const wrap = document.getElementById('yanosikFixtureBtns');
+    wrap.innerHTML = '';
+    list.forEach((item) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.id = item.id;
+      b.textContent = item.title;
+      b.title = item.description || item.title;
+      b.onclick = () => runYanosikFixture(item);
+      wrap.appendChild(b);
+    });
+    if (data.latest) renderYanosikDiag(data.latest);
+  } catch (e) {
+    document.getElementById('yanosikDbCount').textContent = 'could not load the screenshots';
+  }
+}
+
+document.getElementById('btn_yanEnable').onclick = () => {
+  ensureYanosikLiveTelemetry();
+  ensureVisionMode('yanosik');
+};
+document.getElementById('btn_yanWithTurnCard').onclick = () => updateWazeNavSourceUi('someip');
+document.getElementById('btn_yanNoTurnCard').onclick = () => updateWazeNavSourceUi('off');
+document.getElementById('btn_yanToggleSetting').onclick = () => {
+  const vals = (latestSettings && latestSettings.values) || {};
+  const next = !(vals.yanosikAlerts === true);
+  fetch('/setting', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: 'yanosikAlerts', value: next }) });
+};
+document.getElementById('btn_yanClear').onclick = async () => {
+  stopYanosikStream();
+  yanosikWorkCtx.clearRect(0, 0, 1920, 720);
+  presentYanosikWorkCanvas();
+  await fetch('/yanosik/clear', { method: 'POST' });
+};
+document.getElementById('btn_yanVidPopup').onclick = startYanosikPopupVideo;
+document.getElementById('btn_yanVidBg').onclick = startYanosikBgVideo;
+document.getElementById('btn_yanVidStop').onclick = stopYanosikStream;
+document.getElementById('yanosikDrawRois').onchange = presentYanosikWorkCanvas;
+document.getElementById('yanosikFileInput').onchange = async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  stopWazeStream();
+  stopYanosikStream();
+  ensureYanosikLiveTelemetry();
+  await ensureVisionMode('yanosik');
+  const url = URL.createObjectURL(file);
+  if (/^video\//i.test(file.type)) {
+    const vid = document.createElement('video');
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.loop = true;
+    vid.src = url;
+    vid._objUrl = url;
+    yanosikVideoEl = vid;
+    document.getElementById('yanosikStreamMeta').textContent = '4 fps · ' + file.name;
+    let firstFrame = true;
+    let busy = false;
+    const startVideoLoop = () => {
+      if (yanosikStreamTimer) return;
+      vid.play().catch(() => {});
+      yanosikStreamTimer = setInterval(async () => {
+        if (busy || vid.readyState < 2) return;
+        busy = true;
+        try {
+          yanosikWorkCtx.clearRect(0, 0, 1920, 720);
+          yanosikWorkCtx.drawImage(vid, 0, 0, 1920, 720);
+          await sendYanosikWorkCanvasFrame({
+            ts_ms: Date.now(), single_shot: false, reset: firstFrame, label: 'upload_video:' + file.name,
+          });
+          firstFrame = false;
+        } finally { busy = false; }
+      }, 250);
+    };
+    vid.onloadeddata = startVideoLoop;
+    if (vid.readyState >= 2) startVideoLoop();
+  } else {
+    const img = new Image();
+    img.onload = async () => {
+      yanosikWorkCtx.clearRect(0, 0, 1920, 720);
+      yanosikWorkCtx.drawImage(img, 0, 0, 1920, 720);
+      presentYanosikWorkCanvas();
+      URL.revokeObjectURL(url);
+      const isNativeImg = /^image\/(png|jpe?g)$/i.test(file.type) || /\.(png|jpe?g)$/i.test(file.name || '');
+      if (isNativeImg) {
+        const mime = (/\.png$/i.test(file.name || '') || file.type === 'image/png') ? 'image/png' : 'image/jpeg';
+        const buf = await file.arrayBuffer();
+        const qs = new URLSearchParams({
+          ts_ms: String(Date.now()),
+          single_shot: '1',
+          live: '1',
+          reset: '1',
+          label: 'upload_img:' + file.name,
+        });
+        const t0 = performance.now();
+        const res = await fetch('/yanosik/frame?' + qs.toString(), {
+          method: 'POST',
+          headers: { 'content-type': mime },
+          body: buf,
+        });
+        const json = await res.json();
+        renderYanosikDiag(json, performance.now() - t0);
+      } else {
+        await sendYanosikWorkCanvasFrame({
+          ts_ms: Date.now(), single_shot: true, reset: true, label: 'upload_img:' + file.name,
+        });
+      }
+    };
+    img.src = url;
+  }
+};
+
+loadYanosikFixtures();
+
 const es = new EventSource('/events');
 es.onmessage = (ev) => {
   const m = JSON.parse(ev.data);
@@ -1855,9 +2384,12 @@ es.onmessage = (ev) => {
   } else if (m.t === 'settings') {
     renderSettingsUi(m);
     updateWazeSettingPill();
+    updateYanosikSettingPill();
     renderAll();
   } else if (m.t === 'waze_vision') {
     renderWazeDiag(m);
+  } else if (m.t === 'yanosik_vision') {
+    renderYanosikDiag(m);
   } else if (m.t === 'status') {
     appendLog('[STATUS] ' + m.s);
   } else if (m.t === 'telemetry') {

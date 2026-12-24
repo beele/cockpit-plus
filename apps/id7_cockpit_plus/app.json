@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. The whole app is in English, with one Display language setting for English or Polish. Important: Waze guidance (maneuver cards and ETA) only works when Waze is open full-screen on the main CarPlay screen.",
-  "version": "0.9.39",
+  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. The whole app is in English, with one Display language setting for English or Polish. Important: Waze guidance (maneuver cards and ETA) only works when Waze is open full-screen on the main CarPlay screen. Yanosik alerts (iPhone, off by default) read the same screen, so they can't run together with the Waze cards.",
+  "version": "0.9.40",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -30,9 +30,9 @@
     "ID7"
   ],
   "requires": {
-    "cluster-render": "2.9.14",
-    "waze-on-cluster": "2.9.14",
-    "cockpit-fullview": "1.1.0"
+    "cluster-render": "2.11.0",
+    "waze-on-cluster": "2.21.1",
+    "cockpit-fullview": "1.1.3"
   },
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {
@@ -454,6 +454,7 @@
       "repoLink": false,
       "settings": [
         "mapHostMode",
+        "comfortWingsGaugeType",
         "nativeMapZoom",
         "mapBezelFeather",
         "mapBezelFeatherCustomPx",
@@ -467,6 +468,8 @@
         "etaPillScale",
         "etaPillPlate",
         "wazeTurnEta",
+        "yanosikAlerts",
+        "hudYanosik",
         "wazeStreetMask",
         "clusterSpeedOverlay",
         "speedDisplayOffset",
@@ -578,6 +581,11 @@
           "tworow",
           "DIAG_WAZE_CAPTURE",
           "Waze extractor: capture & recognition"
+        ],
+        [
+          "tworow",
+          "DIAG_YANOSIK",
+          "Yanosik diagnostics: alert reading"
         ],
         [
           "tworow",
@@ -1064,7 +1072,7 @@
     },
     {
       "key": "gearFontSize",
-      "label": "Gear (D1-D8) font size",
+      "label": "Gear (D1-D8) font size under speed",
       "type": "choice",
       "default": "2",
       "options": [
@@ -1465,6 +1473,22 @@
       ]
     },
     {
+      "key": "comfortWingsGaugeType",
+      "label": "Comfort Wings gauge type",
+      "type": "choice",
+      "default": "standard_260",
+      "options": [
+        [
+          "standard_260",
+          "Standard 260 km/h gauges"
+        ],
+        [
+          "m_style_330",
+          "M Style 330 km/h gauges"
+        ]
+      ]
+    },
+    {
       "key": "nativeMapZoom",
       "label": "Small/native map zoom",
       "type": "choice",
@@ -1735,6 +1759,18 @@
       "default": true
     },
     {
+      "key": "yanosikAlerts",
+      "label": "Yanosik alerts (iPhone)",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "hudYanosik",
+      "label": "Yanosik alerts on the HUD",
+      "type": "bool",
+      "default": true
+    },
+    {
       "key": "wazeStreetMask",
       "label": "Cover OEM street name (Waze)",
       "type": "choice",
@@ -1951,6 +1987,68 @@
       ]
     },
     {
+      "key": "yanosikBarNudgeX",
+      "label": "Yanosik alert nudge X",
+      "type": "number",
+      "unit": "px",
+      "default": 0,
+      "steps": [
+        -160,
+        -80,
+        -30,
+        0,
+        30,
+        80,
+        160
+      ]
+    },
+    {
+      "key": "yanosikBarNudgeY",
+      "label": "Yanosik alert nudge Y",
+      "type": "number",
+      "unit": "px",
+      "default": 0,
+      "steps": [
+        0,
+        10,
+        20,
+        40,
+        80,
+        120,
+        200
+      ]
+    },
+    {
+      "key": "hudYanosikNudgeX",
+      "label": "HUD Yanosik nudge X",
+      "type": "number",
+      "unit": "px",
+      "default": 0,
+      "steps": [
+        -16,
+        0,
+        60,
+        140,
+        220,
+        276
+      ]
+    },
+    {
+      "key": "hudYanosikNudgeY",
+      "label": "HUD Yanosik nudge Y",
+      "type": "number",
+      "unit": "px",
+      "default": 0,
+      "steps": [
+        -2,
+        0,
+        40,
+        100,
+        180,
+        244
+      ]
+    },
+    {
       "key": "speedOverlayNudgeX",
       "label": "Speed overlay X offset",
       "type": "number",
@@ -2035,6 +2133,10 @@
           "Turn card text offset"
         ],
         [
+          "yanosik_bar",
+          "Yanosik alert"
+        ],
+        [
           "eta_pill",
           "Bottom ETA capsule"
         ],
@@ -2057,6 +2159,10 @@
         [
           "hud_headway",
           "Lead-car headway (HUD)"
+        ],
+        [
+          "hud_yanosik",
+          "Yanosik alert (HUD)"
         ]
       ]
     },

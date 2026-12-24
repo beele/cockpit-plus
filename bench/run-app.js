@@ -59,33 +59,43 @@ const ipcDir = path.join(dataRoot, 'ipc');
 fs.mkdirSync(ipcDir, { recursive: true });
 const wazeNavPath = process.env.WAZE_NAV_PATH || path.join(ipcDir, 'waze_nav.json');
 const wazeStatusPath = process.env.WAZE_STATUS_PATH || path.join(ipcDir, 'waze_status.json');
+const visionModePath = process.env.COCKPIT_VISION_MODE_PATH || path.join(ipcDir, 'cockpit-vision-mode');
+const yanosikAlertPath = process.env.YANOSIK_ALERT_PATH || path.join(ipcDir, 'yanosik_alert.json');
 let wazeRouteActive = false;
-let wazeKeepaliveSnap = null;
-let wazeKeepaliveTimer = null;
 let someipWasActive = false;
 
-function stopWazeKeepalive() {
-    if (wazeKeepaliveTimer) {
-        clearInterval(wazeKeepaliveTimer);
-        wazeKeepaliveTimer = null;
-    }
-    wazeKeepaliveSnap = null;
+function createSnapshotKeepalive(filePath) {
+    let snap = null;
+    let timer = null;
+    return {
+        start(nextSnap) {
+            snap = Object.assign({}, nextSnap);
+            if (timer) return;
+            timer = setInterval(() => {
+                if (!snap) return;
+                try {
+                    writeJsonAtomic(filePath, Object.assign({}, snap, { ts_ms: Date.now() }));
+                } catch (e) { /* ignore */ }
+            }, 2000);
+            if (typeof timer.unref === 'function') timer.unref();
+        },
+        stop() {
+            if (timer) {
+                clearInterval(timer);
+                timer = null;
+            }
+            snap = null;
+        },
+    };
 }
 
-function startWazeKeepalive(snapshot) {
-    wazeKeepaliveSnap = Object.assign({}, snapshot);
-    if (wazeKeepaliveTimer) return;
-    wazeKeepaliveTimer = setInterval(() => {
-        if (!wazeKeepaliveSnap) return;
-        try {
-            writeJsonAtomic(wazeNavPath, Object.assign({}, wazeKeepaliveSnap, { ts_ms: Date.now() }));
-        } catch (e) { /* ignore */ }
-    }, 2000);
-    if (typeof wazeKeepaliveTimer.unref === 'function') wazeKeepaliveTimer.unref();
-}
+const wazeKeepalive = createSnapshotKeepalive(wazeNavPath);
+const yanosikKeepalive = createSnapshotKeepalive(yanosikAlertPath);
 process.env.CLUSTER_INFO_DIR = ipcDir;
 process.env.WAZE_NAV_PATH = wazeNavPath;
 process.env.WAZE_STATUS_PATH = wazeStatusPath;
+process.env.COCKPIT_VISION_MODE_PATH = visionModePath;
+process.env.YANOSIK_ALERT_PATH = yanosikAlertPath;
 process.env.COCKPIT_PLUS_BENCH = '1';
 process.env.CLUSTER_METRICS_BENCH = '1';
 
@@ -485,10 +495,10 @@ process.on('message', (msg) => {
             wazeRouteActive = Boolean(msg.snapshot && msg.snapshot.route);
             if (msg.snapshot) {
                 writeJsonAtomic(wazeNavPath, Object.assign({}, msg.snapshot, { ts_ms: Date.now() }));
-                if (msg.keepalive) startWazeKeepalive(msg.snapshot);
-                else stopWazeKeepalive();
+                if (msg.keepalive) wazeKeepalive.start(msg.snapshot);
+                else wazeKeepalive.stop();
             } else {
-                stopWazeKeepalive();
+                wazeKeepalive.stop();
             }
             if (simMode === 'manual') pushManualSignals();
             else hu.feed('de.bmw.infotainment.a4a.carplay.CarPlayManager', 'projectedGuidanceActive', wazeRouteActive);
@@ -498,11 +508,61 @@ process.on('message', (msg) => {
     } else if (msg.t === 'waze_clear') {
         try {
             wazeRouteActive = false;
-            stopWazeKeepalive();
+            wazeKeepalive.stop();
             writeJsonAtomic(wazeNavPath, { v: 1, ts_ms: Date.now(), live: false, someip_guided: false, route: false });
             if (simMode === 'manual') pushManualSignals();
             else hu.feed('de.bmw.infotainment.a4a.carplay.CarPlayManager', 'projectedGuidanceActive', false);
         } catch (e) { /* ignore */ }
+    } else if (msg.t === 'yanosik_alert') {
+        try {
+            if (msg.snapshot) {
+                if (simMode === 'demo') {
+                    simMode = 'manual';
+                    applyBenchSetting('demo', 'off');
+                    pushManualSignals();
+                }
+                writeJsonAtomic(yanosikAlertPath, Object.assign({}, msg.snapshot, { ts_ms: Date.now() }));
+                if (msg.keepalive) yanosikKeepalive.start(msg.snapshot);
+                else yanosikKeepalive.stop();
+            } else {
+                yanosikKeepalive.stop();
+            }
+        } catch (e) {
+            benchLogger.warn('yanosik_alert write failed: ' + (e && e.message || e));
+        }
+    } else if (msg.t === 'yanosik_clear') {
+        try {
+            yanosikKeepalive.stop();
+            writeJsonAtomic(yanosikAlertPath, {
+                v: 1,
+                ts_ms: Date.now(),
+                mode: 'yanosik',
+                carplay_visible: false,
+                capture_state: 0,
+                capture_frames: 0,
+                capture_age_ms: -1,
+                popup_visible: false,
+                layout: 0,
+                category: '',
+                dist_m: -1,
+                title_raw: '',
+                carplay_session: false,
+                paused: false,
+                pause_reason: '',
+            });
+        } catch (e) { /* ignore */ }
+    } else if (msg.t === 'vision_mode') {
+        // Order matters: disable the competing toggle first so Waze never rejects Yanosik on transition
+        if (msg.mode === 'yanosik') {
+            applyBenchSetting('wazeTurnEta', false);
+            applyBenchSetting('yanosikAlerts', true);
+        } else if (msg.mode === 'waze') {
+            applyBenchSetting('yanosikAlerts', false);
+            applyBenchSetting('wazeTurnEta', true);
+        } else {
+            applyBenchSetting('wazeTurnEta', false);
+            applyBenchSetting('yanosikAlerts', false);
+        }
     } else if (msg.t === 'set') {
         applyBenchSetting(msg.key, msg.value);
     }

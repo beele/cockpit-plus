@@ -249,6 +249,8 @@ int main()
 {
     WazeTemplates tpls;
     StreamTracker tracker;
+    YanosikReader yanosik(nullptr, nullptr);
+    yanosik.set_enabled(true);
 
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -261,6 +263,55 @@ int main()
         if (cmd == "RESET") {
             tracker.reset();
             std::cout << "{\"ok\":true}\n" << std::flush;
+            continue;
+        }
+        if (cmd == "YAN_RESET") {
+            yanosik.set_enabled(false);
+            yanosik.set_enabled(true);
+            std::cout << "{\"ok\":true}\n" << std::flush;
+            continue;
+        }
+        if (cmd == "YAN_FRAME") {
+            int64_t ts_ms = 0;
+            int yw = 0, yh = 0, dw = 0, dh = 0;
+            int single_shot = 1, live = 1, reset_flag = 0;
+            is >> ts_ms >> yw >> yh >> dw >> dh >> single_shot >> live >> reset_flag;
+            if (yw <= 0 || yh <= 0 || dw <= 0 || dh <= 0 ||
+                yw > 1920 || yh > 720 || dw > 1920 || dh > 720) {
+                std::cout << "{\"error\":\"bad dims\"}\n" << std::flush;
+                continue;
+            }
+            RgbROI yan(yw, yh);
+            RgbROI dock(dw, dh);
+            if (!std::cin.read(reinterpret_cast<char *>(yan.rgb.data()), (std::streamsize)yan.rgb.size()) ||
+                !std::cin.read(reinterpret_cast<char *>(dock.rgb.data()), (std::streamsize)dock.rgb.size())) {
+                break;
+            }
+            if (reset_flag || single_shot) {
+                yanosik.set_enabled(false);
+                yanosik.set_enabled(true);
+            }
+            const YanosikPopupReading raw = read_yanosik_popup_rgb(yan, tpls);
+            const bool cp_vis = yanosik_carplay_visible_rgb(dock);
+            if (yanosik.step_gate(live != 0, ts_ms)) {
+                yanosik.feed_frame(raw, cp_vis, ts_ms);
+                if (single_shot) yanosik.feed_frame(raw, cp_vis, ts_ms);
+            }
+            YanosikSnapshot ysnap = yanosik.snapshot();
+            std::ostringstream out;
+            out << "{\"snapshot\":" << serialize_yanosik_json(ysnap)
+                << ",\"carplay_visible\":" << (cp_vis ? "true" : "false")
+                << ",\"raw_popup\":{\"valid\":" << (raw.valid ? "true" : "false")
+                << ",\"night\":" << (raw.night ? "true" : "false")
+                << ",\"layout\":" << raw.layout
+                << ",\"category\":" << json_str(raw.category)
+                << ",\"title_raw\":" << json_str(raw.title_raw)
+                << ",\"detail_raw\":" << json_str(raw.detail_raw)
+                << ",\"dist_m\":" << raw.dist_m
+                << ",\"icon_color\":" << raw.icon_color
+                << ",\"score\":" << raw.score
+                << "}}\n";
+            std::cout << out.str() << std::flush;
             continue;
         }
         if (cmd != "FRAME") {

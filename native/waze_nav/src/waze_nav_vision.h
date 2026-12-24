@@ -53,8 +53,20 @@ struct RgbROI {
 struct ScreenCropPair {
     RgbROI top;   /* Top-left CarPlay card band (0..740, 0..265 on 1920x720) */
     RgbROI bot;   /* Bottom-left CarPlay ETA pill band (0..740, 555..720 on 1920x720) */
+    /* Yanosik crops, filled only when WazeScreenGrab::set_crop_mask enables them: */
+    RgbROI yan;   /* Bottom-centre Yanosik popup band (400..1664, 541..701 on 1920x720) */
+    RgbROI dock;  /* CarPlay left dock column (0..160, 0..720 on 1920x720) */
     bool valid() const { return !top.empty() && !bot.empty(); }
+    bool yan_valid() const { return !yan.empty() && !dock.empty(); }
 };
+
+/* Geometry of the Yanosik crops on the 1920x720 centre screen. */
+constexpr int kYanosikCropX = 400;
+constexpr int kYanosikCropY = 541;   /* kBotCropY2 */
+constexpr int kYanosikCropW = 1264;
+constexpr int kYanosikCropH = 160;   /* kBotCropH2 */
+constexpr int kYanosikDockW = 160;
+constexpr int kYanosikDockH = 720;
 
 struct TurnCardReading {
     bool valid = false;
@@ -183,6 +195,142 @@ bool parse_waze_eta_clock(const std::string &raw, std::string *hhmm_out, int *ho
 /* Parse ETA Row 2 duration & distance ("39 min · 11 km", "1 h 12 min · 84 km"). */
 void parse_waze_eta_remaining(const std::string &raw, int *remain_sec_out, int *remain_m_out);
 
+/* ---- Yanosik (iPhone / CarPlay) popup text helpers ----------------------------------
+ * Event_Icon color codes, shared with ICON_COLOR in apps/id7_cockpit_plus/yanosik_catalog.js. */
+enum YanosikIconColor : int {
+    YANOSIK_COLOR_UNKNOWN = 0,
+    YANOSIK_COLOR_YELLOW = 1,
+    YANOSIK_COLOR_BLUE = 2,
+    YANOSIK_COLOR_GREEN = 3,
+    YANOSIK_COLOR_ORANGE = 4,
+    YANOSIK_COLOR_RED = 5,
+    YANOSIK_COLOR_WHITE = 6,
+};
+
+/* One Yanosik popup title of the native event dictionary (mirror of YANOSIK_CATEGORIES in
+ * apps/id7_cockpit_plus/yanosik_catalog.js, which is the source of truth). */
+struct YanosikDictEntry {
+    std::string category;    /* Event_Category id, e.g. "speed_camera" */
+    std::string title;       /* Yanosik title as shown in the popup (UTF-8) */
+    std::string title_norm;  /* yanosik_normalize_title(title) */
+    int icon_color = 0;      /* category Event_Icon color (YanosikIconColor) */
+};
+
+/* Comparison form of a popup text row: ASCII lowercase, Polish diacritics folded to their
+ * base letter (both cases), other non-ASCII bytes (emoji, arrows, '·', '…') dropped, runs of
+ * whitespace collapsed to one space, trimmed. Output is capped at 96 characters. */
+std::string yanosik_normalize_title(const std::string &utf8);
+
+/* Every dictionary title in table order (categories without titles, i.e. "other", have none). */
+const std::vector<YanosikDictEntry> &yanosik_dictionary();
+
+/* Event_Category from a Standard_Layout title row (Req 5.2-5.4): a dictionary title of
+ * normalized length L matches when the Levenshtein distance between it and the first L
+ * characters of the normalized title (the whole title when shorter) is <= L/5 (floor).
+ * The longest matching title wins (ties: table order). "" when nothing matches. */
+std::string yanosik_match_category_by_title(const std::string &title);
+
+/* True when a Distance_First_Layout detail row names section control, i.e. its normalized
+ * text contains "ograniczenie" or "dlugosc" with at most one edit (Req 5.8). */
+bool yanosik_detail_is_section_control(const std::string &detail);
+
+/* Event_Icon disk color (median RGB) to a YanosikIconColor code via HSV hue bands + bright
+ * neutral white/light-grey disk; dark or weakly saturated colors are YANOSIK_COLOR_UNKNOWN. */
+int yanosik_classify_icon_color(int r, int g, int b);
+
+/* Color-only Event_Category (Req 6.3): yellow speed_camera, blue speed_check, green
+ * inspection, orange hazard, white unmarked_police; "" for any other code (Req 6.4). */
+std::string yanosik_category_from_color(int icon_color);
+
+/* Leading Yanosik distance of a popup row ("300 m ↖️", "1,1 km"), Req 5.9/5.10: integer
+ * metres 1..9999 or kilometres 0.1..99.9 with at most one digit after ',' or '.'. Trailing
+ * arrow/emoji bytes are ignored; ft/mi/yd and speeds ("km/h") are rejected. On success
+ * stores metres in *meters_out (when non-null) and returns true; otherwise leaves it as is. */
+bool yanosik_read_distance(const std::string &row_text, int *meters_out);
+
+/* Yanosik-style distance text for round-trip tests: "650 m" (1..9999 m) or, with as_km,
+ * "1,1 km" / "1.1 km" (comma selects ',') for multiples of 100 m in 100..99900; whole
+ * kilometres print without a fractional digit ("2 km"). "" for out-of-range input. */
+std::string yanosik_format_distance_text(int meters, bool as_km, bool comma);
+
+/* One analysed frame of the Yanosik popup band (read_yanosik_popup_rgb). */
+struct YanosikPopupReading {
+    bool valid = false;        /* popup found in the band */
+    bool night = false;        /* dark (night) popup background */
+    int layout = 0;            /* 0 none, 1 Standard_Layout, 2 Distance_First_Layout */
+    std::string category;      /* Event_Category; "" when the text could not be read */
+    std::string title_raw;     /* OCR of the title row (UTF-8, diagnostics) */
+    std::string detail_raw;    /* OCR of the detail row (UTF-8, diagnostics) */
+    int dist_m = -1;           /* distance in metres, -1 unknown */
+    int icon_color = 0;        /* YanosikIconColor of the Event_Icon disk */
+    float score = 0.0f;        /* mean template score of the distance glyphs, 0 when not read */
+};
+
+/* Published Yanosik state written to yanosik_alert.json. */
+struct YanosikSnapshot {
+    int64_t ts_ms = 0;
+    std::string mode = "yanosik";
+    bool carplay_visible = false;   /* last analysed frame shows the CarPlay UI */
+    int capture_state = 0;
+    uint64_t capture_frames = 0;
+    int64_t capture_age_ms = -1;
+    bool popup_visible = false;     /* popup present in the last analysed frame */
+    int layout = 0;                 /* layout of the popup in the last analysed frame */
+    std::string title_raw;          /* title row of the last analysed frame (diagnostics) */
+    /* Published alert (after the 2-frame debounce); "" / -1 when none. */
+    std::string category;
+    int dist_m = -1;
+    /* Gating (appended to the JSON after title_raw): */
+    bool carplay_session = false;   /* the car reports an open CarPlay stream (alt screen) */
+    bool paused = false;            /* the grabber is stopped on purpose */
+    std::string pause_reason;       /* "carplay_disconnected" | "carplay_not_on_screen" |
+                                     * "cockpit_paused"; "" when not paused */
+};
+
+/* Find and read the Yanosik popup in the popup band crop (kYanosikCrop* geometry, RGB). The
+ * popup is accepted only when its anchors agree: the app-icon square on the left, a saturated
+ * Event_Icon disk of the expected size, the round grey "›" button on the right and white text
+ * rows in between. A popup whose text cannot be read comes back valid with category "" and
+ * dist_m -1. */
+YanosikPopupReading read_yanosik_popup_rgb(const RgbROI &roi, const WazeTemplates &tpls);
+
+/* CarPlay_Visible from the left dock crop (kYanosikDock* geometry, RGB): a dark dock column
+ * with the white status-bar clock near its top and at least one app icon below it. */
+bool yanosik_carplay_visible_rgb(const RgbROI &dock);
+
+std::string serialize_yanosik_json(const YanosikSnapshot &s);
+
+/* ---- Vision mode control file (written by Cockpit+, apps/id7_cockpit_plus/vision_settings.js) ----
+ * One word: "waze", "yanosik", "yanosik_paused" or "off" (plus an optional newline). Cockpit+
+ * rewrites it at least every 2 s while it runs (a lease): a file not refreshed for more than
+ * kVisionModeLeaseMs means Cockpit+ stopped, crashed or was disabled, and reads as "off". */
+constexpr const char *kVisionModeDefaultPath = "/dev/shm/cockpit-vision-mode";
+constexpr const char *kVisionModeFallbackPath = "/tmp/cockpit-vision-mode";
+constexpr int64_t kVisionModeLeaseMs = 10000;
+
+/* Vision_Mode from the control file's content (D1 / Req 3.10): leading/trailing ASCII
+ * whitespace is trimmed; exactly "waze", "yanosik" or "yanosik_paused" select that mode,
+ * anything else ("off", empty, unknown word, other case, embedded spaces or NULs) is "off". */
+std::string parse_cockpit_vision_mode(const std::string &content);
+
+/* Vision_Mode from the control file's state: a missing file is "off" (D1 / Req 3.10); an
+ * existing file whose mtime is more than kVisionModeLeaseMs older than wall_now_ms (both Unix
+ * epoch ms) is "off" whatever it says; otherwise parse_cockpit_vision_mode(content). A future
+ * mtime (the wall clock jumped back) counts as fresh. */
+std::string resolve_cockpit_vision_mode(bool exists, const std::string &content, int64_t mtime_ms,
+                                        int64_t wall_now_ms);
+
+/* Read the control file at path and resolve it with resolve_cockpit_vision_mode against
+ * wall_clock_ms(). When path is kVisionModeDefaultPath and does not exist, kVisionModeFallbackPath
+ * is tried (Cockpit+ uses it on systems without /dev/shm). An existing but unreadable file or one
+ * longer than 256 bytes reads as empty content ("off"). *stale_out (optional) is set when an
+ * existing file was resolved to "off" because its lease ran out. */
+std::string read_cockpit_vision_mode(const std::string &path, bool *stale_out = nullptr);
+
+/* Wall-clock (Unix epoch) milliseconds. yanosik_alert.json carries this as ts_ms because
+ * Cockpit+ compares it with Date.now(); the main loop's now_ms() is CLOCK_MONOTONIC. */
+int64_t wall_clock_ms();
+
 /* Classify a Waze turn card maneuver icon (white/dark foreground over card bg). */
 std::string classify_waze_icon(const GrayImg &icon_norm, const WazeTemplates &tpls,
                                int *roundabout_exit_out, float *score_out,
@@ -217,13 +365,21 @@ public:
     int state() const { return state_.load(); }
     bool take(ScreenCropPair *out);
 
-    /* With templates set, the worker thread also reads each frame's Turn Card and
-     * ETA pill (read_waze_turn_card_rgb / read_waze_eta_card_rgb), so the OCR never
-     * runs on the caller's thread: waze-on-cluster's map loop only picks up the
-     * result. nullptr turns the reading off. Safe to call while the worker runs. */
+    /* With templates set, the worker thread also reads each frame's crops (Turn Card and
+     * ETA pill, or the Yanosik popup and dock), so the OCR never runs on the caller's
+     * thread: waze-on-cluster's map loop only picks up the result. nullptr turns the
+     * reading off. Safe to call while the worker runs. */
     void set_reader(std::shared_ptr<const WazeTemplates> tpls);
     /* The newest frame's readings once (false: no frame read since the last take). */
     bool take_readings(TurnCardReading *card, EtaCardReading *eta);
+    /* The same for the Yanosik popup and yanosik_carplay_visible_rgb. */
+    bool take_yanosik(YanosikPopupReading *popup, bool *carplay_visible);
+
+    /* Which crops the worker cuts out of each frame: the Waze turn card + ETA pill (top/bot,
+     * default on) and the Yanosik popup band + dock (yan/dock, default off). Takes effect with
+     * the next frame; a frame whose crops are all off is still counted but carries no pixels.
+     * Readings not taken yet are dropped. */
+    void set_crop_mask(bool waze_crops, bool yan_crops);
 
 private:
     void worker();
@@ -231,6 +387,8 @@ private:
     std::string fifo_path_;
     int fps_;
     std::string bin_path_;
+    std::atomic<bool> waze_crops_{true};
+    std::atomic<bool> yan_crops_{false};
     std::atomic<bool> wanted_{false};
     std::atomic<bool> stop_{false};
     std::atomic<bool> running_{false};
@@ -243,6 +401,9 @@ private:
     TurnCardReading latest_card_;                   /* under mu_ */
     EtaCardReading latest_eta_;                     /* under mu_ */
     bool has_reading_ = false;                      /* under mu_ */
+    YanosikPopupReading latest_yan_;                /* under mu_ */
+    bool latest_yan_carplay_ = false;               /* under mu_ */
+    bool has_yan_ = false;                          /* under mu_ */
     bool logged_missing_ = false;
 };
 
@@ -264,8 +425,7 @@ public:
     WazeNavExtractor(bool enabled = true, int grab_fps = 4,
                      const std::string &templates_dir = "/var/opt/waze-on-cluster/hud-templates",
                      const std::string &grab_fifo = "/run/waze-on-cluster/grab.bgra",
-                     const std::string &grabber_bin = "/usr/bin/winston-grabber",
-                     std::vector<std::string> wanted_paths = {"/dev/shm/cockpit-waze-nav", "/tmp/cockpit-waze-nav"});
+                     const std::string &grabber_bin = "/usr/bin/winston-grabber");
     ~WazeNavExtractor();
 
     void set_templates_dir(const std::string &dir);
@@ -275,18 +435,27 @@ public:
     std::string status_json(int64_t now_ms) const;
     WazeNavSnapshot snapshot() const { return snap_; }
 
+    /* The grabber and template bank are shared with YanosikReader (one screen capture only). */
+    WazeScreenGrab &grab() { return grab_; }
+    const WazeTemplates &templates() const { return tpls_; }
+
+    /* Vision mode "yanosik": drop all Waze readings and skip the turn card, ETA, map arrow and
+     * route readers until the next tick(), without touching the shared grabber. */
+    void suspend(int64_t now_ms);
+
+    /* Vision mode "off" (Req 3.9): suspend() plus stopping the shared grabber, so the centre
+     * screen is no longer captured. The next tick() resumes as usual. */
+    void idle(int64_t now_ms);
+
 private:
+    void reset_readings(bool clear_map);
+
     bool enabled_;
+    bool suspended_ = false;
     int64_t last_grab_ms_ = -1;
     int64_t last_map_ms_ = -1;
     uint64_t capture_frames_ = 0;
     int64_t card_hold_until_ms_ = 0;
-
-    /* Cockpit+ (signals.js _syncWazeWanted) writes 0 to the first of these files while nothing of it
-     * shows the readings; then the grab and the readers stay off. No file: on. Checked every 500 ms. */
-    std::vector<std::string> wanted_paths_;
-    bool wanted_ = true;
-    int64_t last_wanted_check_ms_ = -1;
 
     WazeTemplates tpls_;
     WazeScreenGrab grab_;
@@ -307,6 +476,101 @@ private:
 };
 
 std::string serialize_waze_nav_json(const WazeNavSnapshot &s);
+
+/* Yanosik popup reader (vision modes "yanosik" and "yanosik_paused").
+ *
+ * It borrows the WazeScreenGrab and WazeTemplates owned by WazeNavExtractor (grab() and
+ * templates()), so there is still one winston-grabber process and one template bank. Only one
+ * reader runs per loop tick: in the yanosik modes the main loop calls WazeNavExtractor::suspend(),
+ * set_cockpit_paused() and YanosikReader::tick(); in the other modes it calls set_enabled(false)
+ * here, then the Waze tick as before ("waze") or WazeNavExtractor::idle() ("off").
+ * set_enabled(true) switches the grabber crops to the popup band + dock (the grabber itself is
+ * started by tick() when the gate allows it); set_enabled(false) restores the Waze crops and
+ * clears the published alert, leaving the grabber's on/off state to WazeNavExtractor::tick.
+ *
+ * Grabber gate (checked in this order every tick, see step_gate()):
+ *   1. carplay_disconnected: the car reports no CarPlay stream. Grabber stopped, published alert
+ *      withdrawn (the phone is gone), backoff forgotten.
+ *   2. cockpit_paused: Cockpit+ wrote "yanosik_paused". Grabber stopped, no probing, published
+ *      alert held (carplay_visible/popup_visible false, Req 7.7). Unpausing grabs at once.
+ *   3. carplay_not_on_screen (backoff): kYanosikOffscreenFrames analysed frames in a row without
+ *      CarPlay on the centre screen stop the grabber; the alert is held. Every
+ *      kYanosikProbeIntervalMs (counted from the end of the previous probe) the grabber runs for
+ *      one frame; a probe frame showing CarPlay resumes normal grabbing (the grabber stays on), any
+ *      other probe frame or no frame within kYanosikProbeTimeoutMs stops it again.
+ *   Otherwise the grabber runs and every frame goes through feed_frame().
+ *
+ * Both pointers may be null: tests drive step_gate()/feed_frame() (or feed_reading()) directly
+ * with their own clock. */
+constexpr int kYanosikOffscreenFrames = 3;
+constexpr int64_t kYanosikProbeIntervalMs = 5000;
+constexpr int64_t kYanosikProbeTimeoutMs = 3000;
+
+class YanosikReader {
+public:
+    YanosikReader(WazeScreenGrab *grab, const WazeTemplates *tpls);
+
+    void set_enabled(bool on);
+    bool enabled() const { return enabled_; }
+
+    /* "yanosik_paused" from Cockpit+ (set before every tick). Leaving the pause clears any
+     * backoff, so grabbing resumes immediately. */
+    void set_cockpit_paused(bool paused);
+
+    /* One loop tick: step_gate(), start/stop the grabber accordingly, analyse at most one new
+     * grabbed frame with feed_frame(). carplay_session: the car reports an open CarPlay stream
+     * (main loop: CarPlay's alternate-screen connection, see fullview-patch.js). Not gated by
+     * SOME/IP guidance (Req 3.13). */
+    void tick(bool carplay_session, int64_t now_ms);
+
+    /* Clock-driven gate: updates the pause state and returns whether the grabber should run in
+     * this tick (also for a probe frame). */
+    bool step_gate(bool carplay_session, int64_t now_ms);
+
+    /* One analysed frame while the gate lets the grabber run: feed_reading() plus the
+     * not-on-screen streak / probe verdict. Ignored while the gate keeps the grabber stopped. */
+    void feed_frame(const YanosikPopupReading &r, bool carplay_visible, int64_t now_ms);
+
+    /* Debounce/publication step for one analysed frame (Req 7.1-7.7). */
+    void feed_reading(const YanosikPopupReading &r, bool carplay_visible, int64_t now_ms);
+
+    bool grab_wanted() const { return grab_wanted_; }
+    bool backoff() const { return backoff_; }
+    bool probing() const { return backoff_ && probe_started_ms_ >= 0; }
+    int64_t next_probe_ms() const { return backoff_ ? next_probe_ms_ : -1; }
+    uint64_t probes_started() const { return probes_; }
+    uint64_t probe_timeouts() const { return probe_timeouts_; }
+
+    std::string status_json(int64_t now_ms) const;
+    YanosikSnapshot snapshot() const { return snap_; }
+
+private:
+    void clear_state();
+    void reset_debounce();
+    void reset_backoff();
+    void set_pause(const char *reason);   /* nullptr: not paused */
+    void hide_frame_state();
+
+    WazeScreenGrab *grab_;
+    const WazeTemplates *tpls_;
+    bool enabled_ = false;
+    bool cockpit_paused_ = false;
+    bool grab_wanted_ = false;
+    bool grab_on_ = false;            /* last state requested from the grabber by tick() */
+    uint64_t capture_frames_ = 0;
+    int64_t last_grab_ms_ = -1;
+    int64_t absent_since_ms_ = -1;    /* first CarPlay frame of the current run without the popup */
+    std::string pending_category_;    /* candidate of the previous readable frame */
+    int pending_dist_m_ = -1;
+    int agree_ = 0;
+    int offscreen_streak_ = 0;        /* analysed frames in a row without CarPlay on screen */
+    bool backoff_ = false;
+    int64_t next_probe_ms_ = -1;
+    int64_t probe_started_ms_ = -1;   /* >= 0 while a probe frame is awaited */
+    uint64_t probes_ = 0;
+    uint64_t probe_timeouts_ = 0;
+    YanosikSnapshot snap_;
+};
 
 }  // namespace woc
 

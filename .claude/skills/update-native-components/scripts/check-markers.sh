@@ -23,6 +23,10 @@ $CR/src/video_layer.cpp	if \(ma <= 0\.002\) discard;	mask shaders in the video l
 $CR/src/compositor.cpp	Compositor::mask_effects\(\)	compositor builds the mask effects
 $CR/src/server.cpp	"host_mask"	host_mask capability reported to clients
 $CR/src/video_layer.cpp	float sdCh = 	Comfort Wings mask shape (mask_mode 3)
+$CR/src/video_layer.cpp	mask_block_shader\(bool indexed\)	mask for direct and indexed blocks (always_packed)
+$CR/src/video_layer.cpp	float sideW = 544\.0	Comfort Wings mask for the 260 km/h gauges (mask_mode 4)
+$CR/src/server.cpp	32, 4, 160\}	mask_mode 4 accepted from clients
+$CR/cluster-render.conf	^${S}upload_burst_ms${S}=${S}100	conf: upload burst below one exact map picture
 $CR/src/server.cpp	"host_mask_wings"	Comfort Wings mask revision reported to clients
 $CR/component.json	"uninstallable": true	cluster-render uninstallable
 $WOC/waze-on-cluster.conf	^${S}tex_size${S}=${S}1632x720	conf: 1632x720 texture
@@ -30,12 +34,15 @@ $WOC/waze-on-cluster.conf	^${S}waze_nav${S}=${S}1	conf: Waze extractor on
 $WOC/src/keys.cpp	"waze_nav"	waze_nav config keys defined
 $WOC/src/main.cpp	WazeNavExtractor	Waze extractor wired into main.cpp
 $WOC/src/main.cpp	const bool someip_guided = 	extractor priority (someip_guided)
+$WOC/src/main.cpp	read_cockpit_vision_mode\(	Cockpit+'s vision mode picks the reader
+$WOC/src/main.cpp	yanosik\.tick\(	Yanosik reader wired into main.cpp
 $WOC/src/map_feed.cpp	COCKPIT_NATIVE_MAP_ZOOM	native map zoom
 $WOC/Makefile	src/waze_nav_vision\.cpp	extractor in WOC_SRC
 $WOC/Makefile	host/waze_nav_vision_test:	extractor test rule
 $WOC/src/waze_nav_vision.cpp	WazeNavExtractor	extractor source copied in
 $WOC/test/waze_nav_vision_test.cpp	.	extractor test copied in
 $WOC/patch/patchd.js	COCKPIT_FULLVIEW_RES	patchd: FullView --res/--safe
+$WOC/patch/patchd.js	cockpitEnsureFullviewFeatures\(\);	patchd: features.conf bootstrap called
 $WOC/patch/carplay_patch.js	COCKPIT_PROPORTIONAL_MM	CarPlay screen size in mm
 $WOC/patch/carplay_locate.js	COCKPIT_MAP_ONLY_SHOWUI|var SHOWUI_URL = MAP_URL;	map-only ShowUI (ours, or upstream's own)
 $WOC/component.json	"uninstallable": true	waze-on-cluster uninstallable

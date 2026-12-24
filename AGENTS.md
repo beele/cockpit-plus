@@ -49,7 +49,10 @@ Keep all of these through every merge:
   - No `mgu-store` or `mgu-render`: drop those parts of a merge.
   - `pan_blocks 1` (bmw-apps uses `0`, which limits a moving map to about 4 updates a second).
   - The Waze OCR runs on the extractor's screen-grab thread.
-  - The extractor stops while `/dev/shm/cockpit-waze-nav` is `0`, and for the car's SOME/IP route box, but not for the phone's own guidance.
+  - The extractor runs only the reader named in `/dev/shm/cockpit-vision-mode` (`waze`, `yanosik`, `yanosik_paused` or `off`; missing or older than 10 s means `off`). Cockpit+ writes `off` while nothing shows its readings. The Waze reader also stops for the car's SOME/IP route box, but not for the phone's own guidance.
+  - `cockpit-fullview` leaves the cluster map's colours alone (Dark by default); bmw-apps sets them to Auto.
+- **Waze by default, Yanosik off.** `wazeTurnEta` is on and `yanosikAlerts` off by default, without a `reset`; bmw-apps has them the other way round. Only one can run (`vision_settings.js`), and Yanosik reads nothing while it is off or shown nowhere.
+- **Maps on cluster is optional.** `robertn_waze_cluster` isn't in `requires`.
 - **Versions.** The app and each native package always get a version higher than both upstreams'.
 
 ### Where we diverge from Hyperionism
@@ -75,8 +78,8 @@ Keep all of these through every merge:
 - **Ticks.** The base tick runs every 250 ms. Each fast path starts only while it is needed: the speed readout (at most 30 Hz, `onSpeedChange` → `renderSpeedFast`), media (`renderMediaFast`), the title marquee (66 ms) and the HUD lane animation (50 ms).
 - **`syncDemand()`** turns the settings into demand flags (`this._demand`). It starts and stops SOME/IP subscriptions (`_setDynSub`), UDS polls, the media and nav trackers, and the Waze extractor. It runs on every settings change and when the diagnostics screen opens or closes.
 - **Native components talk to the app only through files.**
-  - The app reads `/run/cluster-render/status.txt`, `/run/waze-on-cluster/status.json` and `/run/waze-on-cluster/waze_nav.json`.
-  - The app writes `/dev/shm/cockpit-native-zoom` and `/dev/shm/cockpit-waze-nav`, or the same names under `/tmp` where there is no `/dev/shm`.
+  - The app reads `/run/cluster-render/status.txt`, `/run/waze-on-cluster/status.json`, `/run/waze-on-cluster/waze_nav.json` and, for Yanosik, `/run/waze-on-cluster/yanosik_alert.json`.
+  - The app writes `/dev/shm/cockpit-native-zoom` and `/dev/shm/cockpit-vision-mode`, or the same names under `/tmp` where there is no `/dev/shm`.
 
 | Path | What |
 | --- | --- |
@@ -84,7 +87,7 @@ Keep all of these through every merge:
 | `shared/visible.js` | The areas of the cluster and HUD that widgets must keep clear of |
 | `vendor/cauliflowermossgrape-idrive7-apps/` | The vendored kit runtime and build tools, with a few local changes (`i18n.js`, `mgu.js`, `locales/pl.json`) |
 | `native/fullview-patch.js` | Build-time edits to idrive-apps, plus `UPSTREAM_PINS` and `COCKPIT_PACKAGE_VERSIONS` |
-| `native/waze_nav/` | The C++ Waze extractor, copied into waze-on-cluster at build time |
+| `native/waze_nav/` | The C++ Waze and Yanosik extractor, copied into waze-on-cluster at build time |
 | `tools/cockpit-fullview/` | The FullView companion tool |
 | `release/`, `mgu-repo.json` | MGU Store catalog and packaging |
 | `bench/` | Desktop simulator and Waze test fixtures |
@@ -124,6 +127,7 @@ Keep all of these through every merge:
 ## Testing
 
 ```sh
+npm ci                                  # test-only dependency (fast-check)
 npm run build:stub                      # builds the package that REQUIRE_DIST checks
 REQUIRE_DIST=1 node test/run_tests.js   # the app tests, as CI runs them
 node test/fullview_companion_test.js    # native patch, catalog, Waze extractor bench

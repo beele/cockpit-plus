@@ -316,10 +316,31 @@ function restoreWazeFeatures(wocDir) {
   return { restored: restored };
 }
 
+function updateCrPendingState(crDir, pending, scriptPath) {
+  if (!crDir || !fs.existsSync(crDir)) return;
+  var crStatePath = path.join(crDir, CR_STATE_FILE);
+  var state = {};
+  if (fs.existsSync(crStatePath)) {
+    try { state = JSON.parse(fs.readFileSync(crStatePath, 'utf8')) || {}; } catch (err) { state = {}; }
+  }
+  var next = Object.assign({}, state);
+  if (pending) {
+    next.pendingWocActivate = true;
+    next.scriptPath = scriptPath || path.resolve(__filename);
+  } else {
+    delete next.pendingWocActivate;
+    delete next.scriptPath;
+  }
+  if (JSON.stringify(next) !== JSON.stringify(state) || !fs.existsSync(crStatePath)) {
+    fs.writeFileSync(crStatePath, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  }
+}
+
 function activate(opts) {
   var wocDir = (opts && opts.wocDir) || process.env.COCKPIT_WOC_DIR || '/var/opt/waze-on-cluster';
   var crDir = (opts && opts.crDir) || process.env.COCKPIT_CR_DIR || '/var/opt/cluster-render';
   var skipSystemctl = (opts && opts.skipSystemctl) || process.env.COCKPIT_SKIP_SYSTEMCTL === '1';
+  var skipWazeRestart = Boolean(opts && opts.skipWazeRestart) || process.env.COCKPIT_SKIP_WAZE_RESTART === '1';
   var mockLog = (opts && opts.mockLog) || process.env.COCKPIT_MOCK_LOG || '';
 
   // Repair stale panel_scene_id = 0x010004f0 or panel_slot = 0x202 left over from legacy 2.x installs
@@ -327,17 +348,19 @@ function activate(opts) {
   var crNote = crRes.changed ? ' (repaired stale cluster-render.local.conf)' : '';
 
   if (!fs.existsSync(wocDir)) {
+    updateCrPendingState(crDir, true, path.resolve(__filename));
     return {
       status: 'waze-on-cluster not installed; skipped FullView pod configuration' + crNote
     };
   }
+  updateCrPendingState(crDir, false);
 
   var featRes = configureWazeFeatures(wocDir);
   var featNote = featRes.changed ? ' (enabled hosted_vpp_scale + always_packed)' : '';
 
   var src = findSourceId7Profile(wocDir);
   if (!src) {
-    if (featRes.changed) {
+    if (featRes.changed && !skipWazeRestart) {
       tryRestartWazeService({ skipSystemctl: skipSystemctl, mockLog: mockLog });
     }
     return {
@@ -376,7 +399,9 @@ function activate(opts) {
   }
   fs.writeFileSync(localConfPath, localText, 'utf8');
 
-  tryRestartWazeService({ skipSystemctl: skipSystemctl, mockLog: mockLog });
+  if (!skipWazeRestart) {
+    tryRestartWazeService({ skipSystemctl: skipSystemctl, mockLog: mockLog });
+  }
 
   return {
     status: 'Configured waze-on-cluster (' + PROFILE_NAME + ') for pure FullView + Cockpit+' + featNote + crNote
@@ -449,10 +474,15 @@ function deactivate(opts) {
 
 function main() {
   var cmd = process.argv[2] || 'activate';
+  var skipWazeRestart = process.argv.indexOf('--no-restart-waze') !== -1;
   var res;
-  if (cmd === 'activate') res = activate();
-  else if (cmd === 'deactivate') res = deactivate();
-  else throw new Error('Unknown command: ' + cmd);
+  if (cmd === 'activate') {
+    res = activate({ skipWazeRestart: skipWazeRestart });
+  } else if (cmd === 'deactivate') {
+    res = deactivate();
+  } else {
+    throw new Error('Unknown command: ' + cmd);
+  }
   process.stdout.write(JSON.stringify(res) + '\n');
 }
 

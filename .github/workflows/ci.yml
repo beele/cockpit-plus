@@ -25,6 +25,9 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Install test-only npm devDependencies (fast-check)
+        run: npm ci
+
       - name: Build stub-SDK package for test harness
         run: python3 vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py --app-root . --stub-sdk id7_cockpit_plus
 

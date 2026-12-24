@@ -1,5 +1,69 @@
 # Changelog
 
+## v0.9.40
+
+Brings in `bmw-apps/cockpit-plus-pl` v0.9.33 and v0.9.34, and the latest native components from `robertnisipeanu/idrive-apps`. Hyperionism has no new release.
+
+### FullView map
+
+- **The map now always goes to the cluster as small updates** (from bmw-apps), also at a standstill. This keeps it smooth and takes the least room on the link to the cluster. The price: it stays slightly soft when parked, where it used to turn sharp shortly after stopping.
+  - `cockpit-fullview` sets this in waze-on-cluster's `features.conf` (`hosted_vpp_scale = 1`, `always_packed = 1`). It now also works when `cockpit-fullview` was installed before `waze-on-cluster`.
+  - If the settings are missing, the Cockpit+ main menu says **Action Needed: FullView map acceleration off**.
+- **Comfort Wings gauge type** (from bmw-apps): choose **Standard 260 km/h gauges** (the default, with a wider map window) or **M Style 330 km/h gauges** (the window of v0.9.38). The edges now fade over 75 px instead of 50.
+
+### Yanosik alerts for iPhone (from bmw-apps, off by default)
+
+- **Yanosik alerts (iPhone)** reads the Yanosik popup on the main CarPlay screen (speed cameras, section control, checks, police, stopped vehicles, accidents and more). It shows the alert with its distance under the maneuver card, and on the HUD with **Yanosik alerts on the HUD**. The distance counts down from the car's speed after the popup is gone.
+- It reads the same screen as the Waze turn cards, so only one of the two can be on: switch **Waze turn cards & ETA** off first, and the other setting unlocks.
+- The **Widget Position Studio** can move both the bar and the HUD text, and **Diagnostics** has a Yanosik row.
+- While it is off, nothing runs for it. Waze turn cards stay on by default; bmw-apps turns them off and Yanosik on.
+
+### Fixes
+
+- **Trip distance above 65,535 km** (from bmw-apps): the EX FACTORY distance is right on a car with more than 65,535 km, also when the car sends only its short counter, which starts over at that point.
+- **Album art:** the car's own media screen and the phone each announce a new song. The second announcement no longer makes Cockpit+ treat art it already has as missing, which cost an extra request and could blank the art.
+- **Trip period:** after switching the trip computer to another period, the Efficiency card no longer keeps the previous period's distance when the car sends the new one late.
+- **Gear in the small stock map's bottom bar** has a fixed size that fits (from bmw-apps). The gear font size setting now only applies under or beside the speed, and is greyed out otherwise.
+
+### Native components
+
+- **`cluster-render` 2.11.0** (upstream 0.11.0, was 0.9.11): notices when the cluster loses part of an upload, and bmw-apps' second Comfort Wings shape in the map shaders.
+- **`waze-on-cluster` 2.21.1** (upstream 0.21.1, was 0.16.9):
+  - when the cluster map loses its picture, the car asks the phone for a new one at once;
+  - Android Auto at 1920x1080, with 1280x720 also offered so phones on 2.4 GHz Wi-Fi work again;
+  - CarPlay and Android Auto map layouts change without reconnecting the phone;
+  - the cluster map's colours can be Dark, Light or Auto. Cockpit+ leaves this at **Dark**; bmw-apps sets Auto;
+  - its own turn card can follow the map app in CarPlay, and can be resized from 75 to 150%;
+  - less CPU use, and **Save logs** includes the process list.
+- **`robertn_waze_cluster` 0.11.4** (upstream 0.11.3, was 0.7.2): the settings for the above, with pictures, and a 12 or 24 hour clock.
+- **`cockpit-fullview` 1.1.3**: the map settings above.
+
+### Not taken from bmw-apps v0.9.33 and v0.9.34
+
+- Their switch from Waze to Yanosik as the default, and Auto as the cluster map's colours.
+- The **OEM** default for their fuel card, which this fork doesn't have.
+- Maps on cluster as a required app: it stays optional here.
+- `mgu-render`.
+
+### To check in the car
+
+- **After updating,** restart the head unit once: Android Auto on 2.4 GHz Wi-Fi needs it.
+- **The main menu** shows no "Action Needed" line about map acceleration.
+- **FullView, Comfort Wings and the small stock map** move smoothly and never pause. Judge whether the softer picture at a standstill is acceptable.
+- **Comfort Wings:** the window fits the gauges. If its edges run over the panels, try the other gauge type.
+- **Waze turn cards & ETA** still appear, and stop after switching the setting off.
+- **Yanosik, if you use it:** alerts appear within about a second, and Waze can't be switched on at the same time.
+- **EX FACTORY distance** on the Efficiency card matches the car's.
+- **Album art** stays on after a song change, and shows the right song's art when you skip quickly.
+
+### Package versions in v0.9.40
+
+- `id7_cockpit_plus`: **0.9.40**
+- `cluster-render`: **2.11.0**
+- `waze-on-cluster`: **2.21.1**
+- `robertn_waze_cluster`: **0.11.4**
+- `cockpit-fullview`: **1.1.3**
+
 ## v0.9.39
 
 ### FullView map

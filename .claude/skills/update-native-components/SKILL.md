@@ -60,7 +60,7 @@ A clean apply only proves the text matched. Read upstream's diff of every file t
 - **What the app reads.**
   - `nav_tracker.js` and `overlay_renderer.js` read `/run/waze-on-cluster/status.json` and `/run/cluster-render/status.txt`.
   - `overlay_renderer.js` talks to cluster-render's socket through the vendored `cluster_render_client.js` (`vendor/cauliflowermossgrape-idrive7-apps/apps/redline/`), and reads the `.conf` files and fonts in `/var/opt/cluster-render`.
-  - `waze_nav.js` reads `waze_nav.json`, which the patched-in extractor writes.
+  - `waze_nav.js` reads `waze_nav.json` and `yanosik_tracker.js` reads `yanosik_alert.json`, which the patched-in extractor writes. `vision_settings.js` writes `/dev/shm/cockpit-vision-mode`, which picks the reader.
 
   A removed or renamed field or file, or a change in `native/cluster-render/PROTOCOL.md`, needs a matching change in the app. A new optional field needs none.
 - **Config keys and defaults.** The patch sets `tex_size`, `idle_ms` and `stall_ms` in `waze-on-cluster.conf`, and adds the `waze_nav*` keys there and in `keys.cpp`. Check that upstream still has these keys and still reads that file. (waze-on-cluster no longer reads `waze-on-cluster.local.conf` at all, see `kUnreadLocalConf`: that is why `cockpit-fullview`'s pod settings do nothing on the open-source version.)
@@ -72,7 +72,7 @@ A clean apply only proves the text matched. Read upstream's diff of every file t
 
 ## 4. Move the pins and bump the versions
 
-Cockpit+ publishes these packages in its own version series (cluster-render and waze-on-cluster 2.9.x, robertn_waze_cluster 0.6.x), so MGU Store keeps offering them as updates to cars that installed an older fork. So:
+Cockpit+ publishes these packages in its own version series (cluster-render 2.11.x, waze-on-cluster 2.21.x, robertn_waze_cluster 0.11.x: upstream's minor under a 2 for the first two), so MGU Store keeps offering them as updates to cars that installed an older fork. So:
 
 - never adopt upstream's numbers, and never go down;
 - a package's content is upstream's source plus the patch, so raise its patch number when either changed for it, and leave it when neither did;

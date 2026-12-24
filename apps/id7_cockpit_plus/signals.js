@@ -17,6 +17,8 @@ const { DidReader } = require('./kit/dids');
 const { decodeCarUnits, resolveUnits } = require('./units');
 const { NavTracker } = require('./nav_tracker');
 const { MediaTracker } = require('./media_tracker');
+const { YanosikTracker } = require('./yanosik_tracker');
+const { reconcileVisionSettings } = require('./vision_settings');
 
 const IPC_STALE_MS = 3000;
 const IPC_DIR_DEFAULT = '/dev/shm/cluster-info';
@@ -1088,7 +1090,7 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
             ? unitsObj.averageConsumptionElectric
             : unitsObj.electricConsumption;
         const isMiles = unitsObj.tachoDigital === 2 || unitsObj.tachoDigital === 'MILES';
-        const distScale = isMiles ? (0.1 * 1.609344) : 0.1;
+        const scaleDist = (raw) => isMiles ? ((raw / 10) * 1.609344) : (raw / 10);
 
         const parseEntry = (entry) => {
             if (!entry || typeof entry !== 'object') return null;
@@ -1203,22 +1205,22 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
         let edriveDistKm = null;
         if (typeof entry.counterDistanceEDrive === 'number' && isFinite(entry.counterDistanceEDrive) &&
             entry.counterDistanceEDrive >= 0 && entry.counterDistanceEDrive < 0xFFFFFFF0) {
-            edriveDistKm = entry.counterDistanceEDrive * distScale;
+            edriveDistKm = scaleDist(entry.counterDistanceEDrive);
         }
         let tripDistKm = null;
         if (typeof entry.counterDistance === 'number' && isFinite(entry.counterDistance) &&
             entry.counterDistance >= 0 && entry.counterDistance < 0xFFFFFFF0) {
-            tripDistKm = entry.counterDistance * distScale;
+            tripDistKm = scaleDist(entry.counterDistance);
         }
         let coastingDistKm = null;
         if (typeof entry.counterDistanceCoasting === 'number' && isFinite(entry.counterDistanceCoasting) &&
             entry.counterDistanceCoasting >= 0 && entry.counterDistanceCoasting < 0xFFFFFFF0) {
-            coastingDistKm = entry.counterDistanceCoasting * distScale;
+            coastingDistKm = scaleDist(entry.counterDistanceCoasting);
         }
         let avgSpeedKmh = null;
         if (typeof entry.speedAverage === 'number' && isFinite(entry.speedAverage) &&
             entry.speedAverage > 0 && entry.speedAverage < 65530) {
-            avgSpeedKmh = entry.speedAverage * distScale;
+            avgSpeedKmh = scaleDist(entry.speedAverage);
         }
         let tripMinutes = null;
         const durObj = (entry.drivingTime && typeof entry.drivingTime === 'object')
@@ -1231,6 +1233,15 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
                 tripMinutes = dh * 60 + dm;
             }
         }
+        const ltEntryObj = findByCode(5) || findByCode(6);
+        const ltRaw = (ltEntryObj && ltEntryObj.entry &&
+            typeof ltEntryObj.entry.counterDistance === 'number' &&
+            isFinite(ltEntryObj.entry.counterDistance) &&
+            ltEntryObj.entry.counterDistance >= 0 &&
+            ltEntryObj.entry.counterDistance < 0xFFFFFFF0)
+            ? ltEntryObj.entry.counterDistance : null;
+        const longtermDistKm = ltRaw !== null ? scaleDist(ltRaw) : null;
+        const longtermDistUnscaledKm = ltRaw !== null ? (ltRaw * (isMiles ? 1.609344 : 1)) : null;
         return {
             resetOption: labelMeta ? labelMeta.id : null,
             resetLabel: labelMeta ? labelMeta.label : '',
@@ -1240,6 +1251,8 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
             avgEvKmPerKwh: labelMeta ? pAvgEv : null,
             edriveDistKm,
             tripDistKm,
+            longtermDistKm,
+            longtermDistUnscaledKm,
             coastingDistKm,
             avgSpeedKmh,
             tripMinutes,
@@ -1268,6 +1281,8 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
             avgEvKmPerKwh: bcEvToKmPerKwh(rawE, v.electricUnit, null, true, fbEvKind),
             edriveDistKm: null,
             tripDistKm: null,
+            longtermDistKm: null,
+            longtermDistUnscaledKm: null,
             coastingDistKm: null,
             avgSpeedKmh: null,
             tripMinutes: null,
@@ -1935,7 +1950,11 @@ function scoreResetEntryMatch(entry, live) {
         typeof live.rawWayPassed === 'number' && isFinite(live.rawWayPassed)) {
         const cd = entry.counterDistance;
         const wp = live.rawWayPassed;
-        if (Math.abs(cd - wp) <= 1 || Math.abs(cd / 10 - wp) <= 1 || Math.abs(cd / 1000 - wp) <= 1) score += 1;
+        const matchesWp = (kmVal) => (
+            Math.abs(kmVal - wp) <= 1 ||
+            (kmVal >= 65536 && Math.abs((kmVal % 65536) - wp) <= 1)
+        );
+        if (matchesWp(cd) || matchesWp(cd / 10) || matchesWp(cd / 1000)) score += 1;
     }
     return score;
 }
@@ -1985,6 +2004,56 @@ function decodeResetLogicTripMode(v, live) {
     return null;
 }
 
+/**
+ * Resolve trip computer distance (km) from KombiIF.wayPassed (uint16), KombiIF.odoKm (uint24),
+ * and ResetLogic longterm counterDistance.
+ *
+ * KombiIF.statusBordcomputerTravelData.wayPassed is uint16 (0..65532 km valid; 65533..65535
+ * reserved sentinels). In EX FACTORY (longterm) mode on cars > 65535 km, KOMBI wraps
+ * wayPassed mod 65536 (~65k km too low) or sends a sentinel >= 65533; recover the full
+ * distance using odoKm / ResetLogic3 while keeping < 65533 modes (SINCE START / REFUEL) exact.
+ */
+function resolveTripDistKm(live) {
+    if (!live || typeof live !== 'object') return null;
+    const rawKombi = (typeof live.kombiWayPassedRaw === 'number' && isFinite(live.kombiWayPassedRaw) && live.kombiWayPassedRaw >= 0)
+        ? live.kombiWayPassedRaw : null;
+    const odoKm = (typeof live.odoKm === 'number' && isFinite(live.odoKm) && live.odoKm >= 0)
+        ? live.odoKm : null;
+
+    if (live.tripMode === 'longterm') {
+        if (odoKm !== null) {
+            const withinFactoryRange = (d) => d >= odoKm - 500 && d <= odoKm + 5;
+            if (rawKombi !== null && rawKombi < 65533) {
+                const k = Math.max(0, Math.round((odoKm - rawKombi) / 65536));
+                const unwrapped = rawKombi + k * 65536;
+                if (withinFactoryRange(unwrapped)) {
+                    return { km: unwrapped, wholeKm: true };
+                }
+            }
+            if (typeof live.bcLongtermDistKm === 'number' && isFinite(live.bcLongtermDistKm) &&
+                withinFactoryRange(live.bcLongtermDistKm)) {
+                return { km: live.bcLongtermDistKm, wholeKm: false };
+            }
+            if (typeof live.bcLongtermDistUnscaledKm === 'number' && isFinite(live.bcLongtermDistUnscaledKm) &&
+                withinFactoryRange(live.bcLongtermDistUnscaledKm)) {
+                return { km: live.bcLongtermDistUnscaledKm, wholeKm: true };
+            }
+            return { km: odoKm, wholeKm: true };
+        }
+        if (typeof live.bcLongtermDistKm === 'number' && isFinite(live.bcLongtermDistKm) && live.bcLongtermDistKm >= 0) {
+            return { km: live.bcLongtermDistKm, wholeKm: false };
+        }
+    }
+
+    if (rawKombi !== null) {
+        return { km: rawKombi >= 65533 ? 0 : rawKombi, wholeKm: true };
+    }
+    if (typeof live.tripDistKm === 'number' && isFinite(live.tripDistKm) && live.tripDistKm >= 0) {
+        return { km: live.tripDistKm, wholeKm: Math.abs(live.tripDistKm - Math.round(live.tripDistKm)) <= 0.001 };
+    }
+    return null;
+}
+
 class SignalHub {
     constructor(ctx, opts) {
         this.ctx = ctx;
@@ -1992,16 +2061,19 @@ class SignalHub {
         this.opts = opts || {};
         this.ipcDir = this.opts.ipcDir || process.env.CLUSTER_INFO_DIR || IPC_DIR_DEFAULT;
         this.edriveWantedPath = this.opts.edriveWantedPath || process.env.EDRIVE_WANTED_PATH || EDRIVE_WANTED_DEFAULT;
-        // Read by waze-on-cluster's Waze extractor (native/waze_nav): 0 while nothing of Cockpit+ shows its readings
-        this.wazeWantedPath = this.opts.wazeWantedPath || process.env.COCKPIT_WAZE_NAV_PATH ||
-            (fs.existsSync('/dev/shm') ? '/dev/shm/cockpit-waze-nav' : '/tmp/cockpit-waze-nav');
-        this._wazeWantedWritten = null;
         this.edriveSharedPath = this.opts.edriveSharedPath || process.env.EDRIVE_SHARED_PATH || EDRIVE_SHARED_DEFAULT;
         this.probeLogPath = this.opts.probeLogPath || process.env.CLUSTER_METRICS_PROBE_LOG || PROBE_LOG_DEFAULT;
         this.demoGen = new DemoGenerator();
         this.guess = new GearGuess();
         this.fastKw = new FastKw();
         this.navTracker = new NavTracker(this.opts);
+        // Yanosik Alert_State_File sits next to waze-on-cluster's status.json (yanosik_alert.json);
+        // YANOSIK_ALERT_PATH or opts.yanosikAlertPath override it. Language comes from ./kit/i18n.
+        this.yanosikTracker = new YanosikTracker({
+            alertPath: this.opts.yanosikAlertPath,
+            wazeStatusPath: this.navTracker.wazeStatusPath,
+            log: this.log,
+        });
         this.mediaTracker = new MediaTracker();
         this.leadTracker = new LeadVehicleTracker();
         this.regenTracker = new RegenTracker();
@@ -2492,11 +2564,11 @@ class SignalHub {
             },
             statusBordcomputerTravelData: (v) => {
                 if (!v || typeof v !== 'object') return;
-                // KombiIF.statusBordcomputerTravelData.wayPassed is always in km (never display miles)
+                // KombiIF.statusBordcomputerTravelData.wayPassed is always in km (never display miles).
+                // Note: wayPassed is uint16 (max 65535; 65533..65535 are sentinels), so distances
+                // > 65535 km (such as EX FACTORY) wrap mod 65536 and are unwrapped in resolveTripDistKm().
                 if (typeof v.wayPassed === 'number' && isFinite(v.wayPassed) && v.wayPassed >= 0) {
-                    // KOMBI uses the top uint16 values as unavailable/uninitialized sentinels.
-                    // In particular, 65533 can appear before the engine starts; don't display it
-                    // as a real trip distance. Present an empty trip as 0 km instead.
+                    this.live.kombiWayPassedRaw = v.wayPassed;
                     const wayPassed = v.wayPassed >= 65533 ? 0 : v.wayPassed;
                     this.live.rawWayPassed = wayPassed;
                     this.live.tripDistKm = wayPassed;
@@ -2761,6 +2833,11 @@ class SignalHub {
         );
         const wantNav = (enabled && (wantHud || wantClusterNav)) || forceAll;
 
+        // The Yanosik bar is drawn on the panel and in Pure Stock's map slot, its text on the HUD.
+        const vision = reconcileVisionSettings(s);
+        const wantYanosik = vision.yanosikEnabled &&
+            (wantPanel || (wantCluster && nativeMap) || (wantHud && s.hudYanosik !== false) || forceAll);
+
         const crMode = s.cornerRightDisplay || 'oil';
         const clMode = s.cornerLeftDisplay || 'cool_only';
         const smartAlerts = s.smartAlerts !== false;
@@ -2795,13 +2872,14 @@ class SignalHub {
             gbxUds: (enabled && (smartAlerts || (wantPanel && Boolean(s.widgetTpms)) || (wantCluster && (clMode === 'oil_gbx' || crMode === 'gbx')))) || forceAll,
             iatUds: (enabled && wantCluster && (crMode === 'iat' || crMode === 'auto')) || forceAll,
             fuelUds: wantFuel,
+            // The two centre-screen readers in waze-on-cluster (main.js writes the vision mode from these)
+            waze: wantNav && vision.wazeEnabled,
+            yanosik: wantYanosik,
         };
         // A stale fuel rate must not stand in for a live one once its reads stop.
         if (!wantFuel) this.live.dmeFuelLh = undefined;
 
         if (!this._started || this.stopped) return this._demand;
-
-        this._syncWazeWanted(wantNav && s.wazeTurnEta !== false);
 
         const markReal = () => { this.lastRealSignalT = Date.now(); };
 
@@ -2817,6 +2895,14 @@ class SignalHub {
                 // bmw-apps' trip-mode decoder: the period label when the selection below is not confirmed
                 this.live._lastResetLogicRaw = v;
                 const rm = decodeResetLogicTripMode(v, this.live);
+                if (rm && this.live.tripMode && rm !== this.live.tripMode) {
+                    // Another period selected: without its own figures the previous period's must not stay
+                    this.live.bcEdriveKm = undefined;
+                    this.live.bcTripDistKm = undefined;
+                    this.live.bcCoastingKm = undefined;
+                    this.live.rlAvgSpeedKmh = undefined;
+                    this.live.rlTripMinutes = undefined;
+                }
                 if (rm) this.live.tripMode = rm;
             }
             const dec = decodeResetLogicData(v, this.resolvedUnits(), {
@@ -2838,6 +2924,8 @@ class SignalHub {
             this.live.rlAvgEvKmPerKwh = dec.avgEvKmPerKwh !== null ? dec.avgEvKmPerKwh : undefined;
             if (dec.edriveDistKm !== null) this.live.bcEdriveKm = dec.edriveDistKm;
             if (dec.tripDistKm !== null) this.live.bcTripDistKm = dec.tripDistKm;
+            if (dec.longtermDistKm !== null) this.live.bcLongtermDistKm = dec.longtermDistKm;
+            if (dec.longtermDistUnscaledKm !== null) this.live.bcLongtermDistUnscaledKm = dec.longtermDistUnscaledKm;
             if (dec.coastingDistKm !== null) this.live.bcCoastingKm = dec.coastingDistKm;
             if (dec.avgSpeedKmh !== null) this.live.rlAvgSpeedKmh = dec.avgSpeedKmh;
             if (dec.tripMinutes !== null) this.live.rlTripMinutes = dec.tripMinutes;
@@ -2972,19 +3060,9 @@ class SignalHub {
         return this._demand;
     }
 
-    /**
-     * Tells waze-on-cluster's Waze extractor whether Cockpit+ shows its readings: with 0 it stops its
-     * centre-screen grab and the OCR (native/waze_nav WazeNavExtractor). Written on change only.
-     */
-    _syncWazeWanted(want) {
-        const v = want ? '1' : '0';
-        if (this._wazeWantedWritten === v || !this.wazeWantedPath) return;
-        this._wazeWantedWritten = v;
-        try {
-            const tmp = this.wazeWantedPath + '.tmp';
-            fs.writeFileSync(tmp, v + '\n', 'utf8');
-            fs.renameSync(tmp, this.wazeWantedPath);
-        } catch (e) { /* no tmpfs: the extractor keeps its default (on) */ }
+    /** The demand flags of the last syncDemand(). */
+    demand() {
+        return this._demand;
     }
 
     activeWatchers() {
@@ -3715,20 +3793,22 @@ class SignalHub {
     }
 
     tripDistanceForDisplay(now) {
-        const rawKm = this.live.tripDistKm;
-        if (typeof rawKm !== 'number' || !isFinite(rawKm) || rawKm < 0) return null;
+        const resolved = resolveTripDistKm(this.live);
+        if (!resolved) return null;
+        const rawKm = resolved.km;
+        const mode = this.live.tripMode || '';
 
         // Keep BMW's native 100 m precision when it is available. When KombiIF publishes
         // whole kilometres, use that value as the entire-kilometre base and estimate only
         // the fractional 100 m digit from speed. Never let interpolation advance the base.
-        if (Math.abs(rawKm * 10 - Math.round(rawKm * 10)) > 0.001) {
+        if (!resolved.wholeKm) {
             this._tripDistanceEstimate = null;
             return rawKm;
         }
 
         let estimate = this._tripDistanceEstimate;
-        if (!estimate || rawKm < estimate.rawKm) {
-            this._tripDistanceEstimate = { rawKm, fractionKm: 0, updatedAt: now };
+        if (!estimate || estimate.mode !== mode || rawKm < estimate.rawKm) {
+            this._tripDistanceEstimate = { mode, rawKm, fractionKm: 0, updatedAt: now };
             return rawKm;
         }
 
@@ -3792,6 +3872,9 @@ class SignalHub {
             d.callRinging = callRinging;
             d.callEndedAt = callEndedAt;
             d.callHoldActive = callHoldActive;
+            // Demo telemetry has no Yanosik source; the Alert_Bar stays hidden.
+            d.yanosikAlert = null;
+            d.yanosikDiag = this._demandExtra.diagVisible ? this.yanosikTracker.diagnostics(now) : null;
             return d;
         }
 
@@ -3843,6 +3926,9 @@ class SignalHub {
         });
         const navRouteActive = hudNav.routeActive;
         const navHasLanes = hudNav.hasLanes;
+        // Off or shown nowhere (syncDemand): the tracker resets once and skips the file.
+        const yanosikAlert = this.yanosikTracker.snapshot(Date.now(), now, speedKmh, this._demand.yanosik === true);
+        const yanosikDiag = this._demandExtra.diagVisible ? this.yanosikTracker.diagnostics(now) : null;
         const charging = computeChargingState(this.chargingRaw, {
             speedKmh,
             rpm: l.rpm !== undefined ? l.rpm : 0,
@@ -3946,6 +4032,8 @@ class SignalHub {
             hudNav,
             navRouteActive,
             navHasLanes,
+            yanosikAlert,
+            yanosikDiag,
             media: this.mediaTracker.snapshot(now, false),
             charging,
             localClockOffsetMin,
@@ -4018,7 +4106,7 @@ class SignalHub {
 module.exports = {
     SignalHub, GearGuess, FastKw, DemoGenerator, LeadVehicleTracker, RegenTracker,
     decodeStatusBattery2, decodeCabinTemp, decodeCallState,
-    normalizeResetOption, decodeResetLogicTripMode, tripModeResetLabel,
+    normalizeResetOption, decodeResetLogicTripMode, tripModeResetLabel, resolveTripDistKm,
     createHvacState, feedHvacClimate2, feedHvacClimateMaster, resolveHvacMode,
     calcCarClockOffsetMin, calcFullLocalDateOffsetMin, calcAutoTimeOffsetMin, calcKombiShowTimeOffsetMin, parseHmiTimeZoneOffsetMin,
     computeFrictionBrake, computeChargingState, computeIceBatteryCharge, decodeIceStartReason,

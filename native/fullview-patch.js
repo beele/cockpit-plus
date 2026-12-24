@@ -19,14 +19,14 @@ const path = require('path');
 // Published package versions stay in Cockpit+'s own upgrade stream. The source
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
-  clusterRender: '2.9.14',   // upstream cluster-render 0.9.11 (+ bmw-apps' Comfort Wings mask, mask_mode 3, upload_burst_ms 100)
-  wazeOnCluster: '2.9.14',   // upstream waze-on-cluster 0.16.9 (+ pan_blocks 1, Waze extractor off the map loop, cockpit-waze-nav)
-  robertnWazeApp: '0.7.3'    // upstream robertn_waze_cluster 0.7.2 (above Hyperionism's 0.7.1)
+  clusterRender: '2.11.0',   // upstream cluster-render 0.11.0 (+ bmw-apps' Comfort Wings masks, mask_mode 3 and 4, upload_burst_ms 100)
+  wazeOnCluster: '2.21.1',   // upstream waze-on-cluster 0.21.1 (+ pan_blocks 1, Waze/Yanosik extractor off the map loop, cockpit-vision-mode)
+  robertnWazeApp: '0.11.4'   // upstream robertn_waze_cluster 0.11.3 (above upstream's own number, which Hyperionism uses)
 };
 
 const UPSTREAM_PINS = {
   idriveAppsRepo: 'robertnisipeanu/idrive-apps',
-  idriveAppsCommit: 'f726a238ff0fd5933f6be4c9b9d73b533b4a7c73'    // release: cluster-render@0.9.11 (waze-on-cluster@0.16.9, robertn_waze_cluster@0.7.2)
+  idriveAppsCommit: '1c96bd5ed9ee2f55806612e514f4111ed0dfbaf3'    // release: waze-on-cluster@0.21.1 (cluster-render@0.11.0, robertn_waze_cluster@0.11.3)
 };
 
 function replaceExactOrThrow(text, target, replacement, label) {
@@ -80,27 +80,40 @@ function patchMapGeometry(crDir) {
 //   - speed pocket: rounded box x=380..677, y=316..420 left of center, so the stock
 //     digital speed and its "km/h" (drawn by KOMBI below slot 0x203) are never covered;
 //     edges fitted to a photo of the hosted map
-//   - edge fade: mask_feather px (the app sends 50) inward from the whole outline,
+//   - edge fade: mask_feather px (the app sends 75) inward from the whole outline,
 //     pocket included, so the outline itself stays fully transparent; mask_feather
 //     0 or 1 keeps a crisp 2.5px antialiased edge
 // Hosts are told the revision through the
-// hello key host_mask_wings so the app never sends mode 3 to an older binary, whose
-// shader would draw the soft Center mask instead.
-const COMFORT_WINGS_MASK_REVISION = 2;
+// hello key host_mask_wings so the app never sends modes 3 or 4 to an older binary, whose
+// shader would draw the wrong mask shape instead.
+const COMFORT_WINGS_MASK_REVISION = 3;
 const COMFORT_WINGS_MASK_GLSL = [
   '        } else {',
   '            float dWy = wy - 345.0;',
-  '            float sSlope = dWy < 0.0 ? 0.764 : 0.425;',
-  '            float qWy = sqrt(dWy * dWy + 1600.0);',
-  '            float sideW = 446.0 - sSlope * (qWy - 40.0);',
-  '            float sideSlope = sSlope * dWy / qWy;',
-  '            float sd = (ax - sideW) / sqrt(1.0 + sideSlope * sideSlope);',
-  '            float sdCh = (ax - 202.0 - 5.2 * (wy - 112.0)) * 0.18886;',
-  '            sd = -smin_m(-sd, -sdCh, 4.0);',
+  '            float sd;',
+  '            if (u_mask.x < 3.5) {',
+  '                float sSlope = dWy < 0.0 ? 0.764 : 0.425;',
+  '                float qWy = sqrt(dWy * dWy + 1600.0);',
+  '                float sideW = 446.0 - sSlope * (qWy - 40.0);',
+  '                float sideSlope = sSlope * dWy / qWy;',
+  '                sd = (ax - sideW) / sqrt(1.0 + sideSlope * sideSlope);',
+  '                float sdCh = (ax - 202.0 - 5.2 * (wy - 112.0)) * 0.18886;',
+  '                sd = -smin_m(-sd, -sdCh, 4.0);',
+  '            } else {',
+  '                float sSlope = dWy < 0.0 ? 0.79 : 0.435;',
+  '                float qWy = sqrt(dWy * dWy + 4225.0);',
+  '                float sideW = 544.0 - sSlope * (qWy - 65.0);',
+  '                float sideSlope = sSlope * dWy / qWy;',
+  '                sd = (ax - sideW) / sqrt(1.0 + sideSlope * sideSlope);',
+  '                float sdCh = (ax - 320.0 - 4.5 * (wy - 112.0)) * 0.21693;',
+  '                sd = -smin_m(-sd, -sdCh, 8.0);',
+  '            }',
   '            sd = -smin_m(-sd, -(112.0 - wy), 10.0);',
   '            sd = -smin_m(-sd, -(wy - 608.0), 30.0);',
   '            if (wx < 960.0) {',
-  '                vec2 pq = abs(vec2(wx - 528.5, wy - 368.0)) - vec2(120.5, 24.0);',
+  '                vec2 pq = u_mask.x < 3.5',
+  '                    ? abs(vec2(wx - 528.5, wy - 368.0)) - vec2(120.5, 24.0)',
+  '                    : abs(vec2(wx - 468.0, wy - 354.0)) - vec2(128.0, 26.0);',
   '                float box = length(max(pq, 0.0)) + min(max(pq.x, pq.y), 0.0) - 28.0;',
   '                sd = -smin_m(-sd, box, 24.0);',
   '            }',
@@ -185,7 +198,7 @@ const MASK_VIDEO_SHADERS_CPP = [
   '    gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), u_opacity * ma);',
   '})";',
   '',
-  'const char *const kMaskBlockFragmentShader = R"(#version 100',
+  'static const char *const kMaskBlockHeader = R"(#version 100',
   'precision highp float;',
   'uniform sampler2D u_image;',
   'uniform vec2 u_size;',
@@ -205,13 +218,17 @@ const MASK_VIDEO_SHADERS_CPP = [
   '    float b = mod(v, 32.0);',
   '    return vec3(r / 31.0, g / 63.0, b / 31.0);',
   '}',
-  'void main() {',
+  ')";',
+  '',
+  'static const char *const kMaskBlockBody = R"(void main() {',
   '    vec2 p = clamp(floor(v_uv * u_size), vec2(0.0), u_size - 1.0);',
-  '    vec2 blk = floor(p / 4.0);',
+  '    vec2 blk = floor(p * 0.25);',
   '    vec2 q = p - blk * 4.0;',
-  '    vec2 tex = vec2(u_size.x * 0.5, u_size.y * 0.25);',
-  '    vec4 e = texture2D(u_image, vec2(blk.x * 2.0 + 0.5, blk.y + 0.5) / tex);',
-  '    vec4 s = texture2D(u_image, vec2(blk.x * 2.0 + 1.5, blk.y + 0.5) / tex);',
+  '    vec2 inv_tex = vec2(2.0, 4.0) / u_size;',
+  '    blk = map_block(blk);',
+  '    float ty = (blk.y + 0.5) * inv_tex.y;',
+  '    vec4 e = texture2D(u_image, vec2((blk.x * 2.0 + 0.5) * inv_tex.x, ty));',
+  '    vec4 s = texture2D(u_image, vec2((blk.x * 2.0 + 1.5) * inv_tex.x, ty));',
   '    vec3 c0 = rgb565(byte_of(e.r), byte_of(e.g));',
   '    vec3 c1 = rgb565(byte_of(e.b), byte_of(e.a));',
   '    float row = byte_of(q.y < 1.0 ? s.r : q.y < 2.0 ? s.g : q.y < 3.0 ? s.b : s.a);',
@@ -274,6 +291,11 @@ const MASK_VIDEO_SHADERS_CPP = [
   '    }',
   '    gl_FragColor = vec4(c, u_opacity * ma);',
   '})";',
+  '',
+  'std::string mask_block_shader(bool indexed)',
+  '{',
+  '    return std::string(kMaskBlockHeader) + (indexed ? crk::kMapLookup : "vec2 map_block(vec2 b) { return b; }\\n") + kMaskBlockBody;',
+  '}',
   ''
 ].join('\n');
 
@@ -315,12 +337,10 @@ function patchHostVideoMask(crDir) {
       ].join('\n'),
       'src/video_layer.h VideoEdge'
     );
-    // cluster-render 0.9.7 replaced kEdgeBlockFragmentShader with edge_block_shader(indexed): anchor on
-    // the atlas declaration both shapes have.
     vlH = replaceExactOrThrow(
       vlH,
-      'extern const char *const kEdgeAtlasFragmentShader;\n',
-      'extern const char *const kEdgeAtlasFragmentShader;\nextern const char *const kMaskAtlasFragmentShader;\nextern const char *const kMaskBlockFragmentShader;\n',
+      'extern const char *const kEdgeAtlasFragmentShader;\nstd::string edge_block_shader(bool indexed);',
+      'extern const char *const kEdgeAtlasFragmentShader;\nstd::string edge_block_shader(bool indexed);\nextern const char *const kMaskAtlasFragmentShader;\nstd::string mask_block_shader(bool indexed);',
       'src/video_layer.h mask shader decls'
     );
     vlH = replaceExactOrThrow(
@@ -354,12 +374,6 @@ function patchHostVideoMask(crDir) {
       'if (g_ && s.drawn && opaque_ && s.opacity * s.fade >= 1.0f && !s.turned && !edge_.has_mask())',
       'src/video_layer.cpp occlude'
     );
-    // From cluster-render 0.9.7 a 1088x480 map with packed blocks can use the indexed ("dictionary")
-    // block shader. The mask shaders read direct blocks only, so a dictionary layer is never masked
-    // (here and in Compositor::arrange): it keeps upstream's own path.
-    const dict = vlCpp.indexOf('dictionary_') !== -1;
-    const notDict = dict ? ' && !dictionary_' : '';
-    const indexedLine = '           (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&';
     vlCpp = replaceExactOrThrow(
       vlCpp,
       [
@@ -376,8 +390,8 @@ function patchHostVideoMask(crDir) {
         '{',
         '    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;',
         '    block_quad_ = g->quad(block_effect_, drawn_params().rect);',
-        '    return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&'
-      ].concat(dict ? [indexedLine] : []).concat([
+        '    return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&',
+        '           (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&',
         '           g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&',
         '           g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);',
         '}',
@@ -402,13 +416,13 @@ function patchHostVideoMask(crDir) {
         '    }',
         '    return true;',
         '}'
-      ]).join('\n'),
+      ].join('\n'),
       [
         'bool VideoLayer::make_atlas_quads(Graph *g)',
         '{',
         '    const Rect r = drawn_params().rect;',
         '    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;',
-        '    const bool masked = edge_.has_mask()' + notDict + ' && mask_fx_[0] && (!p_.pan_blocks || mask_fx_[1]);',
+        '    const bool masked = edge_.has_mask() && mask_fx_[0] && (!p_.pan_blocks || mask_fx_[1]);',
         '    atlas_quad_ = g->quad(masked ? mask_fx_[0] : atlas_effect_, r);',
         '    bool ok = atlas_quad_ && g->turn(atlas_quad_, drawn_params().turn()) && g->texture(atlas_quad_, "u_image", atlas_buf_) &&',
         '              g->uniform(atlas_quad_, "u_size", size, 2) && g->uniform(atlas_quad_, "u_opacity", &zero, 1) &&',
@@ -426,10 +440,10 @@ function patchHostVideoMask(crDir) {
         '{',
         '    const Rect r = drawn_params().rect;',
         '    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;',
-        '    const bool masked = edge_.has_mask()' + notDict + ' && mask_fx_[0] && mask_fx_[1];',
+        '    const bool masked = edge_.has_mask() && mask_fx_[0] && mask_fx_[1];',
         '    block_quad_ = g->quad(masked ? mask_fx_[1] : block_effect_, r);',
-        '    bool ok = block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&'
-      ].concat(dict ? ['              (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&'] : []).concat([
+        '    bool ok = block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&',
+        '              (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&',
         '              g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&',
         '              g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);',
         '    if (ok && masked) {',
@@ -477,7 +491,7 @@ function patchHostVideoMask(crDir) {
         '    mask_fx_[0] = mask_atlas;',
         '    mask_fx_[1] = mask_block;',
         '    if (g_) {',
-        '        const bool want_mask = edge_.has_mask()' + notDict + ' && mask_fx_[0] && (!p_.pan_blocks || mask_fx_[1]);',
+        '        const bool want_mask = edge_.has_mask() && mask_fx_[0] && (!p_.pan_blocks || mask_fx_[1]);',
         '        if (want_mask != masked_quads_ && (atlas_quad_ || block_quad_)) {',
         '            if (atlas_quad_) {',
         '                g_->drop_quad(atlas_quad_);',
@@ -491,8 +505,8 @@ function patchHostVideoMask(crDir) {
         '                make_atlas_quads(g_);',
         '            if (p_.pan_blocks && block_buf_[0]) {',
         '                make_block_quads(g_);',
-        '                if (block_quad_ && block_bank_)',
-        '                    g_->texture(block_quad_, "u_image", block_buf_[block_bank_]);',
+        '                if (block_quad_)',
+        '                    bank_quads(block_buf_[block_bank_]);',
         '            }',
         '            show_quads(blocks_shown_);',
         '            set_opacity();',
@@ -504,7 +518,7 @@ function patchHostVideoMask(crDir) {
         '    }',
         '    return true;',
         '}'
-      ]).join('\n'),
+      ].join('\n'),
       'src/video_layer.cpp quads/set_edge'
     );
     vlCpp = replaceExactOrThrow(
@@ -522,14 +536,14 @@ function patchHostVideoMask(crDir) {
     fs.writeFileSync(vlCppPath, vlCpp, 'utf8');
   }
 
-  // 3. src/compositor.h: lazy mask_fx_[2] & mask_effects() declaration
+  // 3. src/compositor.h: lazy mask_fx_[3] & mask_effects() declaration
   const compHPath = path.join(crDir, 'src', 'compositor.h');
   let compH = fs.readFileSync(compHPath, 'utf8');
   if (compH.indexOf('mask_effects()') === -1) {
     compH = replaceExactOrThrow(
       compH,
-      '    bool edge_tried_ = false;\n    bool edge_effects();',
-      '    bool edge_tried_ = false;\n    bool edge_effects();\n    int mask_fx_[2] = {0, 0};\n    bool mask_tried_ = false;\n    bool mask_effects();',
+      '    int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */\n    bool edge_tried_ = false;\n    bool edge_effects();',
+      '    int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */\n    bool edge_tried_ = false;\n    bool edge_effects();\n    int mask_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */\n    bool mask_tried_ = false;\n    bool mask_effects();',
       'src/compositor.h mask_effects'
     );
     fs.writeFileSync(compHPath, compH, 'utf8');
@@ -559,54 +573,35 @@ function patchHostVideoMask(crDir) {
         '        std::string why;',
         '        if (!(mask_fx_[0] = gpu_->effect(kQuadVertexShader, kMaskAtlasFragmentShader, &why)))',
         '            log_warn("compositor: no mask for hosts: %s", why.c_str());',
-        '        else if (!(mask_fx_[1] = gpu_->effect(kQuadVertexShader, kMaskBlockFragmentShader, &why)))',
+        '        else if (!(mask_fx_[1] = gpu_->effect(kQuadVertexShader, mask_block_shader(false).c_str(), &why)))',
         '            log_warn("compositor: no mask for hosts\' packed videos: %s", why.c_str());',
+        '        else if (!(mask_fx_[2] = gpu_->effect(kQuadVertexShader, mask_block_shader(true).c_str(), &why)))',
+        '            log_warn("compositor: no mask for hosts\' indexed map videos: %s", why.c_str());',
         '    }',
-        '    return mask_fx_[0] != 0 && mask_fx_[1] != 0;',
+        '    return mask_fx_[0] != 0 && mask_fx_[1] != 0 && mask_fx_[2] != 0;',
         '}'
       ].join('\n'),
       'src/compositor.cpp mask_effects'
     );
-    const arrangeLegacy = [
-      '                if (ed.on() && !edge_effects())',
-      '                    ed = VideoEdge();',
-      '                if (static_cast<VideoLayer *>(e.layer.get())->set_edge(ed, edge_fx_[0], edge_fx_[1])) {'
-    ].join('\n');
-    if (comp.indexOf(arrangeLegacy) !== -1) {
-      comp = replaceExactOrThrow(
-        comp,
-        arrangeLegacy,
-        [
-          '                if (ed.on() && !edge_effects())',
-          '                    ed.top = ed.bottom = ed.fade = ed.dim = ed.blur = 0;',
-          '                if (ed.has_mask() && !mask_effects())',
-          '                    ed.mask_mode = 0;',
-          '                if (static_cast<VideoLayer *>(e.layer.get())->set_edge(ed, edge_fx_[0], edge_fx_[1], mask_fx_[0], mask_fx_[1])) {'
-        ].join('\n'),
-        'src/compositor.cpp arrange'
-      );
-    } else {
-      // cluster-render 0.9.7: a dictionary layer's edges use the indexed block effect (edge_fx_[2])
-      comp = replaceExactOrThrow(
-        comp,
-        [
-          '                if (ed.on() && !edge_effects())',
-          '                    ed = VideoEdge();',
-          '                auto *video = static_cast<VideoLayer *>(e.layer.get());',
-          '                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {'
-        ].join('\n'),
-        [
-          '                if (ed.on() && !edge_effects())',
-          '                    ed.top = ed.bottom = ed.fade = ed.dim = ed.blur = 0;',
-          '                auto *video = static_cast<VideoLayer *>(e.layer.get());',
-          '                /* COCKPIT mask: direct packed blocks only; a dictionary layer keeps upstream\'s path */',
-          '                if (ed.has_mask() && (video->dictionary() || !mask_effects()))',
-          '                    ed.mask_mode = 0;',
-          '                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1], mask_fx_[0], mask_fx_[1])) {'
-        ].join('\n'),
-        'src/compositor.cpp arrange'
-      );
-    }
+    comp = replaceExactOrThrow(
+      comp,
+      [
+        '                if (ed.on() && !edge_effects())',
+        '                    ed = VideoEdge();',
+        '                auto *video = static_cast<VideoLayer *>(e.layer.get());',
+        '                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {'
+      ].join('\n'),
+      [
+        '                if (ed.on() && !edge_effects())',
+        '                    ed.top = ed.bottom = ed.fade = ed.dim = ed.blur = 0;',
+        '                if (ed.has_mask() && !mask_effects())',
+        '                    ed.mask_mode = 0;',
+        '                auto *video = static_cast<VideoLayer *>(e.layer.get());',
+        '                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1],',
+        '                                    mask_fx_[0], mask_fx_[video->dictionary() ? 2 : 1])) {'
+      ].join('\n'),
+      'src/compositor.cpp arrange'
+    );
     comp = replaceExactOrThrow(
       comp,
       'if (!h.shown || !h.edge.on() || x0 < h.rect.x',
@@ -642,7 +637,7 @@ function patchHostVideoMask(crDir) {
       ].join('\n'),
       [
         '    static const char *const edge_keys[] = {"edge_top", "edge_bottom", "edge_fade", "edge_dim", "edge_blur", "mask_mode", "mask_feather"};',
-        '    static const double edge_max[] = {720, 720, 360, 4096, 32, 3, 160};',
+        '    static const double edge_max[] = {720, 720, 360, 4096, 32, 4, 160};',
         '    double ev[7] = {0, 0, 0, 0, 0, 0, 52};',
         '    for (size_t i = 0; i < 7; i++)'
       ].join('\n'),
@@ -758,15 +753,15 @@ function patchNativeMapZoom(wocDir) {
     mf = replaceExactOrThrow(
       mf,
       [
-        '        shape_.radius = cfg_.hud_round_corners ? (sh / 12 > 6 ? sh / 12 : 6) : 0;',
+        '        shape_.radius = cfg_.hud_round_corners ? (dh / 12 > 6 ? dh / 12 : 6) : 0;',
         '        shape_.black = cfg_.hud_black_background;',
         '    }'
       ].join('\n'),
       [
-        '        shape_.radius = cfg_.hud_round_corners ? (sh / 12 > 6 ? sh / 12 : 6) : 0;',
+        '        shape_.radius = cfg_.hud_round_corners ? (dh / 12 > 6 ? dh / 12 : 6) : 0;',
         '        shape_.black = cfg_.hud_black_background;',
         '    /* COCKPIT_NATIVE_MAP_ZOOM */',
-        '    } else if (cfg_.target == "map" && !cfg_.rect.set() && cfg_.video.w > sw && cfg_.video.h > sh && sw >= 64 && sh >= 32) {',
+        '    } else if (cfg_.target == "map" && !cfg_.rect.set() && !hosted() && !layout() && cfg_.video.w > sw && cfg_.video.h > sh && sw >= 64 && sh >= 32) {',
         '        native_zoom_pct_ = read_cockpit_native_zoom_pct();',
         '        const uint32_t raw_cw = (uint32_t)(((uint64_t)cfg_.video.w * 100u + native_zoom_pct_ / 2u) / native_zoom_pct_);',
         '        const uint32_t cw = std::min(cfg_.video.w, std::max(sw, raw_cw & ~3u));',
@@ -844,9 +839,7 @@ function patchWazeNavVision(wocDir) {
     return;
   }
 
-  // The anchors are the parts of these lines that both waze-on-cluster 0.15.x
-  // and 0.16.x have (0.16.0 added src/guidance_hook.cpp, guidance_hook_test and
-  // a header to route_box_test's prerequisites around them).
+  // The anchors are the parts of these lines that upstream releases have in common.
   let mk = fs.readFileSync(mkPath, 'utf8');
   if (mk.indexOf('waze_nav_vision.cpp') === -1) {
     mk = replaceExactOrThrow(
@@ -863,14 +856,13 @@ function patchWazeNavVision(wocDir) {
     );
     mk = replaceExactOrThrow(
       mk,
-      '\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp\n',
+      '$(eval $(call host_test,guidance_hook,test/guidance_hook_test.cpp src/guidance_hook.cpp src/route_box.cpp))',
       [
-        '\t$(CXX) $(CXXFLAGS) -Isrc -o $@ test/route_box_test.cpp src/route_box.cpp',
+        '$(eval $(call host_test,guidance_hook,test/guidance_hook_test.cpp src/guidance_hook.cpp src/route_box.cpp))',
         '',
         '$(BUILD)/host/waze_nav_vision_test: test/waze_nav_vision_test.cpp src/waze_nav_vision.cpp src/waze_nav_vision.h src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp src/card_font.h $(CR)/src/log.cpp',
         '\tmkdir -p $(@D)',
-        '\t$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/waze_nav_vision_test.cpp src/waze_nav_vision.cpp src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp $(CR)/src/log.cpp -lpthread',
-        ''
+        '\t$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/waze_nav_vision_test.cpp src/waze_nav_vision.cpp src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp $(CR)/src/log.cpp -lpthread'
       ].join('\n'),
       'waze-on-cluster/Makefile waze_nav_vision_test target'
     );
@@ -886,9 +878,20 @@ function patchWazeNavVision(wocDir) {
         '    cfg->define("guidance", "1");',
         '    cfg->define("waze_nav", "1");',
         '    cfg->define("waze_nav_fps", "4");',
-        '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");'
+        '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");',
+        // Vision mode control file written by Cockpit+ (waze | yanosik | yanosik_paused | off).
+        '    cfg->define("vision_mode_path", "/dev/shm/cockpit-vision-mode");'
       ].join('\n'),
       'waze-on-cluster/src/keys.cpp define_keys'
+    );
+    fs.writeFileSync(keysPath, keys, 'utf8');
+  } else if (keys.indexOf('"vision_mode_path"') === -1) {
+    // Tree patched before the Yanosik vision mode existed.
+    keys = replaceExactOrThrow(
+      keys,
+      '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");',
+      '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");\n    cfg->define("vision_mode_path", "/dev/shm/cockpit-vision-mode");',
+      'waze-on-cluster/src/keys.cpp vision_mode_path'
     );
     fs.writeFileSync(keysPath, keys, 'utf8');
   }
@@ -897,8 +900,13 @@ function patchWazeNavVision(wocDir) {
     let conf = fs.readFileSync(confPath, 'utf8');
     if (!/^\s*waze_nav\s*=/m.test(conf)) {
       conf = conf.trimEnd() + '\n\n# --- Waze visual Turn Card & ETA extraction for Cockpit+ ---\nwaze_nav = 1\nwaze_nav_fps = 4\nwaze_templates_dir = /var/opt/waze-on-cluster/hud-templates\n';
-      fs.writeFileSync(confPath, conf, 'utf8');
     }
+    if (!/^\s*vision_mode_path\s*=/m.test(conf)) {
+      // Cockpit+ writes waze | yanosik | yanosik_paused | off here; missing file, unknown word,
+      // or a file not refreshed for over 10 s = off.
+      conf = conf.trimEnd() + '\n# Vision mode file written by Cockpit+ (waze | yanosik | yanosik_paused | off; missing/unknown,\n# or not refreshed for over 10 s = off)\nvision_mode_path = /dev/shm/cockpit-vision-mode\n';
+    }
+    if (conf !== fs.readFileSync(confPath, 'utf8')) fs.writeFileSync(confPath, conf, 'utf8');
   }
 
   let main = fs.readFileSync(mainPath, 'utf8');
@@ -909,10 +917,14 @@ function patchWazeNavVision(wocDir) {
       '#include "turn_card_setting.h"\n#include "waze_nav_vision.h"',
       'waze-on-cluster/src/main.cpp include'
     );
+    // 0.19.0 added guiding: Server's tick() is the only one with it
+    const serverTick = main.includes('    void tick(int64_t now, bool guiding)')
+      ? '    void tick(int64_t now, bool guiding)'
+      : '    void tick(int64_t now)';
     main = replaceExactOrThrow(
       main,
-      '    void tick(int64_t now)',
-      '    bool someip_active() const { return choice_.shown().kind != Maneuver::None; }\n\n    void tick(int64_t now)',
+      serverTick,
+      '    bool someip_active() const { return choice_.shown().kind != Maneuver::None; }\n\n' + serverTick,
       'waze-on-cluster/src/main.cpp Server::someip_active'
     );
     // 0.16.6 appended {"map_updates", 0, 1} after it: anchor on the entry both shapes have
@@ -929,37 +941,27 @@ function patchWazeNavVision(wocDir) {
         '    bool map_aa = false;   /* the map is Android Auto\'s, as far as can be told */',
         '    WazeNavExtractor waze_nav(cfg.num("waze_nav") == 1, (int)cfg.num("waze_nav_fps"), cfg.str("waze_templates_dir"));',
         '    std::string last_waze_nav_json;',
-        '    int64_t last_waze_nav_write = -1;'
+        '    int64_t last_waze_nav_write = -1;',
+        '    /* Yanosik popup reader (vision mode "yanosik"): shares waze_nav\'s grabber and templates. */',
+        '    YanosikReader yanosik(&waze_nav.grab(), &waze_nav.templates());',
+        '    std::string vision_mode = "off";    /* waze | yanosik | yanosik_paused | off */',
+        '    int64_t last_vision_mode_read = -1;',
+        '    std::string last_yanosik_key;',
+        '    int64_t last_yanosik_write = -1;'
       ].join('\n'),
       'waze-on-cluster/src/main.cpp WazeNavExtractor init'
     );
     main = replaceExactOrThrow(
       main,
+      '        if (producer.take(&frame, &id, &same, &part, &frame_w, &frame_h, &hud_part)) {',
       [
-        '        if (producer.take(&frame, &id, &same, &part)) {',
-        '            if (same)',
-        '                feed.repeat(id, now);',
-        '            else if (part.set())',
-        '                feed.offer_part(&frame, id, part, now);',
-        '            else',
-        '                feed.offer(&frame, id, now);',
-        '        }'
-      ].join('\n'),
-      [
-        '        if (producer.take(&frame, &id, &same, &part)) {',
+        '        if (producer.take(&frame, &id, &same, &part, &frame_w, &frame_h, &hud_part)) {',
         '            if (!same) {',
-        '                const uint32_t fw = part.set() ? part.dw : vc.tex_width;',
-        '                const uint32_t fh = part.set() ? part.dh : vc.tex_height;',
+        '                const uint32_t fw = part.set() ? part.dw : (frame_w ? frame_w : vc.tex_width);',
+        '                const uint32_t fh = part.set() ? part.dh : (frame_h ? frame_h : vc.tex_height);',
         '                if (fw > 0 && fh > 0 && frame.size() >= (size_t)fw * (fh + fh / 2))',
         '                    waze_nav.update_cluster_frame(frame.data(), (int)fw, (int)fh, now);',
-        '            }',
-        '            if (same)',
-        '                feed.repeat(id, now);',
-        '            else if (part.set())',
-        '                feed.offer_part(&frame, id, part, now);',
-        '            else',
-        '                feed.offer(&frame, id, now);',
-        '        }'
+        '            }'
       ].join('\n'),
       'waze-on-cluster/src/main.cpp producer.take'
     );
@@ -976,7 +978,61 @@ function patchWazeNavVision(wocDir) {
       [
         '        producer.retry_sources(now);',
         '        const bool someip_guided = ' + someipGuidedExpr + ';',
-        '        waze_nav.tick(live, someip_guided, now);',
+        '        /* Vision mode from Cockpit+\'s control file, polled every 500 ms (switch within 1 s).',
+        '         * Cockpit+ rewrites the file at least every 2 s; missing file, unknown content, or one not',
+        '         * refreshed for over 10 s reads as off (no screen analysis without Cockpit+). With',
+        '         * waze_nav = 0 the extractor keeps its old disabled behaviour (mode waze). */',
+        '        if (last_vision_mode_read < 0 || now - last_vision_mode_read >= 500) {',
+        '            last_vision_mode_read = now;',
+        '            bool vm_stale = false;',
+        '            const std::string vm = cfg.num("waze_nav") == 1 ? read_cockpit_vision_mode(cfg.str("vision_mode_path"), &vm_stale) : std::string("waze");',
+        '            if (vm != vision_mode) {',
+        '                log_info("waze_nav: vision mode %s -> %s%s", vision_mode.c_str(), vm.c_str(),',
+        '                         vm_stale ? " (control file not refreshed by Cockpit+ for over 10 s)" : "");',
+        '                const bool was_yanosik = vision_mode == "yanosik" || vision_mode == "yanosik_paused";',
+        '                if (was_yanosik && vm != "yanosik" && vm != "yanosik_paused") {',
+        '                    /* Leaving yanosik: restore the Waze crops and publish the cleared state',
+        '                     * once, so Cockpit+ drops the alert without waiting for the file to go stale. */',
+        '                    yanosik.set_enabled(false);',
+        '                    YanosikSnapshot ys = yanosik.snapshot();',
+        '                    ys.mode = vm;',
+        '                    ys.ts_ms = wall_clock_ms();',
+        '                    write_sibling_file(cfg.str("fifo_path"), "yanosik_alert.json", serialize_yanosik_json(ys));',
+        '                    last_yanosik_key.clear();',
+        '                    last_yanosik_write = -1;',
+        '                }',
+        '                vision_mode = vm;',
+        '            }',
+        '        }',
+        '        if (vision_mode == "yanosik" || vision_mode == "yanosik_paused") {',
+        '            /* Only the Yanosik reader runs: no turn card, ETA, map arrow or route reading. */',
+        '            waze_nav.suspend(now);',
+        '            yanosik.set_enabled(true);',
+        '            yanosik.set_cockpit_paused(vision_mode == "yanosik_paused");',
+        '            /* The grabber runs only while the car reports an open CarPlay stream: CarPlay\'s',
+        '             * established alternate-screen connection, or, when that cannot be told (tables',
+        '             * unreadable, or carplay on another port), the decoded-frame liveness while the',
+        '             * map is not Android Auto\'s. */',
+        '            const bool carplay_session = alt_state == AltScreen::Connected || (live && !map_aa);',
+        '            yanosik.tick(carplay_session, now);',
+        '            YanosikSnapshot ys = yanosik.snapshot();',
+        '            ys.ts_ms = 0;',
+        '            ys.capture_age_ms = 0;',
+        '            const std::string ykey = serialize_yanosik_json(ys);',
+        '            if (last_yanosik_write < 0 || ykey != last_yanosik_key || now - last_yanosik_write >= 1000) {',
+        '                ys = yanosik.snapshot();',
+        '                ys.ts_ms = wall_clock_ms();   /* Cockpit+ compares ts_ms with Date.now() */',
+        '                write_sibling_file(cfg.str("fifo_path"), "yanosik_alert.json", serialize_yanosik_json(ys));',
+        '                last_yanosik_key = ykey;',
+        '                last_yanosik_write = now;',
+        '            }',
+        '        } else if (vision_mode == "off") {',
+        '            yanosik.set_enabled(false);',
+        '            waze_nav.idle(now);   /* stops the centre-screen grabber */',
+        '        } else {',
+        '            yanosik.set_enabled(false);',
+        '            waze_nav.tick(live, someip_guided, now);',
+        '        }',
         '        if (last_waze_nav_write < 0 || now - last_waze_nav_write >= 250) {',
         '            const std::string wnj = waze_nav.status_json(now);',
         '            if (last_waze_nav_write < 0 || wnj != last_waze_nav_json || (live && now - last_waze_nav_write >= 1000)) {',
@@ -1081,6 +1137,36 @@ function patchIdriveApps(rootDir) {
         '        out[si + 1] = \'560x500+536+110\';',
         '    }',
         '    return out;',
+        '}',
+        'function cockpitEnsureFullviewFeatures() {',
+        '    try {',
+        '        if (process.env.WOC_STATE_DIR) return;',
+        "        var wocDir = '/var/opt/waze-on-cluster';",
+        "        var crStatePath = '/var/opt/cluster-render/cockpit-fullview.cr-state.json';",
+        '        if (!fs.existsSync(wocDir) || !fs.existsSync(crStatePath)) return;',
+        '        var st = {};',
+        "        try { st = JSON.parse(fs.readFileSync(crStatePath, 'utf8')) || {}; } catch (e) { st = {}; }",
+        "        var featPath = wocDir + '/features.conf';",
+        '        var featMissing = !fs.existsSync(featPath);',
+        '        if (!featMissing) {',
+        "            var featTxt = fs.readFileSync(featPath, 'utf8');",
+        '            featMissing = !/^\\s*hosted_vpp_scale\\s*=\\s*1\\s*$/m.test(featTxt) || !/^\\s*always_packed\\s*=\\s*1\\s*$/m.test(featTxt);',
+        '        }',
+        '        if (!st.pendingWocActivate && !featMissing) return;',
+        '        var candidates = [];',
+        '        if (st.scriptPath) candidates.push(st.scriptPath);',
+        "        candidates.push('/var/opt/cockpit-fullview/current/cockpit_fullview.js');",
+        "        candidates.push('/var/opt/cockpit-fullview/current/files/cockpit_fullview.js');",
+        '        for (var i = 0; i < candidates.length; i++) {',
+        '            if (candidates[i] && fs.existsSync(candidates[i])) {',
+        "                require('child_process').execFileSync(process.execPath, [candidates[i], 'activate'], {",
+        "                    stdio: 'ignore',",
+        '                    timeout: 8000',
+        '                });',
+        '                break;',
+        '            }',
+        '        }',
+        '    } catch (e) {}',
         '}'
     ];
     const legacyPlanArgs = 'function planArgs(panel, mode, unproven) {';
@@ -1129,6 +1215,24 @@ function patchIdriveApps(rootDir) {
         keepArgs,
         'var keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? cockpitMigrateKeepArgs(rec.args) : null;',
         'patch/patchd.js keep migration'
+      );
+    }
+    const readCarplayViewCall = '    carplayView = readCarplayView();';
+    if (patchd.indexOf(readCarplayViewCall) !== -1) {
+      patchd = replaceExactOrThrow(
+        patchd,
+        readCarplayViewCall,
+        '    cockpitEnsureFullviewFeatures();\n' + readCarplayViewCall,
+        'patch/patchd.js main bootstrap'
+      );
+    }
+    const oneShotEntry = "if (process.argv[2] === 'activate' || process.argv[2] === 'deactivate') oneShot(process.argv[2]);";
+    if (patchd.indexOf(oneShotEntry) !== -1) {
+      patchd = replaceExactOrThrow(
+        patchd,
+        oneShotEntry,
+        "if (process.argv[2] === 'activate') cockpitEnsureFullviewFeatures();\n    " + oneShotEntry,
+        'patch/patchd.js oneShot bootstrap'
       );
     }
     fs.writeFileSync(patchdPath, patchd, 'utf8');

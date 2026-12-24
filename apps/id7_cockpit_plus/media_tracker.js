@@ -696,6 +696,9 @@ class MediaTracker {
         this._coverClearAt = 0;
         this._coverPending = true;
         this._lastTrackChangeAt = 0;
+        this._song = null; // 'title|artist' last announced as a new track, and by which source
+        this._songBy = null;
+        this._coverSong = null; // the song the media art was awaited for; null when not known
         this._lastEmptyCoverAt = 0;
         this._hmiEmptySince = 0;
         this._hmiEmptyTimer = null;
@@ -828,8 +831,15 @@ class MediaTracker {
         return best;
     }
 
-    _markTrackChanged() {
+    // song ('title|artist') and by (the source) are given only when metadata announced the track
+    _markTrackChanged(song, by) {
         const wallNow = Date.now();
+        // The HMI and the media player each announce every song: the second one must not undo the
+        // art that already came for it.
+        const songHasCover = Boolean(song && this.cover && !this._coverPending &&
+            song === this._song && by !== this._songBy && song === this._coverSong);
+        this._song = song || null;
+        this._songBy = by || null;
         const coverJustArrived = Boolean(
             this.cover &&
             this._coverUpdatedAt > 0 &&
@@ -837,10 +847,12 @@ class MediaTracker {
             this._coverUpdatedAt >= this._lastTrackChangeAt
         );
         this._lastTrackChangeAt = wallNow;
+        // Art nobody was waiting for, just before a new song: it came ahead of that song's metadata
+        if (song && coverJustArrived && !this._coverSong) this._coverSong = song;
         // A late report of a track change the active player already announced (HMI metadata or
         // progress often lags Android Auto's own metadata) must not throw out the art that player
         // already delivered for its current track.
-        this._coverPending = !coverJustArrived && !this._fileCoverIsCurrent();
+        this._coverPending = !coverJustArrived && !songHasCover && !this._fileCoverIsCurrent();
         if (this._coverPending && this.cover && this._lastEmptyCoverAt > 0 &&
             (wallNow - this._lastEmptyCoverAt) <= 1500 &&
             this._coverUpdatedAt < this._lastEmptyCoverAt && !this._coverClearAt) {
@@ -895,12 +907,14 @@ class MediaTracker {
     // only for a MediaPlayer's own cover file.
     _applyCoverBytes(buf, syncDecode, fileSrc) {
         if (!buf || buf.length < 16 || buf.length > MAX_BYTES || !hasImageMagic(buf)) return false;
+        const awaitedFor = this._coverPending ? this._song : null;
         this._coverClearAt = 0;
         this._coverPending = false;
         this._cancelCoverTimers();
         this._coverUpdatedAt = Date.now();
         return this._decodeCover(this._mediaDecode, buf, syncDecode, (thumb) => {
             const changed = this.cover !== thumb;
+            if (awaitedFor || changed) this._coverSong = awaitedFor;
             this.cover = thumb;
             this._coverFile = fileSrc || null;
             this._coverClearAt = 0;
@@ -1228,7 +1242,7 @@ class MediaTracker {
             this._hmiProgAdvCount = 0;
             this._hmiProgStallSince = 0;
             this.trackSinceMs = now;
-            this._markTrackChanged();
+            this._markTrackChanged(nextKey, 'HMI');
             this._scheduleCoverRefetch();
         } else if (!this.trackSinceMs) {
             this.trackSinceMs = now;
@@ -1530,7 +1544,7 @@ class MediaTracker {
             }
             this._hmiProgAdvCount = 0;
             this.trackSinceMs = now;
-            this._markTrackChanged();
+            this._markTrackChanged(nextTrack, slot.inst);
             // The art on screen is this player's art for its previous track, and it names no file
             // for the new one: drop it unless the new track's art turns up within the usual grace.
             if (!parsed.coverFile && !parsed.coverKey && this.cover && this._coverFile && this._coverFile.inst === slot.inst && !this._coverClearAt) {
