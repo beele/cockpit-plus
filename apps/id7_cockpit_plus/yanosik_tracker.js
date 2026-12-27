@@ -32,8 +32,15 @@ const STALE_FILE_MS = 12000;
 const MAX_STEP_SEC = 5;
 const STEP_INTERVAL_M = 100;
 const DIST_EPSILON_M = 1e-6;
+const SECTION_RETRIGGER_WINDOW_M = 500;
 const DIAG_LOG_REPEAT_MS = 15000;
 const SERVICE_UNSUPPORTED_MS = 10000;
+
+function validSectionLimit(raw) {
+    if (!raw || raw.category !== 'section_control') return 0;
+    const v = raw.speed_limit_kmh;
+    return (typeof v === 'number' && isFinite(v) && v >= 10 && v <= 250) ? Math.round(v) : 0;
+}
 
 const CAPTURE_NAMES = ['stopped', 'waiting', 'grabber_missing', 'fifo_create_failed', 'spawn_failed', 'fifo_open_timeout', 'streaming', 'frame_read_failed'];
 
@@ -99,6 +106,7 @@ class YanosikTracker {
         this.raw = null;
         this.active = null;
         this.completedPopup = null;
+        this.lastClosedSection = null;
         this.activeMode = '';
         this.disabled = false;
         this.tsStale = false;
@@ -114,6 +122,7 @@ class YanosikTracker {
         if (!preserveRaw) {
             this.raw = null;
             this.completedPopup = null;
+            this.lastClosedSection = null;
         }
     }
 
@@ -270,14 +279,26 @@ class YanosikTracker {
             || (this.lastReadAtM >= 0 && m - this.lastReadAtM > STALE_FILE_MS)) {
             this.reset(true);
             this.completedPopup = null;
+            this.lastClosedSection = null;
             this._maybeLogDiag(m);
             return null;
+        }
+
+        if (this.lastClosedSection) {
+            const secDt = clamp((m - this.lastClosedSection.lastStepM) / 1000, 0, MAX_STEP_SEC);
+            this.lastClosedSection.lastStepM = m;
+            const secSpd = (isFiniteNumber(speedKmh) && speedKmh > 0) ? speedKmh : 0;
+            this.lastClosedSection.drivenSinceCloseM += (secSpd / 3.6) * secDt;
+            if (this.lastClosedSection.drivenSinceCloseM > SECTION_RETRIGGER_WINDOW_M + DIST_EPSILON_M) {
+                this.lastClosedSection = null;
+            }
         }
 
         const freshRead = this._readOk();
         const carplayVisible = freshRead ? (raw.carplay_visible === true) : false;
         const popupVisible = freshRead ? (raw.popup_visible === true) : false;
         const published = hasPublishedAlert(raw);
+        const rawSecLimit = validSectionLimit(raw);
 
         if (freshRead && this.completedPopup && (raw.carplay_session === false || !published
             || raw.category !== this.completedPopup.category || raw.dist_m !== this.completedPopup.initialDistM)) {
@@ -294,15 +315,38 @@ class YanosikTracker {
             // Only an explicit false counts; older services without the field keep the hold below.
             this.reset(true);
             this.completedPopup = null;
+            this.lastClosedSection = null;
         } else if (freshRead && published && popupVisible && raw.dist_m > 0 && !isSuppressedSame && !isActiveSameStatic) {
             // New event or updated popup: initialize underlying speedometer distance countdown.
             this.completedPopup = null;
+            let sectionInProgress = false;
+            if (raw.category === 'section_control' && rawSecLimit > 0) {
+                if (this.lastClosedSection &&
+                    this.lastClosedSection.speedLimitKmh === rawSecLimit &&
+                    this.lastClosedSection.drivenSinceCloseM <= SECTION_RETRIGGER_WINDOW_M + DIST_EPSILON_M) {
+                    sectionInProgress = true;
+                    this.lastClosedSection = null;
+                } else if (this.active &&
+                    this.active.category === 'section_control' &&
+                    !this.active.sectionInProgress &&
+                    this.active.speedLimitKmh === rawSecLimit &&
+                    this.active.remM <= SECTION_RETRIGGER_WINDOW_M + DIST_EPSILON_M &&
+                    raw.dist_m > this.active.remM + SECTION_RETRIGGER_WINDOW_M) {
+                    // Approaching countdown almost finished and CarPlay swapped directly into active measurement.
+                    sectionInProgress = true;
+                    this.lastClosedSection = null;
+                } else {
+                    this.lastClosedSection = null;
+                }
+            }
             this.active = {
                 category: raw.category,
                 initialDistM: raw.dist_m,
                 remM: raw.dist_m,
                 lastStepM: m,
                 sawGone: false,
+                speedLimitKmh: rawSecLimit,
+                sectionInProgress,
             };
             this.activeMode = 'live';
         } else if (this.active) {
@@ -312,6 +356,17 @@ class YanosikTracker {
             if (freshRead && !published) {
                 a.sawGone = true;
             }
+            if (freshRead && published && popupVisible && !a.sawGone && a.category === 'section_control' && rawSecLimit > 0) {
+                a.speedLimitKmh = rawSecLimit;
+                if (!a.sectionInProgress && this.lastClosedSection) {
+                    if (this.lastClosedSection.speedLimitKmh === rawSecLimit &&
+                        this.lastClosedSection.drivenSinceCloseM <= SECTION_RETRIGGER_WINDOW_M + DIST_EPSILON_M) {
+                        a.sectionInProgress = true;
+                    }
+                    this.lastClosedSection = null;
+                }
+            }
+            const prevRemM = a.remM;
             const dt = clamp((m - a.lastStepM) / 1000, 0, MAX_STEP_SEC);
             a.lastStepM = m;
             a.remM = reckonStep(a.remM, speedKmh, dt);
@@ -320,6 +375,20 @@ class YanosikTracker {
                 if (!a.sawGone) {
                     this.completedPopup = { category: a.category, initialDistM: a.initialDistM };
                 }
+                const spdMs = (isFiniteNumber(speedKmh) && speedKmh > 0) ? (speedKmh / 3.6) : 0;
+                const overshootM = Math.max(0, spdMs * dt - prevRemM);
+                if (a.category === 'section_control') {
+                    if (!a.sectionInProgress && a.speedLimitKmh > 0 &&
+                        overshootM <= SECTION_RETRIGGER_WINDOW_M + DIST_EPSILON_M) {
+                        this.lastClosedSection = {
+                            speedLimitKmh: a.speedLimitKmh,
+                            drivenSinceCloseM: overshootM,
+                            lastStepM: m,
+                        };
+                    } else {
+                        this.lastClosedSection = null;
+                    }
+                }
                 this.reset(true);
             }
         }
@@ -327,7 +396,7 @@ class YanosikTracker {
         this._maybeLogDiag(m);
         if (!this.active) return null;
         const lang = this.getLanguage();
-        return {
+        const out = {
             category: this.active.category,
             shortName: shortName(this.active.category, lang),
             distM: quantizeYanosikStep(this.active.initialDistM, this.active.remM),
@@ -336,6 +405,11 @@ class YanosikTracker {
             mode: this.activeMode,
             src: 'yanosik',
         };
+        if (this.active.category === 'section_control') {
+            if (this.active.speedLimitKmh > 0) out.speedLimitKmh = this.active.speedLimitKmh;
+            if (this.active.sectionInProgress) out.sectionInProgress = true;
+        }
+        return out;
     }
 }
 
@@ -358,7 +432,7 @@ function fmtDiagFlag(v) {
     return v === true ? '1' : (v === false ? '0' : '?');
 }
 
-function formatYanosikDiagRow(diag, visionRec, modeWritten, modeAgeMs, barShown) {
+function formatYanosikDiagRow(diag, visionRec, modeWritten, modeAgeMs, barShown, hudShown) {
     const d = diag || {};
     const reason = resolveYanosikDiagReason(d, visionRec, modeWritten, modeAgeMs);
     const modeTag = d.mode || modeWritten || 'off';
@@ -368,13 +442,14 @@ function formatYanosikDiagRow(diag, visionRec, modeWritten, modeAgeMs, barShown)
     const alertTag = (d.category || '--') + ' ' + distTag;
     const pauseTag = d.paused ? (' paused=' + (d.pauseReason || '1')) : '';
     const errTag = d.readError ? (' err=' + d.readError) : '';
+    const hudTag = typeof hudShown === 'boolean' ? (' hud=' + (hudShown ? '1' : '0')) : '';
     const row2 = 'cap=' + (d.captureStatus || 'unreported') + framesTag +
         ' | cp=' + fmtDiagFlag(d.carplayVisible) +
         ' sess=' + fmtDiagFlag(d.carplaySession) +
         ' pop=' + fmtDiagFlag(d.popupVisible) +
         pauseTag +
         ' | alert=' + alertTag +
-        ' | UI bar=' + (barShown ? '1' : '0') + errTag;
+        ' | UI bar=' + (barShown ? '1' : '0') + hudTag + errTag;
     return { reason, row1, row2 };
 }
 
@@ -387,6 +462,7 @@ module.exports = {
     DEFAULT_YANOSIK_ALERT_PATH,
     STALE_FILE_MS,
     STEP_INTERVAL_M,
+    SECTION_RETRIGGER_WINDOW_M,
     DIAG_LOG_REPEAT_MS,
     SERVICE_UNSUPPORTED_MS,
 };

@@ -1740,11 +1740,39 @@ std::string yanosik_match_category_by_title(const std::string &title)
     return best ? best->category : std::string();
 }
 
+static int yanosik_match_sub_end(const char *pat, int np, const char *txt, int nt, int limit, int *out_end)
+{
+    np = std::min(np, kYanosikMaxTextLen);
+    nt = std::min(nt, kYanosikMaxTextLen);
+    int prev[kYanosikMaxTextLen + 1];
+    int cur[kYanosikMaxTextLen + 1];
+    for (int j = 0; j <= nt; j++) prev[j] = 0;
+    for (int i = 1; i <= np; i++) {
+        cur[0] = i;
+        for (int j = 1; j <= nt; j++) {
+            const int cost = pat[i - 1] == txt[j - 1] ? 0 : 1;
+            cur[j] = std::min(std::min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + cost);
+        }
+        std::memcpy(prev, cur, sizeof(int) * (size_t)(nt + 1));
+    }
+    int best = np + 1;
+    int best_j = -1;
+    for (int j = 0; j <= nt; j++) {
+        if (prev[j] < best) {
+            best = prev[j];
+            best_j = j;
+        }
+    }
+    if (best > limit || best_j < 0) return limit + 1;
+    if (out_end) *out_end = best_j;
+    return best;
+}
+
 bool yanosik_detail_is_section_control(const std::string &detail)
 {
     /* Each keyword may slip by one OCR edit (e.g. 'ł' read as 't': "dtugosc"); the keyword
-     * may sit anywhere in the row ("Ograniczenie: 120 km/hDługość: 3…"). */
-    static const char *const kWords[] = {"ograniczenie", "dlugosc"};
+     * may sit anywhere in the row ("Ograniczenie: 120 km/hDługość: 3…" / "…Średnia: 12…"). */
+    static const char *const kWords[] = {"ograniczenie", "dlugosc", "srednia"};
     const std::string norm = yanosik_normalize_title(detail);
     if (norm.empty()) return false;
     for (const char *w : kWords) {
@@ -1752,6 +1780,114 @@ bool yanosik_detail_is_section_control(const std::string &detail)
         if (yanosik_substring_distance(w, nw, norm.data(), (int)norm.size()) <= 1) return true;
     }
     return false;
+}
+
+static bool has_kmh_unit_at(const std::string &norm, size_t suf)
+{
+    while (suf < norm.size() && norm[suf] == ' ') suf++;
+    if (suf + 2 >= norm.size()) return false;
+    const char c0 = norm[suf];
+    const char c1 = norm[suf + 1];
+    if (c0 != 'k' || (c1 != 'm' && c1 != 'n')) return false;
+    const char c2 = norm[suf + 2];
+    if (c2 == 'h') return true;
+    if ((c2 == '/' || c2 == ' ' || c2 == '.' || c2 == 'l' || c2 == '1') &&
+        suf + 3 < norm.size() && (norm[suf + 3] == 'h' || norm[suf + 3] == 'n')) {
+        return true;
+    }
+    return false;
+}
+
+static int parse_speed_limit_at(const std::string &norm, size_t pos, size_t cutoff, bool require_kmh)
+{
+    size_t ns = pos;
+    int skipped = 0;
+    while (ns < cutoff && skipped < 5) {
+        const char c = norm[ns];
+        if (c == ' ' || c == ':' || c == '.' || c == ',' || c == ';' || c == '-' || c == '/' || c == '\'') {
+            ns++;
+            skipped++;
+        } else {
+            break;
+        }
+    }
+    if (ns >= cutoff) return 0;
+
+    auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+    if (ns > 0 && is_digit(norm[ns - 1])) return 0;
+    int val = 0;
+    int digits = 0;
+    int real_digits = 0;
+    size_t ne = ns;
+    while (ne < cutoff && digits < 3) {
+        const char c = norm[ne];
+        if (is_digit(c)) {
+            val = val * 10 + (c - '0');
+            digits++;
+            real_digits++;
+            ne++;
+        } else if (c == 'o' && (real_digits > 0 || (ne + 1 < cutoff && is_digit(norm[ne + 1])))) {
+            val = val * 10;
+            digits++;
+            ne++;
+        } else if ((c == 'i' || c == 'l') &&
+                   ne + 1 < cutoff && (is_digit(norm[ne + 1]) || norm[ne + 1] == 'o')) {
+            val = val * 10 + 1;
+            digits++;
+            ne++;
+        } else {
+            break;
+        }
+    }
+    if (real_digits == 0 || digits == 0 || val < 10 || val > 250) return 0;
+    if (ne < norm.size() && is_digit(norm[ne])) return 0;
+
+    size_t suf = ne;
+    while (suf < norm.size() && norm[suf] == ' ') suf++;
+    if (require_kmh) {
+        return has_kmh_unit_at(norm, suf) ? val : 0;
+    }
+    if (suf < norm.size()) {
+        const char s0 = norm[suf];
+        const char s1 = suf + 1 < norm.size() ? norm[suf + 1] : 0;
+        if (s0 == 'm' && (s1 == 0 || s1 == ' ' || s1 == 'i')) return 0;
+        if (s0 == 'f' && s1 == 't') return 0;
+    }
+    return val;
+}
+
+int yanosik_read_speed_limit(const std::string &detail)
+{
+    const std::string norm = yanosik_normalize_title(detail);
+    if (norm.empty()) return 0;
+    const int nt = (int)norm.size();
+
+    /* Ignore numbers belonging to length ("Długość") or average speed ("Średnia") fields. */
+    size_t cutoff = norm.size();
+    static const char *const kStopWords[] = {"dlugosc", "srednia", "length", "average"};
+    for (const char *kw : kStopWords) {
+        const int kl = (int)std::strlen(kw);
+        int end_j = -1;
+        if (yanosik_match_sub_end(kw, kl, norm.data(), nt, 1, &end_j) <= 1) {
+            const size_t approx_start = (size_t)std::max(0, end_j - kl);
+            if (approx_start < cutoff) cutoff = approx_start;
+        }
+    }
+
+    int end_j = -1;
+    if (yanosik_match_sub_end("ograniczenie", 12, norm.data(), (int)cutoff, 2, &end_j) <= 2) {
+        const int v = parse_speed_limit_at(norm, (size_t)end_j, cutoff, false);
+        if (v > 0) return v;
+    }
+    if (yanosik_match_sub_end("limit", 5, norm.data(), (int)cutoff, 1, &end_j) <= 1) {
+        const int v = parse_speed_limit_at(norm, (size_t)end_j, cutoff, false);
+        if (v > 0) return v;
+    }
+    for (size_t i = 0; i < cutoff; i++) {
+        const int v = parse_speed_limit_at(norm, i, cutoff, true);
+        if (v > 0) return v;
+    }
+    return 0;
 }
 
 int yanosik_classify_icon_color(int r, int g, int b)
@@ -3567,8 +3703,12 @@ YanosikPopupReading read_yanosik_popup_rgb(const RgbROI &roi, const WazeTemplate
     if (title_m > 0) {
         out.layout = 2;
         out.dist_m = title_m;
-        if (detail.ok && yanosik_detail_is_section_control(detail.utf)) out.category = "section_control";
-        else if (detail.ok) out.category = yanosik_match_category_by_title(detail.utf);
+        if (detail.ok && yanosik_detail_is_section_control(detail.utf)) {
+            out.category = "section_control";
+            out.speed_limit_kmh = yanosik_read_speed_limit(detail.utf);
+        } else if (detail.ok) {
+            out.category = yanosik_match_category_by_title(detail.utf);
+        }
         if (out.category.empty()) out.category = yanosik_category_from_color(out.icon_color);
         if (out.category.empty()) out.category = "other";
         return out;
@@ -4187,6 +4327,8 @@ void YanosikReader::reset_debounce()
     pending_category_.clear();
     pending_dist_m_ = -1;
     agree_ = 0;
+    pending_speed_limit_kmh_ = 0;
+    speed_limit_agree_ = 0;
 }
 
 void YanosikReader::reset_backoff()
@@ -4353,16 +4495,21 @@ void YanosikReader::feed_reading(const YanosikPopupReading &r, bool carplay_visi
         pending_category_.clear();
         pending_dist_m_ = -1;
         agree_ = 0;
+        pending_speed_limit_kmh_ = 0;
+        speed_limit_agree_ = 0;
         return;
     }
     if (!popup) {
         pending_category_.clear();
         pending_dist_m_ = -1;
         agree_ = 0;
+        pending_speed_limit_kmh_ = 0;
+        speed_limit_agree_ = 0;
         if (absent_since_ms_ < 0) absent_since_ms_ = now_ms;
         if (now_ms - absent_since_ms_ >= kYanWithdrawMs) {   /* Req 7.6 */
             snap_.category.clear();
             snap_.dist_m = -1;
+            snap_.speed_limit_kmh = 0;
         }
         return;
     }
@@ -4374,6 +4521,8 @@ void YanosikReader::feed_reading(const YanosikPopupReading &r, bool carplay_visi
         pending_category_.clear();
         pending_dist_m_ = -1;
         agree_ = 0;
+        pending_speed_limit_kmh_ = 0;
+        speed_limit_agree_ = 0;
         return;
     }
     /* Two consecutive frames of the same category publish it (Req 7.1), update its distance
@@ -4385,9 +4534,24 @@ void YanosikReader::feed_reading(const YanosikPopupReading &r, bool carplay_visi
     agree_ = consistent ? agree_ + 1 : 1;
     pending_category_ = r.category;
     pending_dist_m_ = r.dist_m;
+    if (r.category == "section_control" && r.speed_limit_kmh > 0) {
+        speed_limit_agree_ = (r.speed_limit_kmh == pending_speed_limit_kmh_) ? speed_limit_agree_ + 1 : 1;
+        pending_speed_limit_kmh_ = r.speed_limit_kmh;
+    } else {
+        pending_speed_limit_kmh_ = 0;
+        speed_limit_agree_ = 0;
+    }
     if (agree_ >= 2) {
+        if (snap_.category != r.category) snap_.speed_limit_kmh = 0;
         snap_.category = r.category;
         snap_.dist_m = r.dist_m;
+        if (r.category == "section_control") {
+            if (speed_limit_agree_ >= 2 && pending_speed_limit_kmh_ > 0) {
+                snap_.speed_limit_kmh = pending_speed_limit_kmh_;
+            }
+        } else {
+            snap_.speed_limit_kmh = 0;
+        }
     }
 }
 
@@ -4444,6 +4608,7 @@ std::string serialize_yanosik_json(const YanosikSnapshot &s)
        << ",\"layout\":" << s.layout
        << ",\"category\":" << json_str(s.category)
        << ",\"dist_m\":" << (s.category.empty() ? -1 : s.dist_m)
+       << ",\"speed_limit_kmh\":" << (s.category == "section_control" ? s.speed_limit_kmh : 0)
        << ",\"title_raw\":" << json_str(s.title_raw)
        << ",\"carplay_session\":" << (s.carplay_session ? "true" : "false")
        << ",\"paused\":" << (s.paused ? "true" : "false")
@@ -4459,14 +4624,45 @@ std::string YanosikReader::status_json(int64_t now_ms) const
     return serialize_yanosik_json(cur);
 }
 
-/* ---- Vision mode control file ---- */
-std::string parse_cockpit_vision_mode(const std::string &content)
+/* ---- Cockpit+ lease control files ---- */
+static std::string trim_ascii_ws(const std::string &content)
 {
     auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; };
     size_t b = 0, e = content.size();
     while (b < e && is_ws(content[b])) b++;
     while (e > b && is_ws(content[e - 1])) e--;
-    const std::string word = content.substr(b, e - b);
+    return content.substr(b, e - b);
+}
+
+static bool read_lease_control_file(const std::string &path, const char *def_path, const char *fb_path,
+                                    std::string *content_out, int64_t *mtime_ms_out, int64_t *wall_now_out)
+{
+    const char *const paths[2] = {path.c_str(), path == def_path ? fb_path : nullptr};
+    for (const char *p : paths) {
+        if (!p || !*p) continue;
+        struct stat st;
+        if (stat(p, &st) != 0) continue;
+#ifdef __APPLE__
+        *mtime_ms_out = (int64_t)st.st_mtimespec.tv_sec * 1000 + st.st_mtimespec.tv_nsec / 1000000;
+#else
+        *mtime_ms_out = (int64_t)st.st_mtim.tv_sec * 1000 + st.st_mtim.tv_nsec / 1000000;
+#endif
+        content_out->clear();
+        if (std::FILE *f = std::fopen(p, "rb")) {
+            char buf[258];
+            const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+            std::fclose(f);
+            if (n <= 256) content_out->assign(buf, n);
+        }
+        *wall_now_out = wall_clock_ms();
+        return true;
+    }
+    return false;
+}
+
+std::string parse_cockpit_vision_mode(const std::string &content)
+{
+    const std::string word = trim_ascii_ws(content);
     if (word == "waze" || word == "yanosik" || word == "yanosik_paused") return word;
     return "off";
 }
@@ -4482,28 +4678,36 @@ std::string resolve_cockpit_vision_mode(bool exists, const std::string &content,
 std::string read_cockpit_vision_mode(const std::string &path, bool *stale_out)
 {
     if (stale_out) *stale_out = false;
-    const char *const paths[2] = {path.c_str(), path == kVisionModeDefaultPath ? kVisionModeFallbackPath : nullptr};
-    for (const char *p : paths) {
-        if (!p || !*p) continue;
-        struct stat st;
-        if (stat(p, &st) != 0) continue;
-#ifdef __APPLE__
-        const int64_t mtime_ms = (int64_t)st.st_mtimespec.tv_sec * 1000 + st.st_mtimespec.tv_nsec / 1000000;
-#else
-        const int64_t mtime_ms = (int64_t)st.st_mtim.tv_sec * 1000 + st.st_mtim.tv_nsec / 1000000;
-#endif
-        std::string content;
-        if (std::FILE *f = std::fopen(p, "rb")) {
-            char buf[258];
-            const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
-            std::fclose(f);
-            if (n <= 256) content.assign(buf, n);
-        }
-        const int64_t wall_now = wall_clock_ms();
-        if (stale_out) *stale_out = wall_now - mtime_ms > kVisionModeLeaseMs;
-        return resolve_cockpit_vision_mode(true, content, mtime_ms, wall_now);
-    }
-    return "off";
+    std::string content;
+    int64_t mtime_ms = 0, wall_now = 0;
+    if (!read_lease_control_file(path, kVisionModeDefaultPath, kVisionModeFallbackPath, &content, &mtime_ms, &wall_now))
+        return "off";
+    if (stale_out) *stale_out = wall_now - mtime_ms > kVisionModeLeaseMs;
+    return resolve_cockpit_vision_mode(true, content, mtime_ms, wall_now);
+}
+
+std::string parse_cockpit_hud_map_mode(const std::string &content)
+{
+    return trim_ascii_ws(content) == "off" ? "off" : "allow";
+}
+
+std::string resolve_cockpit_hud_map_mode(bool exists, const std::string &content, int64_t mtime_ms,
+                                         int64_t wall_now_ms)
+{
+    if (!exists) return "allow";
+    if (wall_now_ms - mtime_ms > kVisionModeLeaseMs) return "allow";
+    return parse_cockpit_hud_map_mode(content);
+}
+
+std::string read_cockpit_hud_map_mode(const std::string &path, bool *stale_out)
+{
+    if (stale_out) *stale_out = false;
+    std::string content;
+    int64_t mtime_ms = 0, wall_now = 0;
+    if (!read_lease_control_file(path, kHudMapModeDefaultPath, kHudMapModeFallbackPath, &content, &mtime_ms, &wall_now))
+        return "allow";
+    if (stale_out) *stale_out = wall_now - mtime_ms > kVisionModeLeaseMs;
+    return resolve_cockpit_hud_map_mode(true, content, mtime_ms, wall_now);
 }
 
 int64_t wall_clock_ms()

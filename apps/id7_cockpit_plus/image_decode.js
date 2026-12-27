@@ -12,6 +12,138 @@ try { JpegMod = require('./jpeg_decoder'); } catch (e) { JpegMod = null; }
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_SIDE = 1600;
+const MAX_PNG_RAW_BYTES = 12 * 1024 * 1024;
+const JPEG_MAX_MEMORY_MB = 32;
+const COVER_MIN_SIDE = 16;
+const COVER_MAX_SIDE = 256;
+const PROBE_ZLIB_A = Buffer.from([0x78, 0x9c, 0x73, 0x04, 0x00, 0x00, 0x42, 0x00, 0x42]); // deflate('A')
+let _cachedInflateMode = null;
+
+function detectInflateMode(zmod) {
+    const zm = zmod || zlib;
+    if (zm === zlib && _cachedInflateMode !== null) return _cachedInflateMode;
+    const Z_FINISH = (zm.constants && zm.constants.Z_FINISH !== undefined) ? zm.constants.Z_FINISH : (zm.Z_FINISH || 4);
+    let mode = 'unsupported';
+    let inf = null;
+    try {
+        if (typeof zm.Inflate === 'function') {
+            inf = new zm.Inflate({ chunkSize: 256 });
+            const h = inf._handle || inf._binding;
+            if (h && typeof h.writeSync === 'function') {
+                let failed = false;
+                h.onerror = () => { failed = true; };
+                const outBuf = Buffer.allocUnsafe(16);
+                const res = h.writeSync(Z_FINISH, PROBE_ZLIB_A, 0, PROBE_ZLIB_A.length, outBuf, 0, outBuf.length);
+                if (!failed && outBuf[0] === 0x41) {
+                    const ws = inf._writeState;
+                    if (ws && ws.length >= 2 && ws[0] === 15 && ws[1] === 0) {
+                        mode = 'writeState_out_in';
+                    } else if (res && res.length >= 2 && res[0] === 0 && res[1] === 15) {
+                        mode = 'ret_in_out';
+                    } else if (res && res.length >= 2 && res[0] === 15 && res[1] === 0) {
+                        mode = 'ret_out_in';
+                    }
+                }
+            }
+        }
+    } catch (e) {
+        mode = 'unsupported';
+    } finally {
+        if (inf && typeof inf.close === 'function') {
+            try { inf.close(); } catch (e) { /* ignore */ }
+        }
+    }
+    if (mode === 'unsupported' && zm === zlib) {
+        const major = parseInt(String(process.versions && process.versions.node || '0').split('.')[0], 10) || 0;
+        if (major >= 15 && typeof zm.inflateSync === 'function') {
+            mode = 'inflateSync_bounded';
+        }
+    }
+    if (zm === zlib) _cachedInflateMode = mode;
+    return mode;
+}
+
+function inflateBoundedSync(buf, maxBytes, expectedBytes, zmod) {
+    if (!Buffer.isBuffer(buf) || !buf.length) return null;
+    const limit = (typeof maxBytes === 'number' && maxBytes > 0) ? Math.floor(maxBytes) : MAX_PNG_RAW_BYTES;
+    const zm = zmod || zlib;
+    const mode = detectInflateMode(zm);
+    if (mode === 'unsupported') return null;
+    if (mode === 'inflateSync_bounded') {
+        try {
+            const raw = zm.inflateSync(buf, { maxOutputLength: limit });
+            return (raw && raw.length <= limit) ? raw : null;
+        } catch (e) {
+            return null;
+        }
+    }
+    const Z_FINISH = (zm.constants && zm.constants.Z_FINISH !== undefined) ? zm.constants.Z_FINISH : (zm.Z_FINISH || 4);
+    let inf = null;
+    try {
+        inf = new zm.Inflate({ chunkSize: 16384 });
+        const h = inf._handle || inf._binding;
+        if (!h || typeof h.writeSync !== 'function') return null;
+        const ws = mode === 'writeState_out_in' ? inf._writeState : null;
+        let failed = false;
+        h.onerror = () => { failed = true; };
+
+        // Allocate +1 byte headroom (up to limit + 1) so an exact-at-limit stream finishes cleanly with availOut === 1,
+        // while any stream producing >= limit + 1 bytes trips total > limit and aborts immediately.
+        const maxCap = limit + 1;
+        const initCap = (typeof expectedBytes === 'number' && expectedBytes > 0 && expectedBytes <= limit)
+            ? (Math.floor(expectedBytes) + 1)
+            : Math.min(maxCap, Math.max(16384, buf.length * 4));
+        let out = Buffer.allocUnsafe(initCap);
+        let total = 0;
+        let inOff = 0;
+
+        while (!failed) {
+            if (total === out.length) {
+                if (out.length >= maxCap) return null;
+                const nextCap = Math.min(maxCap, Math.max(out.length + 16384, out.length * 2));
+                const grown = Buffer.allocUnsafe(nextCap);
+                out.copy(grown, 0, 0, total);
+                out = grown;
+            }
+            const dstLen = out.length - total;
+            const res = h.writeSync(Z_FINISH, buf, inOff, buf.length - inOff, out, total, dstLen);
+            if (failed) return null;
+
+            let availOut = 0;
+            let availIn = 0;
+            if (mode === 'writeState_out_in') {
+                availOut = ws[0];
+                availIn = ws[1];
+            } else if (mode === 'ret_in_out') {
+                if (!res || res.length < 2) return null;
+                availIn = res[0];
+                availOut = res[1];
+            } else {
+                if (!res || res.length < 2) return null;
+                availOut = res[0];
+                availIn = res[1];
+            }
+
+            const have = dstLen - availOut;
+            if (have < 0 || availIn > (buf.length - inOff)) return null;
+            total += have;
+            if (total > limit) return null;
+            const nextInOff = buf.length - availIn;
+            if (availIn === 0 && availOut > 0) {
+                return total === out.length ? out : out.slice(0, total);
+            }
+            if (have === 0 && nextInOff === inOff) return null;
+            inOff = nextInOff;
+        }
+        return null;
+    } catch (e) {
+        return null;
+    } finally {
+        if (inf && typeof inf.close === 'function') {
+            try { inf.close(); } catch (e) { /* ignore */ }
+        }
+    }
+}
 
 function isJpeg(buf) {
     return Boolean(Buffer.isBuffer(buf) && buf.length >= 4 && buf[0] === 0xFF && buf[1] === 0xD8);
@@ -66,6 +198,7 @@ function decodePng8(buf) {
     let w = 0, h = 0, depth = 0, colorType = 0, interlace = 0;
     let palette = null;
     const idat = [];
+    let idatTotalLen = 0;
     let off = 8;
     while (off + 8 <= buf.length) {
         const len = buf.readUInt32BE(off);
@@ -82,6 +215,8 @@ function decodePng8(buf) {
         } else if (type === 'PLTE') {
             palette = buf.slice(dataStart, dataEnd);
         } else if (type === 'IDAT') {
+            idatTotalLen += len;
+            if (idatTotalLen > MAX_BYTES) return null;
             idat.push(buf.slice(dataStart, dataEnd));
         } else if (type === 'IEND') {
             break;
@@ -92,14 +227,18 @@ function decodePng8(buf) {
     const ch = colorType === 6 ? 4 : (colorType === 2 ? 3 : (colorType === 4 ? 2 : (colorType === 0 || colorType === 3 ? 1 : 0)));
     if (!ch || (colorType === 3 && !palette)) return null;
 
-    let raw;
-    try { raw = zlib.inflateSync(Buffer.concat(idat)); } catch (e) { return null; }
     const rowBytes = w * ch;
-    if (raw.length < h * (1 + rowBytes)) return null;
+    const expectedRaw = h * (1 + rowBytes);
+    if (expectedRaw <= 0 || expectedRaw > MAX_PNG_RAW_BYTES) return null;
 
-    const recon = Buffer.allocUnsafe(h * rowBytes);
+    const raw = inflateBoundedSync(Buffer.concat(idat, idatTotalLen), expectedRaw, expectedRaw);
+    if (!raw || raw.length < expectedRaw) return null;
+
+    // In-place unfiltering: read offset y*(1+rowBytes)+1+i always leads write offset y*rowBytes+i by y+1 bytes.
+    const recon = raw.slice(0, h * rowBytes);
     for (let y = 0; y < h; y++) {
         const fType = raw[y * (1 + rowBytes)];
+        if (fType > 4) return null;
         const srcOff = y * (1 + rowBytes) + 1;
         const dstOff = y * rowBytes;
         const prevOff = (y - 1) * rowBytes;
@@ -149,11 +288,17 @@ function decodePng8(buf) {
     return { w, h, rgba: out };
 }
 
-function decodeJpeg(buf) {
+function decodeJpeg(buf, thumbEdge) {
     if (!JpegMod || !isJpeg(buf)) return null;
     try {
         const fn = JpegMod.decode || JpegMod;
-        const out = fn(buf, { useTArray: true, formatAsRGBA: true, tolerantDecoding: true });
+        const out = fn(buf, {
+            thumbEdge: thumbEdge,
+            useTArray: true,
+            formatAsRGBA: true,
+            tolerantDecoding: true,
+            maxMemoryUsageInMB: JPEG_MAX_MEMORY_MB,
+        });
         if (!out || !out.width || !out.height || !out.data) return null;
         const rgba = Buffer.isBuffer(out.data)
             ? out.data
@@ -165,11 +310,11 @@ function decodeJpeg(buf) {
     }
 }
 
-function decodeImage(buf) {
+function decodeImage(buf, thumbEdge) {
     if (!Buffer.isBuffer(buf) || buf.length < 16 || buf.length > MAX_BYTES) return null;
     const dim = imageSize(buf);
     if (!dim || dim.w > MAX_SIDE || dim.h > MAX_SIDE) return null;
-    return dim.kind === 'png' ? decodePng8(buf) : decodeJpeg(buf);
+    return dim.kind === 'png' ? decodePng8(buf) : decodeJpeg(buf, thumbEdge);
 }
 
 /**
@@ -226,10 +371,97 @@ function shrinkSquare(rgba, sw, sh, side) {
     return { w: side, h: side, d, accent: [ar, ag, ab] };
 }
 
-function decodeCoverThumb(buf, side) {
-    const img = decodeImage(buf);
-    if (!img) return null;
-    return shrinkSquare(img.rgba, img.w, img.h, side || 176);
+let coverProbe = null;
+function setCoverProbe(callback) { coverProbe = callback; }
+
+function decodeCoverThumb(buf, side, backendTag) {
+    const probe = coverProbe;
+    const start = probe ? Date.now() : 0;
+    const before = probe ? process.memoryUsage() : null;
+    const size = side || 176;
+    const img = decodeImage(buf, size * 2);
+    const thumb = img ? shrinkSquare(img.rgba, img.w, img.h, size) : null;
+    if (probe) {
+        const dim = Buffer.isBuffer(buf) && imageSize(buf);
+        const after = process.memoryUsage();
+        probe({
+            ms: Date.now() - start,
+            format: dim && dim.kind,
+            w: dim && dim.w,
+            h: dim && dim.h,
+            backend: backendTag || 'js',
+            convertedKB: img ? Math.round(img.rgba.length / 1024) : 0,
+            rssBefore: Math.round(before.rss / 1048576),
+            rssAfter: Math.round(after.rss / 1048576),
+            externalDeltaKB: Math.round(((after.external || 0) - (before.external || 0)) / 1024),
+        });
+    }
+    return thumb;
+}
+
+/**
+ * Pure-JS cancellable async cover thumbnail decoder (zero native daemon dependency).
+ * Yields via setImmediate so queued rapid track changes cancel cleanly before decoding.
+ */
+function decodeCoverThumbAsync(buf, side, opts, cb) {
+    const callback = typeof opts === 'function' ? opts : cb;
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const size = side || 176;
+    const isCurrent = typeof o.isCurrent === 'function' ? o.isCurrent : null;
+    let timer = null;
+    let settled = false;
+    const handle = {
+        cancelled: false,
+        payloadSent: false,
+        cancel: () => {
+            if (handle.cancelled) return;
+            handle.cancelled = true;
+            if (timer) {
+                clearImmediate(timer);
+                timer = null;
+            }
+            if (!settled && typeof callback === 'function') {
+                settled = true;
+                callback(null, 'stale_gen');
+            }
+        },
+    };
+    if (typeof callback !== 'function') return handle;
+    const checkStale = () => handle.cancelled || (isCurrent !== null && !isCurrent());
+    if (checkStale()) {
+        settled = true;
+        callback(null, 'stale_gen');
+        return handle;
+    }
+    if (!Buffer.isBuffer(buf) || buf.length < 16 || buf.length > MAX_BYTES || size < COVER_MIN_SIDE || size > COVER_MAX_SIDE) {
+        settled = true;
+        callback(null, 'invalid');
+        return handle;
+    }
+    const dim = imageSize(buf);
+    if (!dim || dim.w > MAX_SIDE || dim.h > MAX_SIDE || (dim.kind !== 'jpeg' && dim.kind !== 'png')) {
+        settled = true;
+        callback(null, 'invalid');
+        return handle;
+    }
+    if (o.sync) {
+        settled = true;
+        callback(decodeCoverThumb(buf, size, 'js'), 'js');
+        return handle;
+    }
+    timer = setImmediate(() => {
+        timer = null;
+        if (settled) return;
+        settled = true;
+        if (checkStale()) {
+            callback(null, 'stale_gen');
+            return;
+        }
+        handle.payloadSent = true;
+        if (typeof o.onSent === 'function') o.onSent();
+        callback(decodeCoverThumb(buf, size, 'js'), 'js');
+    });
+    return handle;
 }
 
 function smoothstep(e0, e1, x) {
@@ -272,6 +504,135 @@ const WING_INNER_X = [
 ];
 const WING_BOTTOM_Y = 599;
 
+const _backdropLutCache = Object.create(null);
+
+function _getBackdropLut(cw, ch, ox, oy, vx, vy, s, sh) {
+    const key = [cw, ch, ox, oy, vx, vy, s, sh].join(':');
+    if (_backdropLutCache[key]) return _backdropLutCache[key];
+
+    const artW = 524;
+    const artH = 524;
+    const artX0World = 1552 - Math.round(artW / 2);
+    const artY0World = 344 - Math.round(artH / 2);
+    const srcSpanX = (s - 1) / artW;
+    const srcSpanY = (sh - 1) / artH;
+    const peakArtAlpha = 98;
+    const rxVig = 124;
+    const ryVig = 148;
+
+    const topYByX = new Float32Array(cw);
+    for (let x = 0; x < cw; x++) {
+        topYByX[x] = pwl(WING_TOP_Y, ox + x);
+    }
+
+    const total = cw * ch;
+    const idxTmp = new Int32Array(total);
+    const o00Tmp = new Int32Array(total);
+    const o10Tmp = new Int32Array(total);
+    const o01Tmp = new Int32Array(total);
+    const o11Tmp = new Int32Array(total);
+    const k00Tmp = new Float32Array(total);
+    const k10Tmp = new Float32Array(total);
+    const k01Tmp = new Float32Array(total);
+    const k11Tmp = new Float32Array(total);
+    const bRTmp = new Float32Array(total);
+    const bGTmp = new Float32Array(total);
+    const bBTmp = new Float32Array(total);
+    const outATmp = new Uint8Array(total);
+
+    let n = 0;
+    for (let y = 0; y < ch; y++) {
+        const wy = oy + y;
+        const rowOut = y * cw;
+        const vdy = (y - vy) / ryVig;
+        const vdy2 = vdy * vdy;
+
+        const inYBand = wy >= 91 && wy <= WING_BOTTOM_Y;
+        const botAa = inYBand ? smoothstep(WING_BOTTOM_Y, WING_BOTTOM_Y - 3, wy) : 0;
+        const innerX = inYBand ? pwl(WING_INNER_X, wy) : 9999;
+        const outerX = inYBand ? pwl(WING_OUTER_X, wy) : -1;
+        const innerFadeLo = innerX - 1.5;
+        const innerFadeHi = innerX + 2.0;
+
+        for (let x = 0; x < cw; x++) {
+            const wx = ox + x;
+            let mask = 0;
+            if (inYBand && wx >= innerFadeLo && wx <= outerX) {
+                const topY = topYByX[x];
+                if (wy >= topY) {
+                    const topAa = smoothstep(topY, topY + 3, wy);
+                    const rightAa = smoothstep(outerX, outerX - 3, wx);
+                    const innerFade = smoothstep(innerFadeLo, innerFadeHi, wx);
+                    mask = topAa * botAa * rightAa * innerFade;
+                }
+            }
+            const artA = mask > 0.005 ? (peakArtAlpha * mask) : 0;
+
+            const vdx = (x - vx) / rxVig;
+            const vDist = Math.sqrt(vdx * vdx + vdy2);
+            const vigFade = (vDist < 1 && wx >= 1276) ? smoothstep(1.0, 0.25, vDist) : 0;
+
+            if (artA <= 0.5 && vigFade <= 0.005) continue;
+
+            const artDim = 1 - 0.72 * vigFade;
+            const dArtA = (artA / 255) * artDim;
+            const darkA = 0.46 * vigFade;
+            const outA = darkA + dArtA * (1 - darkA);
+            if (outA <= 0.002) continue;
+
+            idxTmp[n] = (rowOut + x) * 4;
+            outATmp[n] = Math.min(255, Math.round(outA * 255));
+            const invOut = 1 / outA;
+            bRTmp[n] = 4 * darkA * invOut;
+            bGTmp[n] = 7 * darkA * invOut;
+            bBTmp[n] = 12 * darkA * invOut;
+
+            if (mask > 0.005) {
+                const sx = Math.max(0, Math.min(s - 1, (wx - artX0World) * srcSpanX));
+                const sy = Math.max(0, Math.min(sh - 1, (wy - artY0World) * srcSpanY));
+                const ix0 = Math.floor(sx);
+                const iy0 = Math.floor(sy);
+                const ix1 = ix0 + 1 < s ? ix0 + 1 : ix0;
+                const iy1 = iy0 + 1 < sh ? iy0 + 1 : iy0;
+                const fx = sx - ix0;
+                const fy = sy - iy0;
+                const kArt = (dArtA * (1 - darkA)) * invOut;
+
+                o00Tmp[n] = (iy0 * s + ix0) * 3;
+                o10Tmp[n] = (iy0 * s + ix1) * 3;
+                o01Tmp[n] = (iy1 * s + ix0) * 3;
+                o11Tmp[n] = (iy1 * s + ix1) * 3;
+                k00Tmp[n] = ((1 - fx) * (1 - fy)) * kArt;
+                k10Tmp[n] = (fx * (1 - fy)) * kArt;
+                k01Tmp[n] = ((1 - fx) * fy) * kArt;
+                k11Tmp[n] = (fx * fy) * kArt;
+            }
+            n++;
+        }
+    }
+
+    const lut = {
+        n,
+        idx: idxTmp.slice(0, n),
+        o00: o00Tmp.slice(0, n),
+        o10: o10Tmp.slice(0, n),
+        o01: o01Tmp.slice(0, n),
+        o11: o11Tmp.slice(0, n),
+        k00: k00Tmp.slice(0, n),
+        k10: k10Tmp.slice(0, n),
+        k01: k01Tmp.slice(0, n),
+        k11: k11Tmp.slice(0, n),
+        bR: bRTmp.slice(0, n),
+        bG: bGTmp.slice(0, n),
+        bB: bBTmp.slice(0, n),
+        outA: outATmp.slice(0, n),
+    };
+    const keys = Object.keys(_backdropLutCache);
+    if (keys.length >= 2) delete _backdropLutCache[keys[0]];
+    _backdropLutCache[key] = lut;
+    return lut;
+}
+
 /**
  * Full-wing gauge-edge translucent album-art backdrop matching BMW's stock Media widget:
  *   - 1-pass smoothed zoomed artwork extends cleanly to the top, outer-right & bottom gauge edges
@@ -293,119 +654,39 @@ function buildStockBackdrop(cover, cw, ch, opts) {
     const sh = cover.h;
     const srcRgba = cover.d;
     const blurred = Buffer.allocUnsafe(s * sh * 3);
+    const inv9 = 1 / 9;
 
-    // 1-pass 3x3 smoothing keeps bold shapes & colors recognizable like BMW's stock wing backdrop
+    // 1-pass 3x3 smoothing without temporary per-pixel array allocations
     for (let y = 0; y < sh; y++) {
-        const ym = y > 0 ? y - 1 : 0;
-        const yp = y + 1 < sh ? y + 1 : sh - 1;
-        const rows = [ym, y, yp];
+        const ymOff = (y > 0 ? y - 1 : 0) * s;
+        const y0Off = y * s;
+        const ypOff = (y + 1 < sh ? y + 1 : sh - 1) * s;
+        const dstRow = y * s * 3;
         for (let x = 0; x < s; x++) {
             const xm = x > 0 ? x - 1 : 0;
             const xp = x + 1 < s ? x + 1 : s - 1;
-            const cols = [xm, x, xp];
-            let r = 0, g = 0, b = 0;
-            for (let ry = 0; ry < 3; ry++) {
-                const rowOff = rows[ry] * s;
-                for (let cx0 = 0; cx0 < 3; cx0++) {
-                    const so = (rowOff + cols[cx0]) * 4;
-                    r += srcRgba[so];
-                    g += srcRgba[so + 1];
-                    b += srcRgba[so + 2];
-                }
-            }
-            const dstOff = (y * s + x) * 3;
-            blurred[dstOff] = Math.round(r / 9);
-            blurred[dstOff + 1] = Math.round(g / 9);
-            blurred[dstOff + 2] = Math.round(b / 9);
+            const i00 = (ymOff + xm) * 4, i10 = (ymOff + x) * 4, i20 = (ymOff + xp) * 4;
+            const i01 = (y0Off + xm) * 4, i11 = (y0Off + x) * 4, i21 = (y0Off + xp) * 4;
+            const i02 = (ypOff + xm) * 4, i12 = (ypOff + x) * 4, i22 = (ypOff + xp) * 4;
+            const dstOff = dstRow + x * 3;
+            blurred[dstOff]     = ((srcRgba[i00] + srcRgba[i10] + srcRgba[i20] + srcRgba[i01] + srcRgba[i11] + srcRgba[i21] + srcRgba[i02] + srcRgba[i12] + srcRgba[i22]) * inv9 + 0.5) | 0;
+            blurred[dstOff + 1] = ((srcRgba[i00 + 1] + srcRgba[i10 + 1] + srcRgba[i20 + 1] + srcRgba[i01 + 1] + srcRgba[i11 + 1] + srcRgba[i21 + 1] + srcRgba[i02 + 1] + srcRgba[i12 + 1] + srcRgba[i22 + 1]) * inv9 + 0.5) | 0;
+            blurred[dstOff + 2] = ((srcRgba[i00 + 2] + srcRgba[i10 + 2] + srcRgba[i20 + 2] + srcRgba[i01 + 2] + srcRgba[i11 + 2] + srcRgba[i21 + 2] + srcRgba[i02 + 2] + srcRgba[i12 + 2] + srcRgba[i22 + 2]) * inv9 + 0.5) | 0;
         }
     }
 
+    const lut = _getBackdropLut(cw, ch, ox, oy, vx, vy, s, sh);
     const out = Buffer.alloc(cw * ch * 4);
-    // Span zoomed artwork generously over the whole Power % gauge face centered at world (1552, 344)
-    const artW = 524;
-    const artH = 524;
-    const artX0World = 1552 - Math.round(artW / 2);
-    const artY0World = 344 - Math.round(artH / 2);
-    const srcSpanX = (s - 1) / artW;
-    const srcSpanY = (sh - 1) / artH;
-    const peakArtAlpha = 98;
-    const rxVig = 124;
-    const ryVig = 148;
+    const { n, idx, o00, o10, o01, o11, k00, k10, k01, k11, bR, bG, bB, outA } = lut;
 
-    for (let y = 0; y < ch; y++) {
-        const wy = oy + y;
-        const rowOut = y * cw;
-        const vdy = (y - vy) / ryVig;
-
-        const inYBand = wy >= 91 && wy <= WING_BOTTOM_Y;
-        const botAa = inYBand ? smoothstep(WING_BOTTOM_Y, WING_BOTTOM_Y - 3, wy) : 0;
-        const innerX = inYBand ? pwl(WING_INNER_X, wy) : 9999;
-        const outerX = inYBand ? pwl(WING_OUTER_X, wy) : -1;
-        const innerFadeLo = innerX - 1.5;
-        const innerFadeHi = innerX + 2.0;
-
-        for (let x = 0; x < cw; x++) {
-            const wx = ox + x;
-
-            let artR = 0, artG = 0, artB = 0, artA = 0;
-            if (inYBand && wx >= innerFadeLo && wx <= outerX) {
-                const topY = pwl(WING_TOP_Y, wx);
-                if (wy >= topY) {
-                    const topAa = smoothstep(topY, topY + 3, wy);
-                    const rightAa = smoothstep(outerX, outerX - 3, wx);
-                    const innerFade = smoothstep(innerFadeLo, innerFadeHi, wx);
-                    const mask = topAa * botAa * rightAa * innerFade;
-                    if (mask > 0.005) {
-                        const sx = Math.max(0, Math.min(s - 1, (wx - artX0World) * srcSpanX));
-                        const sy = Math.max(0, Math.min(sh - 1, (wy - artY0World) * srcSpanY));
-                        const ix0 = Math.floor(sx);
-                        const iy0 = Math.floor(sy);
-                        const ix1 = Math.min(s - 1, ix0 + 1);
-                        const iy1 = Math.min(sh - 1, iy0 + 1);
-                        const fx = sx - ix0;
-                        const fy = sy - iy0;
-
-                        const o00 = (iy0 * s + ix0) * 3;
-                        const o10 = (iy0 * s + ix1) * 3;
-                        const o01 = (iy1 * s + ix0) * 3;
-                        const o11 = (iy1 * s + ix1) * 3;
-
-                        const w00 = (1 - fx) * (1 - fy);
-                        const w10 = fx * (1 - fy);
-                        const w01 = (1 - fx) * fy;
-                        const w11 = fx * fy;
-
-                        artR = blurred[o00] * w00 + blurred[o10] * w10 + blurred[o01] * w01 + blurred[o11] * w11;
-                        artG = blurred[o00 + 1] * w00 + blurred[o10 + 1] * w10 + blurred[o01 + 1] * w01 + blurred[o11 + 1] * w11;
-                        artB = blurred[o00 + 2] * w00 + blurred[o10 + 2] * w10 + blurred[o01 + 2] * w01 + blurred[o11 + 2] * w11;
-                        artA = peakArtAlpha * mask;
-                    }
-                }
-            }
-
-            // Compact local dark shadow behind foreground cover, title, artist, and bar ONLY (never darkens outer wing edges!)
-            const vdx = (x - vx) / rxVig;
-            const vDist = Math.sqrt(vdx * vdx + vdy * vdy);
-            const vigFade = (vDist < 1 && wx >= 1276) ? smoothstep(1.0, 0.25, vDist) : 0;
-
-            if (artA <= 0.5 && vigFade <= 0.005) continue;
-
-            const artDim = 1 - 0.72 * vigFade;
-            const dArtA = (artA / 255) * artDim;
-            const darkA = 0.46 * vigFade;
-            const outA = darkA + dArtA * (1 - darkA);
-            if (outA <= 0.002) continue;
-
-            const sr = Math.round((4 * darkA + artR * dArtA * (1 - darkA)) / outA);
-            const sg = Math.round((7 * darkA + artG * dArtA * (1 - darkA)) / outA);
-            const sb = Math.round((12 * darkA + artB * dArtA * (1 - darkA)) / outA);
-
-            const oo = (rowOut + x) * 4;
-            out[oo] = sr;
-            out[oo + 1] = sg;
-            out[oo + 2] = sb;
-            out[oo + 3] = Math.min(255, Math.round(outA * 255));
-        }
+    for (let i = 0; i < n; i++) {
+        const oo = idx[i];
+        const a = o00[i], b = o10[i], c = o01[i], d = o11[i];
+        const ka = k00[i], kb = k10[i], kc = k01[i], kd = k11[i];
+        out[oo]     = (bR[i] + blurred[a] * ka + blurred[b] * kb + blurred[c] * kc + blurred[d] * kd + 0.5) | 0;
+        out[oo + 1] = (bG[i] + blurred[a + 1] * ka + blurred[b + 1] * kb + blurred[c + 1] * kc + blurred[d + 1] * kd + 0.5) | 0;
+        out[oo + 2] = (bB[i] + blurred[a + 2] * ka + blurred[b + 2] * kb + blurred[c + 2] * kc + blurred[d + 2] * kd + 0.5) | 0;
+        out[oo + 3] = outA[i];
     }
 
     cover._backdrop = out;
@@ -416,9 +697,14 @@ function buildStockBackdrop(cover, cw, ch, opts) {
 module.exports = {
     MAX_BYTES,
     MAX_SIDE,
+    MAX_PNG_RAW_BYTES,
+    JPEG_MAX_MEMORY_MB,
+    inflateBoundedSync,
     imageSize,
     decodeImage,
     shrinkSquare,
     decodeCoverThumb,
+    decodeCoverThumbAsync,
+    setCoverProbe,
     buildStockBackdrop,
 };

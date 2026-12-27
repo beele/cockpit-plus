@@ -149,6 +149,26 @@ function verifyToolPackage(tgzPath) {
       throw new Error(`SHA-256 mismatch for ${tarKey}: expected ${f.sha256}, got ${actualSha}`);
     }
   }
+  for (const u of (comp.units || [])) {
+    const uFrom = typeof u === 'string' ? u : (u.from || u.name);
+    const tarKey = `units/${uFrom}`;
+    if (!entries.has(tarKey)) throw new Error(`Tool archive missing ${tarKey}`);
+    if (u && typeof u === 'object' && u.sha256) {
+      const actualSha = sha256Buffer(entries.get(tarKey));
+      if (actualSha !== u.sha256) {
+        throw new Error(`SHA-256 mismatch for ${tarKey}: expected ${u.sha256}, got ${actualSha}`);
+      }
+    }
+  }
+  if (!Array.isArray(comp.enable) || comp.enable.length === 0) {
+    throw new Error('Tool component.json must include top-level enable[] entries for mgu-deploy');
+  }
+  const unitSet = new Set((comp.units || []).map((u) => (typeof u === 'string' ? u : u.name)));
+  for (const en of comp.enable) {
+    if (!en || !en.unit || !en.target || !unitSet.has(en.unit)) {
+      throw new Error(`Invalid top-level enable entry in tool component.json: ${JSON.stringify(en)}`);
+    }
+  }
   return comp;
 }
 
@@ -156,7 +176,9 @@ function buildToolArchive(py, outTgz) {
   const compPath = path.join(TOOL_DIR, 'component.json');
   const comp = JSON.parse(fs.readFileSync(compPath, 'utf8'));
   comp.files = (comp.files || []).map((f) => {
-    const filePath = path.join(TOOL_DIR, 'files', f.path);
+    const filePath = ['bmw_font.js', 'cjk_gothic.pack'].includes(f.path)
+      ? path.join(APP_DIR, f.path)
+      : path.join(TOOL_DIR, 'files', f.path);
     if (!fs.existsSync(filePath)) {
       throw new Error(`Tool payload file missing: ${filePath}`);
     }
@@ -166,12 +188,26 @@ function buildToolArchive(py, outTgz) {
       sha256: sha256File(filePath)
     };
   });
+  comp.units = (comp.units || []).map((u) => {
+    const uFrom = typeof u === 'string' ? u : (u.from || u.name);
+    const uName = typeof u === 'string' ? u : (u.name || u.from);
+    const unitPath = path.join(TOOL_DIR, 'units', uFrom);
+    if (!fs.existsSync(unitPath)) {
+      throw new Error(`Tool unit file missing: ${unitPath}`);
+    }
+    return {
+      name: uName,
+      from: uFrom,
+      sha256: sha256File(unitPath)
+    };
+  });
 
   const pyScript = [
     'import json, os, sys, tarfile, io',
     'comp = json.loads(sys.argv[1])',
     'tool_dir = sys.argv[2]',
     'out_tgz = sys.argv[3]',
+    'app_dir = sys.argv[4]',
     'comp_bytes = (json.dumps(comp, indent=2) + "\\n").encode("utf-8")',
     'with tarfile.open(out_tgz, "w:gz", format=tarfile.USTAR_FORMAT) as tf:',
     '    ti = tarfile.TarInfo("component.json")',
@@ -182,7 +218,7 @@ function buildToolArchive(py, outTgz) {
     '    ti.gid = 0',
     '    tf.addfile(ti, io.BytesIO(comp_bytes))',
     '    for f in comp["files"]:',
-    '        src = os.path.join(tool_dir, "files", f["path"])',
+    '        src = os.path.join(app_dir, f["path"]) if f["path"] in ("bmw_font.js", "cjk_gothic.pack") else os.path.join(tool_dir, "files", f["path"])',
     '        data = open(src, "rb").read()',
     '        fi = tarfile.TarInfo("files/" + f["path"].replace("\\\\", "/"))',
     '        fi.size = len(data)',
@@ -190,12 +226,23 @@ function buildToolArchive(py, outTgz) {
     '        fi.mtime = 0',
     '        fi.uid = 0',
     '        fi.gid = 0',
-    '        tf.addfile(fi, io.BytesIO(data))'
+    '        tf.addfile(fi, io.BytesIO(data))',
+    '    for u in comp.get("units", []):',
+    '        u_from = u["from"] if isinstance(u, dict) else u',
+    '        src = os.path.join(tool_dir, "units", u_from)',
+    '        data = open(src, "rb").read()',
+    '        ui = tarfile.TarInfo("units/" + u_from.replace("\\\\", "/"))',
+    '        ui.size = len(data)',
+    '        ui.mode = 0o644',
+    '        ui.mtime = 0',
+    '        ui.uid = 0',
+    '        ui.gid = 0',
+    '        tf.addfile(ui, io.BytesIO(data))'
   ].join('\n');
 
   const res = childProcess.spawnSync(
     py.cmd,
-    [...py.args, '-c', pyScript, JSON.stringify(comp), TOOL_DIR, outTgz],
+    [...py.args, '-c', pyScript, JSON.stringify(comp), TOOL_DIR, outTgz, APP_DIR],
     { encoding: 'utf8' }
   );
   if (res.status !== 0) {
@@ -300,6 +347,7 @@ function main() {
   // Merge any upstream-built native & control components cleanly
   const mergedExtras = loadExtraCatalogEntries(opts.extraCatalogs, baseReleaseUrl, DIST_DIR);
 
+  const storeAppTitle = 'Cockpit+ PL';
   const localComponents = [
     {
       id: toolManifest.id,
@@ -331,12 +379,12 @@ function main() {
     {
       id: appManifest.id,
       kind: 'app',
-      title: appManifest.title,
+      title: storeAppTitle,
       description: appManifest.description,
       texts: {
         pl: {
-          title: 'Cockpit+',
-          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.34: usprawnienie odczytu ostrzeżeń Yanosik oraz wyświetlanie na HUD, poprawki błędów mapy dzień/noc, poprawka wyświetlania D1-D8 w dolnej części ekranu. WAŻNE: Ostrzeżenia Yanosik nie działają razem z odczytem Kart Manewru Waze ze względu na ograniczenia CPU. Aby funkcje te działały poprawnie: 1) dla Ostrzeżeń Yanosik trzeba mieć uruchomionego Yanosika w tle oraz widoczny ekran CarPlay na ekranie głównym, a 2) dla Kart Manewru Waze otwartą aplikację Waze w widoku pełnoekranowym. PROBLEM Z INSTALACJĄ? Rozwiązanie na stronie: tinyurl.com/3ttw2cva'
+          title: storeAppTitle,
+          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.10.1 wprowadza nowy wygląd ustawień Cockpit+ PL, poprawki wydajności, rozszerzone możliwości konfiguracji HUD oraz naprawia wyświetlanie biegów D1-D8 na dolnym pasku. WAŻNE: Ostrzeżenia Yanosik nie działają razem z odczytem Kart Manewru Waze ze względu na ograniczenia CPU. Aby funkcje te działały poprawnie: 1) dla Ostrzeżeń Yanosik trzeba mieć uruchomionego Yanosika w tle oraz widoczny ekran CarPlay na ekranie głównym, a 2) dla Kart Manewru Waze otwartą aplikację Waze w widoku pełnoekranowym. PROBLEM Z INSTALACJĄ? Rozwiązanie na stronie: tinyurl.com/3ttw2cva'
         },
         'zh-CN': {
           title: 'Cockpit+ 驾驶舱增强',
@@ -375,7 +423,7 @@ function main() {
   const mguStoreMeta = {
     apps: Object.assign({}, mergedExtras.appsMeta, {
       [appManifest.id]: {
-        title: appManifest.title,
+        title: storeAppTitle,
         description: appManifest.description,
         author: appManifest.author,
         icon: iconName,

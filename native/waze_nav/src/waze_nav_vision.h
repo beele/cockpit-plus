@@ -233,6 +233,11 @@ std::string yanosik_match_category_by_title(const std::string &title);
  * text contains "ograniczenie" or "dlugosc" with at most one edit (Req 5.8). */
 bool yanosik_detail_is_section_control(const std::string &detail);
 
+/* Parse posted speed limit (km/h) from a Distance_First_Layout section_control detail row
+ * (e.g. "Ograniczenie: 140 km/hDługość: 13..." or "Ograniczenie: 140 km/hŚrednia: 12...").
+ * Returns 0 when no valid limit in [10, 250] is found before length/average fields. */
+int yanosik_read_speed_limit(const std::string &detail);
+
 /* Event_Icon disk color (median RGB) to a YanosikIconColor code via HSV hue bands + bright
  * neutral white/light-grey disk; dark or weakly saturated colors are YANOSIK_COLOR_UNKNOWN. */
 int yanosik_classify_icon_color(int r, int g, int b);
@@ -261,6 +266,7 @@ struct YanosikPopupReading {
     std::string title_raw;     /* OCR of the title row (UTF-8, diagnostics) */
     std::string detail_raw;    /* OCR of the detail row (UTF-8, diagnostics) */
     int dist_m = -1;           /* distance in metres, -1 unknown */
+    int speed_limit_kmh = 0;   /* parsed km/h limit for section_control, 0 when unknown */
     int icon_color = 0;        /* YanosikIconColor of the Event_Icon disk */
     float score = 0.0f;        /* mean template score of the distance glyphs, 0 when not read */
 };
@@ -279,6 +285,7 @@ struct YanosikSnapshot {
     /* Published alert (after the 2-frame debounce); "" / -1 when none. */
     std::string category;
     int dist_m = -1;
+    int speed_limit_kmh = 0;
     /* Gating (appended to the JSON after title_raw): */
     bool carplay_session = false;   /* the car reports an open CarPlay stream (alt screen) */
     bool paused = false;            /* the grabber is stopped on purpose */
@@ -325,6 +332,18 @@ std::string resolve_cockpit_vision_mode(bool exists, const std::string &content,
  * longer than 256 bytes reads as empty content ("off"). *stale_out (optional) is set when an
  * existing file was resolved to "off" because its lease ran out. */
 std::string read_cockpit_vision_mode(const std::string &path, bool *stale_out = nullptr);
+
+/* ---- HUD map control file (written by Cockpit+, apps/id7_cockpit_plus/vision_settings.js) ----
+ * Fail-open: missing file, unreadable, unknown content, or a file not refreshed for more than
+ * kVisionModeLeaseMs resolves to "allow" (obey Mapy Na Zegarach's own HUD setting). Only a
+ * fresh file containing "off" suppresses waze-on-cluster's HUD feed. */
+constexpr const char *kHudMapModeDefaultPath = "/dev/shm/cockpit-hud-map";
+constexpr const char *kHudMapModeFallbackPath = "/tmp/cockpit-hud-map";
+
+std::string parse_cockpit_hud_map_mode(const std::string &content);
+std::string resolve_cockpit_hud_map_mode(bool exists, const std::string &content, int64_t mtime_ms,
+                                         int64_t wall_now_ms);
+std::string read_cockpit_hud_map_mode(const std::string &path, bool *stale_out = nullptr);
 
 /* Wall-clock (Unix epoch) milliseconds. yanosik_alert.json carries this as ts_ms because
  * Cockpit+ compares it with Date.now(); the main loop's now_ms() is CLOCK_MONOTONIC. */
@@ -543,6 +562,8 @@ private:
     std::string pending_category_;    /* candidate of the previous readable frame */
     int pending_dist_m_ = -1;
     int agree_ = 0;
+    int pending_speed_limit_kmh_ = 0;
+    int speed_limit_agree_ = 0;
     int offscreen_streak_ = 0;        /* analysed frames in a row without CarPlay on screen */
     bool backoff_ = false;
     int64_t next_probe_ms_ = -1;

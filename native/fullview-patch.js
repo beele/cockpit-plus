@@ -879,19 +879,31 @@ function patchWazeNavVision(wocDir) {
         '    cfg->define("waze_nav_fps", "4");',
         '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");',
         // Vision mode control file written by Cockpit+ (waze | yanosik | yanosik_paused | off).
-        '    cfg->define("vision_mode_path", "/dev/shm/cockpit-vision-mode");'
+        '    cfg->define("vision_mode_path", "/dev/shm/cockpit-vision-mode");',
+        // HUD map suppression lease file written by Cockpit+ (allow | off).
+        '    cfg->define("hud_map_mode_path", "/dev/shm/cockpit-hud-map");'
       ].join('\n'),
       'waze-on-cluster/src/keys.cpp define_keys'
     );
     fs.writeFileSync(keysPath, keys, 'utf8');
-  } else if (keys.indexOf('"vision_mode_path"') === -1) {
-    // Tree patched before the Yanosik vision mode existed.
-    keys = replaceExactOrThrow(
-      keys,
-      '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");',
-      '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");\n    cfg->define("vision_mode_path", "/dev/shm/cockpit-vision-mode");',
-      'waze-on-cluster/src/keys.cpp vision_mode_path'
-    );
+  } else {
+    if (keys.indexOf('"vision_mode_path"') === -1) {
+      // Tree patched before the Yanosik vision mode existed.
+      keys = replaceExactOrThrow(
+        keys,
+        '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");',
+        '    cfg->define("waze_templates_dir", "/var/opt/waze-on-cluster/hud-templates");\n    cfg->define("vision_mode_path", "/dev/shm/cockpit-vision-mode");',
+        'waze-on-cluster/src/keys.cpp vision_mode_path'
+      );
+    }
+    if (keys.indexOf('"hud_map_mode_path"') === -1) {
+      keys = replaceExactOrThrow(
+        keys,
+        '    cfg->define("vision_mode_path", "/dev/shm/cockpit-vision-mode");',
+        '    cfg->define("vision_mode_path", "/dev/shm/cockpit-vision-mode");\n    cfg->define("hud_map_mode_path", "/dev/shm/cockpit-hud-map");',
+        'waze-on-cluster/src/keys.cpp hud_map_mode_path'
+      );
+    }
     fs.writeFileSync(keysPath, keys, 'utf8');
   }
 
@@ -905,7 +917,110 @@ function patchWazeNavVision(wocDir) {
       // or a file not refreshed for over 10 s = off.
       conf = conf.trimEnd() + '\n# Vision mode file written by Cockpit+ (waze | yanosik | yanosik_paused | off; missing/unknown,\n# or not refreshed for over 10 s = off)\nvision_mode_path = /dev/shm/cockpit-vision-mode\n';
     }
+    if (!/^\s*hud_map_mode_path\s*=/m.test(conf)) {
+      conf = conf.trimEnd() + '\n# HUD map suppression file written by Cockpit+ (allow | off; missing/unknown,\n# or not refreshed for over 10 s = allow)\nhud_map_mode_path = /dev/shm/cockpit-hud-map\n';
+    }
     if (conf !== fs.readFileSync(confPath, 'utf8')) fs.writeFileSync(confPath, conf, 'utf8');
+  }
+
+  const mapFeedsHPath = path.join(wocSrcDir, 'map_feeds.h');
+  const mapFeedsCppPath = path.join(wocSrcDir, 'map_feeds.cpp');
+  if (fs.existsSync(mapFeedsHPath) && fs.existsSync(mapFeedsCppPath)) {
+    let mfh = fs.readFileSync(mapFeedsHPath, 'utf8');
+    if (mfh.indexOf('set_cockpit_hud_off') === -1) {
+      mfh = replaceExactOrThrow(
+        mfh,
+        '    void set_bmw_route(bool on);',
+        '    void set_bmw_route(bool on);\n    void set_cockpit_hud_off(bool off);',
+        'waze-on-cluster/src/map_feeds.h set_cockpit_hud_off'
+      );
+      mfh = replaceExactOrThrow(
+        mfh,
+        '    bool bmw_route_ = false;',
+        '    bool bmw_route_ = false;\n    bool cockpit_hud_off_ = false;',
+        'waze-on-cluster/src/map_feeds.h cockpit_hud_off_'
+      );
+      fs.writeFileSync(mapFeedsHPath, mfh, 'utf8');
+    }
+    let mfc = fs.readFileSync(mapFeedsCppPath, 'utf8');
+    if (mfc.indexOf('cockpit_hud_off_') === -1) {
+      mfc = replaceExactOrThrow(
+        mfc,
+        'const bool cluster_on = cluster_on_ && !bmw_route_, hud_on = hud_on_ && !bmw_route_;',
+        'const bool cluster_on = cluster_on_ && !bmw_route_, hud_on = hud_on_ && !bmw_route_ && !cockpit_hud_off_;',
+        'waze-on-cluster/src/map_feeds.cpp follow'
+      );
+      mfc = replaceExactOrThrow(
+        mfc,
+        [
+          'void MapFeeds::set_bmw_route(bool on)',
+          '{',
+          '    if (on == bmw_route_)',
+          '        return;',
+          '    bmw_route_ = on;',
+          '    log_info(on ? "BMW\'s route guides: the map steps aside on the cluster and the HUD"',
+          '                : "BMW\'s route ends: the map back where Show on puts it");',
+          '    follow();',
+          '}'
+        ].join('\n'),
+        [
+          'void MapFeeds::set_bmw_route(bool on)',
+          '{',
+          '    if (on == bmw_route_)',
+          '        return;',
+          '    bmw_route_ = on;',
+          '    log_info(on ? "BMW\'s route guides: the map steps aside on the cluster and the HUD"',
+          '                : "BMW\'s route ends: the map back where Show on puts it");',
+          '    follow();',
+          '}',
+          '',
+          'void MapFeeds::set_cockpit_hud_off(bool off)',
+          '{',
+          '    if (off == cockpit_hud_off_)',
+          '        return;',
+          '    cockpit_hud_off_ = off;',
+          '    log_info(off ? "Cockpit+: HUD map suppressed while HUD or HUD map is disabled"',
+          '                 : "Cockpit+: HUD map allowed");',
+          '    follow();',
+          '}'
+        ].join('\n'),
+        'waze-on-cluster/src/map_feeds.cpp set_cockpit_hud_off'
+      );
+      fs.writeFileSync(mapFeedsCppPath, mfc, 'utf8');
+    }
+  }
+
+  const mapFeedTestPath = path.join(wocTestDir, 'map_feed_test.cpp');
+  if (fs.existsSync(mapFeedTestPath)) {
+    let mft = fs.readFileSync(mapFeedTestPath, 'utf8');
+    if (mft.indexOf('set_cockpit_hud_off') === -1) {
+      mft = replaceExactOrThrow(
+        mft,
+        [
+          '        ok("the cluster\'s map moved to the HUD, a still map: the HUD shows it, scaled once",',
+          '           !layer_on(0) && shown(2) && feeds.hud_feed()->scaled_frames() == 1 && !hud_r8().empty());',
+          '        feeds.set_cluster(true);',
+          '        bpump(1500, &f6);'
+        ].join('\n'),
+        [
+          '        ok("the cluster\'s map moved to the HUD, a still map: the HUD shows it, scaled once",',
+          '           !layer_on(0) && shown(2) && feeds.hud_feed()->scaled_frames() == 1 && !hud_r8().empty());',
+          '        feeds.set_cluster(true);',
+          '        bpump(1500, &f6);',
+          '        feeds.set_cockpit_hud_off(true);',
+          '        bpump(1500, &f6);',
+          '        ok("Cockpit+ HUD suppression drops the HUD feed while keeping cluster map and hud setting",',
+          '           shown(0) && !layer_on(2) && feeds.status("decode").state == "showing" &&',
+          '               feeds.status("decode").hud && feeds.status("decode").hud_state == "off");',
+          '        feeds.set_cockpit_hud_off(false);',
+          '        bpump(2500, &f6);',
+          '        ok("Cockpit+ HUD restore brings the HUD feed back when Zegary+HUD is enabled",',
+          '           shown(0) && shown(2) && feeds.status("decode").hud && feeds.status("decode").hud_state == "showing");'
+        ].join('\n'),
+        'waze-on-cluster/test/map_feed_test.cpp set_cockpit_hud_off'
+      );
+      fs.writeFileSync(mapFeedTestPath, mft, 'utf8');
+    }
   }
 
   let main = fs.readFileSync(mainPath, 'utf8');
@@ -993,6 +1108,7 @@ function patchWazeNavVision(wocDir) {
         '            last_vision_mode_read = now;',
         '            bool vm_stale = false;',
         '            const std::string vm = cfg.num("waze_nav") == 1 ? read_cockpit_vision_mode(cfg.str("vision_mode_path"), &vm_stale) : std::string("waze");',
+        '            feed.set_cockpit_hud_off(read_cockpit_hud_map_mode(cfg.str("hud_map_mode_path")) == "off");',
         '            if (vm != vision_mode) {',
         '                log_info("waze_nav: vision mode %s -> %s%s", vision_mode.c_str(), vm.c_str(),',
         '                         vm_stale ? " (control file not refreshed by Cockpit+ for over 10 s)" : "");',
@@ -1050,6 +1166,14 @@ function patchWazeNavVision(wocDir) {
         '        }'
       ].join('\n'),
       'waze-on-cluster/src/main.cpp waze_nav tick'
+    );
+    fs.writeFileSync(mainPath, main, 'utf8');
+  } else if (main.indexOf('hud_map_mode_path') === -1) {
+    main = replaceExactOrThrow(
+      main,
+      '            const std::string vm = cfg.num("waze_nav") == 1 ? read_cockpit_vision_mode(cfg.str("vision_mode_path"), &vm_stale) : std::string("waze");',
+      '            const std::string vm = cfg.num("waze_nav") == 1 ? read_cockpit_vision_mode(cfg.str("vision_mode_path"), &vm_stale) : std::string("waze");\n            feed.set_cockpit_hud_off(read_cockpit_hud_map_mode(cfg.str("hud_map_mode_path")) == "off");',
+      'waze-on-cluster/src/main.cpp hud_map_mode_path'
     );
     fs.writeFileSync(mainPath, main, 'utf8');
   }

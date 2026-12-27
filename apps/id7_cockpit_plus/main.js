@@ -9,16 +9,19 @@
  * Strict Node 8.16.2 (ES2017): no optional chaining, no ??, no dependencies.
  */
 
+const fs = require('fs');
 const mgu = require('./kit/mgu');
 const fontsMod = require('./kit/fonts');
 const { tm, setLanguage } = require('./kit/i18n');
-const { installStockBmwFonts, getFontStatus } = require('./bmw_font');
+const { installStockBmwFonts, warmupCjkAsync, getFontStatus } = require('./bmw_font');
+const { DriverProfileStore, migrateLaneSettings } = require('./driver_profile');
+const { DiagRecorder } = require('./diag_recorder');
 const { SignalHub } = require('./signals');
 const { EfficiencyTracker } = require('./efficiency');
 const { VehicleProfile } = require('./vehicle_profile');
 const { OverlayRenderer } = require('./overlay_renderer');
 const { formatTemp, formatSpeed } = require('./units');
-const { reconcileVisionSettings, effectiveVisionMode, VisionModeWriter } = require('./vision_settings'); // menu lock + vision-mode file (Yanosik vs Waze)
+const { reconcileVisionSettings, effectiveVisionMode, resolveHudModeState, VisionModeWriter, HudMapModeWriter } = require('./vision_settings'); // menu lock + vision/hud-map control files
 const { formatYanosikDiagRow } = require('./yanosik_tracker');
 
 function asciiOnly(str) {
@@ -166,6 +169,18 @@ function createBackgroundRuntime(bg) {
     setLanguage(requestedUiLanguage(settings.get('uiLanguage')));
     installStockBmwFonts(fontsMod, { cacheDir: dataDir, log });
 
+    if (migrateLaneSettings(settings.values)) {
+        settings.set('hudShowLanes', settings.values.hudShowLanes !== false);
+    }
+
+    // clusterProfile was removed in v0.9.21; clear any stale saved value on boot
+    if (settings.values && settings.values.clusterProfile !== undefined) {
+        delete settings.values.clusterProfile;
+        if (settings.file) {
+            try { fs.writeFileSync(settings.file, JSON.stringify(settings.values, null, 1)); } catch (e) { /* read-only */ }
+        }
+    }
+
     // Migrate legacy v0.6/v0.7.0 rightWidgetMode dropdown into widgetMedia + widgetTrip checkboxes once
     if (settings.values && settings.values.rightWidgetMode !== undefined) {
         const leg = settings.values.rightWidgetMode;
@@ -203,27 +218,86 @@ function createBackgroundRuntime(bg) {
     // side treats a file older than 10 s as 'off' (Cockpit+ stopped or crashed). A failed write
     // is retried on the next tick.
     const visionModeWriter = new VisionModeWriter({ log });
+    const hudMapModeWriter = new HudMapModeWriter({ log });
     let runtimeStopped = false; // after cleanup() the file stays 'off' (no late tick revives the reader)
     const currentVisionMode = (vs) => (runtimeStopped ? 'off'
         : effectiveVisionMode(vs, { cockpitEnabled: settings.get('enabled') !== false }));
+    const currentHudMapMode = () => resolveHudModeState(settings, { runtimeStopped }).hudMapControl;
     visionModeWriter.write(currentVisionMode(visionSettings));
+    hudMapModeWriter.write(currentHudMapMode());
+
+    const cjkWarmupTimer = setTimeout(() => {
+        try { warmupCjkAsync(log); } catch (e) { /* non-fatal */ }
+    }, 800);
+    if (cjkWarmupTimer && typeof cjkWarmupTimer.unref === 'function') cjkWarmupTimer.unref();
 
     const hub = new SignalHub(bg);
     const effTracker = new EfficiencyTracker();
     const profileEval = new VehicleProfile();
     const renderer = new OverlayRenderer({ log, dataDir });
+    const diagRecorder = new DiagRecorder({
+        log,
+        dataDir,
+        appVersion: (bg && bg.spec && bg.spec.version) || '',
+        getIpcDiag: () => renderer.getIpcDiag(),
+        getMediaDiag: () => {
+            const mt = hub && hub.mediaTracker;
+            if (!mt) return null;
+            return Object.assign({}, mt.coverDecodeStats || {}, {
+                queryStats: mt.coverQueryStats ? Object.assign({}, mt.coverQueryStats) : undefined,
+                trackGenReasons: mt.trackGenReasons ? Object.assign({}, mt.trackGenReasons) : undefined,
+            });
+        },
+    });
+    let shutdownFlushed = false;
+    const flushOnShutdown = () => {
+        if (shutdownFlushed) return;
+        shutdownFlushed = true;
+        try {
+            diagRecorder.recordShutdownSnapshot(renderer.lastSummary, hub && hub.mediaTracker, Date.now());
+        } catch (e) { /* non-fatal */ }
+    };
+    if (bg && bg.app && typeof bg.app.on === 'function') {
+        bg.app.on('shutdown', flushOnShutdown);
+    }
+    let onProfileApplied = null;
+    const driverProfiles = new DriverProfileStore({
+        settings,
+        dataDir,
+        log,
+        onApplied: (st) => {
+            setLanguage(requestedUiLanguage(settings.get('uiLanguage')));
+            state.syncDiagDemand();
+            state.tick(Date.now(), true);
+            if (typeof onProfileApplied === 'function') onProfileApplied(st);
+        },
+    });
+    if (bg && bg.signals) driverProfiles.attach(bg.signals, log);
     let prevEnabled = settings.get('enabled') !== false;
 
+    const visiblePages = Object.create(null);
     const state = {
         hub,
         effTracker,
         profileEval,
         renderer,
+        driverProfiles,
+        diagRecorder,
+        setOnProfileApplied(fn) { onProfileApplied = fn; },
+        setPageVisible(name, shown) { visiblePages[String(name || '')] = Boolean(shown); },
+        studioDiagVisible: false,
+        studioEditing: false,
+        lastModel: null,
+        syncDiagDemand() {
+            hub.syncDemand(settings.values, { diagVisible: Boolean(state.diagVisible || state.studioDiagVisible) });
+        },
         // latest reconcileVisionSettings() result: { wazeEnabled, yanosikEnabled, wazeLocked,
         // yanosikLocked, visionMode, changed }. Consumers gate Yanosik on yanosikEnabled (Req 1.4).
         visionSettings,
         // vision-mode control file writer; lastWritten()/path for diagnostics
         visionModeWriter,
+        // HUD-map lease writer (allow | off for waze-on-cluster's HUD feed)
+        hudMapModeWriter,
         diagVisible: false,
         layoutPosVisible: false,
         alertPreviewKey: null,
@@ -265,16 +339,50 @@ function createBackgroundRuntime(bg) {
                 state.alertPreviewKey = null;
                 state.alertPreviewUntilMs = 0;
             }
-            const previewYanosikBar = Boolean(state.layoutPosVisible && settings.get('posTarget') === 'yanosik_bar');
-            const previewHudYanosik = Boolean(state.layoutPosVisible && settings.get('posTarget') === 'hud_yanosik');
-            return { telemetry, units, profile, efficiency, previewAlert, alertPreviewRemSec, previewYanosikBar, previewHudYanosik };
+            const layoutEditActive = Boolean(state.layoutPosVisible || (visiblePages.STUDIO && state.studioEditing));
+            const previewYanosikBar = Boolean(layoutEditActive && settings.get('posTarget') === 'yanosik_bar');
+            const previewHudYanosik = Boolean(layoutEditActive && settings.get('posTarget') === 'hud_yanosik');
+            const sleeping = Boolean(telemetry && (telemetry.carLocked || telemetry.huPowerOff));
+            if (sleeping) {
+                if (diagRecorder.active) diagRecorder.stop('vehicle_sleep', now);
+                const expSt = diagRecorder.getStatus(now).exportState;
+                if (expSt && (expSt.active || expSt.busy)) diagRecorder.stopExportServer();
+            }
+            return {
+                telemetry,
+                units,
+                profile,
+                efficiency,
+                layoutTarget: ((state.layoutPosVisible || (visiblePages.STUDIO && state.studioEditing)) &&
+                    !sleeping && settings.get('enabled') !== false) ? settings.get('posTarget') : null,
+                previewAlert,
+                alertPreviewRemSec,
+                previewYanosikBar,
+                previewHudYanosik,
+            };
         },
         tick(nowMs, forceUi) {
             const now = typeof nowMs === 'number' ? nowMs : Date.now();
-            // before render (which may throw): refreshes the lease every 2 s, retries a failed write
+            // before render (which may throw): refresh lease files every 2 s, retry failed writes
             visionModeWriter.write(currentVisionMode(state.visionSettings));
+            hudMapModeWriter.write(currentHudMapMode());
             const model = state.computeModel(now);
+            state.lastModel = model;
+            if (state.updateStudio) state.updateStudio(model);
+            const huOff = Boolean(model.telemetry && model.telemetry.huPowerOff);
+            if (huOff) {
+                if (!state._huPowerOffSent) {
+                    state._huPowerOffSent = true;
+                    renderer.render(model, Object.assign({}, settings.values, { enabled: false }), now);
+                }
+                syncLaneAnimTimer(false);
+                syncMediaMarqueeTimer(false);
+                syncEffBarTimer(false);
+                return model;
+            }
+            state._huPowerOffSent = false;
             renderer.render(model, settings.values, now);
+            try { diagRecorder.tick(model, renderer.lastSummary, now); } catch (e) { /* non-fatal */ }
             const animating = Boolean(model.telemetry && model.telemetry.hudNav && model.telemetry.hudNav.laneAnimating);
             syncLaneAnimTimer(animating);
             syncMediaMarqueeTimer(Boolean(renderer.mediaMarqueeActive));
@@ -286,9 +394,12 @@ function createBackgroundRuntime(bg) {
         },
         cleanup() {
             clearInterval(timer);
-            // best effort: stop the center-screen reader now instead of waiting for the 10 s lease
+            clearTimeout(cjkWarmupTimer);
+            // best effort: stop the center-screen reader now instead of waiting for the 10 s lease,
+            // and allow standalone Mapy Na Zegarach HUD map again when Cockpit+ exits.
             runtimeStopped = true;
             visionModeWriter.write('off');
+            hudMapModeWriter.write('allow');
             if (speedFastTimer) {
                 clearTimeout(speedFastTimer);
                 speedFastTimer = null;
@@ -297,9 +408,23 @@ function createBackgroundRuntime(bg) {
                 clearTimeout(mediaFastTimer);
                 mediaFastTimer = null;
             }
+            if (callRecoverTimer) {
+                clearTimeout(callRecoverTimer);
+                callRecoverTimer = null;
+            }
+            if (trimGcTimer) {
+                clearTimeout(trimGcTimer);
+                trimGcTimer = null;
+            }
             syncLaneAnimTimer(false);
-            syncMediaMarqueeTimer(false);
+            syncMediaMarqueeTimer(false, false);
             syncEffBarTimer(false);
+            flushOnShutdown();
+            if (bg && bg.app && typeof bg.app.removeListener === 'function') {
+                bg.app.removeListener('shutdown', flushOnShutdown);
+            }
+            diagRecorder.shutdown();
+            driverProfiles.stop();
             hub.stop();
             renderer.close();
         },
@@ -309,7 +434,18 @@ function createBackgroundRuntime(bg) {
     function syncLaneAnimTimer(active) {
         if (active && !laneAnimTimer) {
             laneAnimTimer = setInterval(() => {
-                try { state.tick(Date.now(), false); } catch (e) { log.warn('anim tick: ' + (e.message || e)); }
+                try {
+                    const now = Date.now();
+                    if (hub.navTracker && typeof renderer.renderHudNavFast === 'function') {
+                        const navSnap = hub.navTracker.snapshot(now);
+                        const stillAnim = Boolean(navSnap && navSnap.laneAnimating);
+                        if (renderer.renderHudNavFast(navSnap, settings.values, now)) {
+                            if (!stillAnim) syncLaneAnimTimer(false);
+                            return;
+                        }
+                    }
+                    state.tick(now, false);
+                } catch (e) { log.warn('anim tick: ' + (e.message || e)); }
             }, 50);
             if (laneAnimTimer && typeof laneAnimTimer.unref === 'function') laneAnimTimer.unref();
         } else if (!active && laneAnimTimer) {
@@ -318,12 +454,31 @@ function createBackgroundRuntime(bg) {
         }
     }
 
+    let lastTrimGcMs = 0;
+    let trimGcTimer = null;
+    function maybeTrimMemory(nowMs) {
+        if (typeof global.gc !== 'function') return;
+        const now = typeof nowMs === 'number' ? nowMs : Date.now();
+        if (trimGcTimer || (now - lastTrimGcMs) < 30000) return;
+        trimGcTimer = setTimeout(() => {
+            trimGcTimer = null;
+            try {
+                if (process.memoryUsage().rss >= 150 * 1048576) {
+                    lastTrimGcMs = Date.now();
+                    global.gc();
+                }
+            } catch (e) { /* ignore */ }
+        }, 150);
+        if (trimGcTimer && typeof trimGcTimer.unref === 'function') trimGcTimer.unref();
+    }
+
+    // ~30 fps (33 ms) subpixel CPU dirty-rect repaint of scrolling song title from v0.9.35.
     let mediaMarqueeTimer = null;
     function syncMediaMarqueeTimer(active) {
         if (active && !mediaMarqueeTimer) {
             mediaMarqueeTimer = setInterval(() => {
                 try { flushMediaFast(); } catch (e) { log.warn('marquee tick: ' + (e.message || e)); }
-            }, 66);
+            }, 33);
             if (mediaMarqueeTimer && typeof mediaMarqueeTimer.unref === 'function') mediaMarqueeTimer.unref();
         } else if (!active && mediaMarqueeTimer) {
             clearInterval(mediaMarqueeTimer);
@@ -350,6 +505,10 @@ function createBackgroundRuntime(bg) {
             clearInterval(effBarTimer);
             effBarTimer = null;
         }
+    }
+    function syncRightWidgetTimers() {
+        syncMediaMarqueeTimer(Boolean(renderer.mediaMarqueeActive));
+        syncEffBarTimer(Boolean(renderer.effBarAnimating));
     }
     let lastSpeedFastAt = 0;
     let speedFastTimer = null;
@@ -379,6 +538,7 @@ function createBackgroundRuntime(bg) {
     };
 
     let mediaFastTimer = null;
+    let lastTrimCoverRev = null;
     const flushMediaFast = () => {
         mediaFastTimer = null;
         const now = Date.now();
@@ -386,6 +546,11 @@ function createBackgroundRuntime(bg) {
             if (settings.get('enabled') === false) return;
             if (hub.mediaTracker && typeof renderer.renderMediaFast === 'function') {
                 const snap = hub.mediaTracker.snapshot(now, Boolean(settings.get('demoMode')));
+                if (snap && snap.coverRev !== undefined && snap.coverRev !== null && snap.coverRev !== lastTrimCoverRev) {
+                    const hadPrev = lastTrimCoverRev !== null;
+                    lastTrimCoverRev = snap.coverRev;
+                    if (hadPrev) maybeTrimMemory(now);
+                }
                 const handled = renderer.renderMediaFast(snap, settings.values, now);
                 syncMediaMarqueeTimer(Boolean(renderer.mediaMarqueeActive));
                 if (!handled && renderer._lastMediaCtx && renderer._lastMediaCtx.panelAllowed &&
@@ -396,13 +561,34 @@ function createBackgroundRuntime(bg) {
         } catch (e) { log.warn('media fast: ' + (e.message || e)); }
     };
 
-    hub.onCallStateChange = () => {
+    let callRecoverTimer = null;
+    hub.onCallStateChange = (st, prev) => {
+        if (callRecoverTimer) {
+            clearTimeout(callRecoverTimer);
+            callRecoverTimer = null;
+        }
         try { state.tick(Date.now(), false); } catch (e) { log.warn('call tick: ' + (e.message || e)); }
+        if (st === 0 && prev > 0) {
+            callRecoverTimer = setTimeout(() => {
+                callRecoverTimer = null;
+                try { state.tick(Date.now(), false); } catch (e) { log.warn('call recover tick: ' + (e.message || e)); }
+            }, 2100);
+            if (callRecoverTimer && typeof callRecoverTimer.unref === 'function') callRecoverTimer.unref();
+        }
     };
     hub.start();
     if (hub.mediaTracker) {
         hub.mediaTracker.onBcClick = () => {
-            try { state.tick(Date.now(), false); } catch (e) { log.warn('bc tick: ' + (e.message || e)); }
+            const now = Date.now();
+            try {
+                if (settings.get('enabled') !== false &&
+                    typeof renderer.renderRightWidgetFast === 'function' &&
+                    renderer.renderRightWidgetFast(hub.mediaTracker.snapshot(now, Boolean(settings.get('demoMode'))), settings.values, now)) {
+                    syncRightWidgetTimers();
+                    return;
+                }
+                state.tick(now, false);
+            } catch (e) { log.warn('bc tick: ' + (e.message || e)); }
         };
         hub.mediaTracker.onMediaChange = () => {
             if (!mediaFastTimer) {
@@ -428,8 +614,9 @@ function createBackgroundRuntime(bg) {
         }
         state.visionSettings = vr;
         visionModeWriter.write(currentVisionMode(vr));
+        hudMapModeWriter.write(currentHudMapMode());
         setLanguage(requestedUiLanguage(settings.get('uiLanguage')));
-        hub.syncDemand(settings.values, { diagVisible: state.diagVisible });
+        state.syncDiagDemand();
         const nowEnabled = settings.get('enabled') !== false;
         if (!prevEnabled && nowEnabled) {
             if (hub.mediaTracker && typeof hub.mediaTracker.refresh === 'function') {
@@ -446,6 +633,7 @@ function createBackgroundRuntime(bg) {
     }, 250);
     state.tick(Date.now(), false);
 
+    state.maybeTrimMemory = maybeTrimMemory;
     return state;
 }
 
@@ -456,9 +644,10 @@ mgu.run({
     async start(ctx) {
         const { ui, settings, log } = ctx;
         const runtime = ctx.background || createBackgroundRuntime(ctx);
-        const { hub, renderer, computeModel, tick, visionModeWriter } = runtime;
+        const { hub, renderer, driverProfiles, diagRecorder, computeModel, tick, visionModeWriter } = runtime;
 
-        let mainVisible = true;
+        let mainVisible = Boolean(ui && typeof ui.isVisible === 'function' && ui.isVisible('MAIN'));
+        runtime.setPageVisible('STUDIO', Boolean(ui && typeof ui.isVisible === 'function' && ui.isVisible('STUDIO')));
         let clusterVisible = false;
         let alertsVisible = false;
         let layoutPosVisible = false;
@@ -484,6 +673,7 @@ mgu.run({
             if (!lastProbeActive) {
                 try { ui.text('BTN_PROBE_BRAKE', tm('Record 30s Brake Probe')); } catch (e) { /* ignore */ }
             }
+            try { syncDiagRecordStatus(Date.now()); } catch (e) { /* ignore */ }
         };
         syncUiLanguage(true);
 
@@ -495,13 +685,28 @@ mgu.run({
         let lastVisionLocks = null;
         const syncVisionLocks = (force) => {
             const r = reconcileVisionSettings(settings);
-            const hudDisabled = r.yanosikLocked || !r.yanosikEnabled;
-            const pair = (r.wazeLocked ? 'W' : 'w') + (r.yanosikLocked ? 'Y' : 'y') + (hudDisabled ? 'H' : 'h');
+            const hs = resolveHudModeState(settings);
+            const hudDisabled = r.yanosikLocked || !r.yanosikEnabled || !hs.hudActive || hs.hudMode !== 'all';
+            const navModeEnabled = hs.allowGuidanceOnHud;
+            const telemetryEnabled = hs.allowTelemetryOnHud;
+            const pair = (r.wazeLocked ? 'W' : 'w') + (r.yanosikLocked ? 'Y' : 'y') +
+                (hudDisabled ? 'H' : 'h') + (navModeEnabled ? 'N' : 'n') + (telemetryEnabled ? 'T' : 't');
             if (!force && pair === lastVisionLocks) return;
             lastVisionLocks = pair;
             ui.enabled('SET_WAZETURNETA', !r.wazeLocked);
             ui.enabled('SET_YANOSIKALERTS', !r.yanosikLocked);
             ui.enabled('SET_HUDYANOSIK', !hudDisabled);
+            ui.enabled('SET_HUDNAVMODE', navModeEnabled);
+            ui.enabled('SET_HUDHEADWAY', telemetryEnabled);
+            ui.enabled('SET_HUDLINE1', telemetryEnabled);
+            ui.enabled('SET_HUDLINE2', telemetryEnabled);
+            ui.enabled('SET_HUDLINE3', telemetryEnabled);
+            ['SET_HUDLAYOUTPROFILE', 'SET_HUDSHOWROAD', 'SET_HUDSHOWTURN'].forEach((cid) => {
+                try { ui.enabled(cid, navModeEnabled); } catch (e) { /* optional */ }
+            });
+            ['SET_HUDSHOWVITALS', 'SET_HUDPAUSEINSPORT'].forEach((cid) => {
+                try { ui.enabled(cid, telemetryEnabled); } catch (e) { /* optional */ }
+            });
         };
         syncVisionLocks(true);
 
@@ -526,7 +731,8 @@ mgu.run({
         };
         syncGearFontSizeSetting(true);
 
-        settings.onChange((key) => {
+        settings.onChange((key, value) => {
+            driverProfiles.onSettingChanged(key, value);
             if (key === 'uiLanguage') {
                 syncUiLanguage(true);
                 tick(Date.now(), true);
@@ -536,6 +742,20 @@ mgu.run({
             syncVisionLocks(false);
             syncComfortWingsGaugeSetting(false);
             syncGearFontSizeSetting(false);
+        });
+        runtime.setOnProfileApplied(() => {
+            const vr = reconcileVisionSettings(settings);
+            if (vr.changed) {
+                settings.set('yanosikAlerts', false);
+            } else {
+                runtime.visionSettings = vr;
+                visionModeWriter.write(settings.get('enabled') !== false ? vr.visionMode : 'off');
+            }
+            syncVisionLocks(true);
+            syncComfortWingsGaugeSetting(true);
+            syncGearFontSizeSetting(true);
+            syncUiLanguage(true);
+            tick(Date.now(), true);
         });
         function setTwoRow(name, row1, row2) {
             const r1 = asciiOnly(row1);
@@ -560,9 +780,9 @@ mgu.run({
             yanosik_bar:    { label: 'Ostrzeżenie Yanosik',      xKey: 'yanosikBarNudgeX',    yKey: 'yanosikBarNudgeY',   minX: -520, maxX: 520, minY: 0,    maxY: 400 },
             eta_pill:       { label: 'Bottom ETA capsule',       xKey: 'etaPillNudgeX',       yKey: 'etaPillNudgeY',      minX: -520, maxX: 520, minY: -560, maxY: 60  },
             speed_overlay:  { label: 'Digital speed overlay',    xKey: 'speedOverlayNudgeX',  yKey: 'speedOverlayNudgeY', minX: -300, maxX: 960, minY: -300, maxY: 220 },
-            gear_d:         { label: 'Gear display',             xKey: 'gearNudgeX',          yKey: 'gearNudgeY',         minX: -300, maxX: 960, minY: -360, maxY: 220 },
+            gear_d:         { label: 'Gear display',             xKey: 'gearNudgeX',          yKey: 'gearNudgeY',         minX: -300, maxX: 1220, minY: -360, maxY: 230 },
             cluster_all:    { label: 'Cluster outer readouts',   xKey: 'clusterNudgeX',       yKey: 'clusterNudgeY',      minX: -12,  maxX: 12,  minY: -12,  maxY: 12  },
-            hud_all:        { label: 'HUD telemetry & nav',      xKey: 'hudNudgeX',           yKey: 'hudNudgeY',          minX: -40,  maxX: 40,  minY: -40,  maxY: 40  },
+            hud_all:        { label: 'HUD telemetry & nav',      xKey: 'hudNudgeX',           yKey: 'hudNudgeY',          minX: -40,  maxX: 40,  minY: -40,  maxY: 80  },
             hud_headway:    { label: 'Odstęp od auta z przodu (HUD)', xKey: 'hudHeadwayNudgeX', yKey: 'hudHeadwayNudgeY', minX: -284, maxX: 396, minY: -139, maxY: 300 },
             hud_yanosik:    { label: 'Ostrzeżenie Yanosik (HUD)', xKey: 'hudYanosikNudgeX', yKey: 'hudYanosikNudgeY', minX: -16, maxX: 276, minY: -2, maxY: 244 },
         };
@@ -701,13 +921,64 @@ mgu.run({
                 '  |  ' + tm('Gear') + ': ' + settings.display('gearDisplay');
             setTwoRow('TAB_CLUSTER', tm('Cluster'), clusLine);
 
-            const hwMode = settings.get('hudHeadway') || 'full';
-            const hudLine = tm('Nav') + ': ' + settings.display('hudNavMode') +
-                '  |  ' + tm('Headway') + ': ' + settings.display('hudHeadway') +
-                '  |  ' + settings.display('hudLine1') +
-                '/' + settings.display('hudLine2') +
-                '/' + settings.display('hudLine3');
+            const hudModeVal = resolveHudModeState(settings).hudMode;
+            const hudLine = hudModeVal === 'all'
+                ? (settings.display('hudMode') +
+                    '  |  ' + tm('Nav') + ': ' + settings.display('hudNavMode') +
+                    '  |  ' + settings.display('hudLine1') +
+                    '/' + settings.display('hudLine2') +
+                    '/' + settings.display('hudLine3'))
+                : (hudModeVal === 'guidance_only'
+                    ? (settings.display('hudMode') + '  |  ' + tm('Nav') + ': ' + settings.display('hudNavMode'))
+                    : settings.display('hudMode'));
             setTwoRow('TAB_HUD', tm('HUD'), hudLine);
+        }
+
+        function syncDiagRecordStatus(nowMs) {
+            const now = typeof nowMs === 'number' ? nowMs : Date.now();
+            const st = diagRecorder.getStatus(now);
+            const exp = st.exportState || {};
+            try {
+                if (st.active) {
+                    ui.text('BTN_REC_LOGS', tm('Stop Log Recording') + ' (' + st.events + ')');
+                } else {
+                    ui.text('BTN_REC_LOGS', tm('Record Debug Logs (30 min)'));
+                }
+            } catch (e) { /* ignore */ }
+            try {
+                if (exp.busy) {
+                    ui.text('BTN_EXPORT_LOGS', tm('Packing & Starting Log Server...'));
+                } else if (st.active || exp.active) {
+                    ui.text('BTN_EXPORT_LOGS', tm(st.active ? 'Stop recording and export' : 'Update download archive'));
+                } else {
+                    ui.text('BTN_EXPORT_LOGS', tm('Export Logs via Phone QR'));
+                }
+            } catch (e) { /* ignore */ }
+            if (ui.visible) {
+                ui.visible('BTN_STOP_EXPORT', Boolean(exp.active || exp.busy));
+                ui.visible('DIAG_LOG_QR', Boolean(!st.active && exp.active && !exp.busy && !exp.error && exp.qrPng));
+            }
+            const recCrashTag = st.recovered ? (' [' + tm('includes pre-crash history') + '] ') : ' ';
+            const recDesc = st.active
+                ? (tm('Recording') + recCrashTag +
+                    '(' + (st.totalElapsedSec > 0 ? (Math.ceil(st.totalElapsedSec / 60) + 'm / ') : '') +
+                    Math.ceil(st.remainSec / 60) + 'm left | ' + st.events + ' ev)')
+                : tm('Recording Idle');
+            let expDesc = tm('Phone QR idle');
+            if (exp.busy) expDesc = tm('Packing logs...');
+            else if (exp.error) expDesc = tm('Export Error') + ' ' + exp.error;
+            else if (exp.active && st.active) expDesc = tm('Stop recording and export');
+            else if (exp.active) {
+                const parts = [];
+                if (exp.localTime) parts.push(exp.localTime);
+                else if (exp.archiveName) parts.push(exp.archiveName);
+                if (exp.durationSec > 0) {
+                    parts.push(exp.durationSec < 60 ? (exp.durationSec + 's') : (Math.ceil(exp.durationSec / 60) + 'm'));
+                }
+                parts.push(Math.max(1, Math.round((exp.archiveSize || 0) / 1024)) + ' KB');
+                expDesc = parts.join(' | ');
+            }
+            setTwoRow('DIAG_LOG_STATUS', tm('Diagnostic Log Recording & Export'), recDesc + ' | ' + expDesc);
         }
 
         function updateDiagRows(model) {
@@ -729,7 +1000,9 @@ mgu.run({
                             : (sum.panelAllowed ? ('panel ' + renderer.slotStatus.panelSlot + ' [RW:' + (sum.rightWidgetPage || 'off') + ']') : 'cluster idle'))));
             const hudNote = sum.hudYieldedToNav ? ('HUD yielded (' + (yieldReasonName(sum.hudYieldReason) || tm('nav')) + ')')
                 : (sum.wocHudOverlay ? 'HUD 3-line over Waze'
-                    : (sum.showOwnHudNav ? ('HUD ' + (sum.showHudRoad ? 'RoadBanner+Nav' : 'FullNav')) : (sum.showHud ? 'HUD 3-line' : 'HUD off')));
+                    : (sum.showOwnHudNav ? ('HUD ' + (sum.showHudRoad ? 'RoadBanner+Nav' : 'FullNav'))
+                        : (sum.showHud ? 'HUD 3-line' : (sum.showHudYanosik ? 'HUD Yanosik' : 'HUD off'))));
+            const hudModeDiag = 'hud=' + (sum.hudMode || 'all') + '(woc:' + (sum.hudMapControl || 'allow') + ')';
             const fSt = getFontStatus();
             const fontTag = fSt.source === 'bmw_stock_ttf'
                 ? 'BMW TTF'
@@ -753,7 +1026,7 @@ mgu.run({
             setTwoRow(
                 'DIAG_RENDER',
                 'Cluster & HUD Renderer (' + connState + ' - Font: ' + fontTag + ')',
-                clusterModeNote + ' | ' + hostTag + (sum.mapHostedInto ? '->' + sum.mapHostedInto : '') + maskTag + guardTag + ' | ' + wocTag + ' | ' + hudNote + ' | Layers: ' + renderer.layerCount() + '/64 (' +
+                clusterModeNote + ' | ' + hostTag + (sum.mapHostedInto ? '->' + sum.mapHostedInto : '') + maskTag + guardTag + ' | ' + wocTag + ' | ' + hudModeDiag + ' ' + hudNote + ' | Layers: ' + renderer.layerCount() + '/64 (' +
                     (renderer.pixelBytesTotal() / 1048576).toFixed(2) + ' MiB)' + refusedNote
             );
 
@@ -769,8 +1042,11 @@ mgu.run({
                 (typeof sum.turnDistMeters === 'number' ? (' | Turn:' + sum.turnDistMeters + 'm') : '') +
                 (hn.show && hn.show.src ? (' | Src:' + hn.show.src) : '') +
                 (hn.routeActive ? (' | ev=' + (hn.lastEventCount || 0) + '/' + (hn.lastEventRaw || 0) + (hn.lastEventKinds && hn.lastEventKinds.length ? '(' + hn.lastEventKinds.join(',') + ')' : '')) : '');
+            const dpSt = driverProfiles.getStatus();
+            const dpTag = dpSt.profileId ? (' | Key:' + dpSt.shortId + (dpSt.own ? '(Own)' : '(Shared)')) : '';
             const navDetail = (hn.summary || 'No active route') +
                 cockpitNavNote +
+                dpTag +
                 (hn.hudSlots ? (' | DCSM: ' + hn.hudSlots) : '') +
                 ' | Mode: ' + navModeLabel;
             setTwoRow(
@@ -812,7 +1088,8 @@ mgu.run({
                 effectiveVisionMode(yRec, { cockpitEnabled: settings.get('enabled') !== false });
             const yModeAgeMs = visionModeWriter ? visionModeWriter.modeAgeMs() : 0;
             const yBarShown = Boolean(sum.showPanelYanosikBar || sum.showNativeMapYanosikBar);
-            const yRow = formatYanosikDiagRow(yd, yRec, yModeWritten, yModeAgeMs, yBarShown);
+            const yHudShown = Boolean(sum.showHudYanosik);
+            const yRow = formatYanosikDiagRow(yd, yRec, yModeWritten, yModeAgeMs, yBarShown, yHudShown);
             setTwoRow('DIAG_YANOSIK', yRow.row1, yRow.row2);
 
             const lv = t.leadVehicle || {};
@@ -938,8 +1215,11 @@ mgu.run({
                     ' | IAT: ' + fmtTempAscii(t.iatC, units)
             );
 
+            const gdActive = sum.showGearDigit ? 'bottom next to D'
+                : (sum.gearDisplay === 'below_speed' && sum.inNormalD ? 'below speed'
+                    : (sum.gearDisplay === 'off' ? 'off' : 'hidden'));
             const gearDesc = sum.inNormalD
-                ? ('D' + Math.round(t.gear) + ' (white digit shown next to D)')
+                ? ('D' + Math.round(t.gear) + ' [' + gdActive + (sum.mdriveActive ? ', MDrive' : '') + ']')
                 : ((t.stage || '--') + ' / prog=' + (t.program || 'D') + ' / gear=' + (t.gear !== null ? t.gear : '--') + ' (hidden)');
             const swTag = t.driverBraking === true ? 'ON' : (t.driverBraking === false ? 'OFF' : '--');
             const barTag = (typeof t.brakeBar === 'number' && isFinite(t.brakeBar)) ? (t.brakeBar.toFixed(1) + ' bar, ') : '';
@@ -986,6 +1266,18 @@ mgu.run({
             syncChargingWidgetCheckbox(model, clusterVisible || forceUi);
             if (alertsVisible || forceUi) syncAlertPreviewStatus(model);
             if (layoutPosVisible || forceUi) syncLayoutPosStatus();
+            if (runtime.clusterMenuShown || forceUi) {
+                const mode = renderer.wazeStatus && renderer.wazeStatus.turnCard;
+                const active = mode === 'top' || mode === 'bottom';
+                const detail = active && settings.get('clusterTurnCard') !== false
+                    ? tm('Two turn cards enabled')
+                    : tm('Map turn card');
+                try {
+                    setTwoRow('WOC_CARD_STATUS', detail, renderer.cardRequestStatus(now) ||
+                        tm(active ? (mode === 'top' ? 'At the top' : 'Below the arrow') :
+                            (mode === 'off' ? 'Off' : 'Status unavailable')));
+                } catch (e) { /* optional component */ }
+            }
 
             if ((mainVisible || forceUi) && (forceUi || now - lastMainUpdate >= 1000)) {
                 lastMainUpdate = now;
@@ -993,7 +1285,10 @@ mgu.run({
             }
             if ((diagVisible || forceUi) && (forceUi || now - lastDiagUpdate >= 240)) {
                 lastDiagUpdate = now;
-                try { updateDiagRows(model); } catch (e) { log.warn('diag update: ' + (e.message || e)); }
+                try {
+                    updateDiagRows(model);
+                    syncDiagRecordStatus(now);
+                } catch (e) { log.warn('diag update: ' + (e.message || e)); }
             }
         };
 
@@ -1005,11 +1300,12 @@ mgu.run({
             ui.open('UNITS');
         });
 
-        ui.onClick('BTN_ALERTS_MENU', () => {
+        ui.onClick('BTN_ALERTS_MENU', openAlerts);
+        function openAlerts() {
             alertsVisible = true;
             syncAlertPreviewStatus(computeModel(Date.now()));
             ui.open('ALERTS');
-        });
+        }
 
         const alertButtons = [
             ['ALERT_TPMS_LOW', 'tpms_low'],
@@ -1065,12 +1361,13 @@ mgu.run({
         ui.onClick('BTN_POS_RIGHT', () => { nudgeSelectedPos(1, 0); });
         ui.onClick('BTN_POS_UP', () => { nudgeSelectedPos(0, -1); });
         ui.onClick('BTN_POS_DOWN', () => { nudgeSelectedPos(0, 1); });
-        ui.onClick('BTN_POS_RESET_ONE', () => {
+        ui.onClick('BTN_POS_RESET_ONE', resetSelectedPos);
+        function resetSelectedPos() {
             const cfg = currentPosTarget();
             settings.set(cfg.xKey, 0);
             settings.set(cfg.yKey, 0);
             syncLayoutPosStatus();
-        });
+        }
         ui.onClick('BTN_POS_RESET_ALL', () => {
             Object.keys(POS_TARGETS).forEach((k) => {
                 settings.set(POS_TARGETS[k].xKey, 0);
@@ -1089,23 +1386,33 @@ mgu.run({
             ui.checked('WIDGET_CHARGING', Boolean(lastChargingActive));
         });
 
-        ui.onClick('BTN_DIAG', () => {
+        ui.onClick('BTN_DIAG', openDiagnostics);
+        function openDiagnostics() {
             diagVisible = true;
             runtime.diagVisible = true;
-            hub.syncDemand(settings.values, { diagVisible: true });
+            runtime.syncDiagDemand();
             tick(Date.now(), true);
+            syncDiagRecordStatus(Date.now());
             ui.open('DIAG');
-        });
+        }
 
-        ui.onClick('BTN_READ_NOW', () => {
+        try {
+            ui.onClick('BTN_WOC_OFF', () => {
+                renderer.requestMapCardOff(Date.now());
+                tick(Date.now(), true);
+            });
+        } catch (e) { /* optional button */ }
+
+        ui.onClick('BTN_READ_NOW', readSensors);
+        function readSensors() {
             ui.text('BTN_READ_NOW', tm('Reading UDS...'));
-            hub.pollNow().then(() => {
+            return hub.pollNow().then(() => {
                 ui.text('BTN_READ_NOW', tm('Read UDS Sensors Now'));
                 tick(Date.now(), true);
             }).catch(() => {
                 ui.text('BTN_READ_NOW', tm('Read UDS Sensors Now'));
             });
-        });
+        }
 
         ui.onClick('BTN_PROBE_BRAKE', () => {
             lastProbeActive = true;
@@ -1115,7 +1422,142 @@ mgu.run({
             }).catch(() => {});
         });
 
+        function toggleRecording() {
+            const now = Date.now();
+            if (diagRecorder.active) {
+                diagRecorder.stop('manual', now);
+            } else {
+                diagRecorder.start(now);
+            }
+            syncDiagRecordStatus(now);
+            tick(now, true);
+        }
+        function stopExport() {
+            diagRecorder.stopExportServer();
+            syncDiagRecordStatus(Date.now());
+        }
+        function exportLogs() {
+            const now = Date.now();
+            const cur = diagRecorder.getStatus(now).exportState;
+            if (cur.busy) return;
+            if (diagRecorder.active) diagRecorder.stop('manual', now);
+            const m = computeModel(now);
+            const snap = {
+                version: (ctx.spec && ctx.spec.version) || '',
+                driverProfile: driverProfiles.getStatus(),
+                settings: settings.values,
+                summary: renderer.lastSummary || null,
+                telemetry: m ? m.telemetry : null,
+            };
+            diagRecorder.requestExport(snap, (expSt) => {
+                if (expSt && expSt.qrPng && typeof ui.image === 'function') {
+                    try { ui.image('DIAG_LOG_QR', expSt.qrPng); } catch (e) { /* ignore */ }
+                }
+                syncDiagRecordStatus(Date.now());
+            });
+            syncDiagRecordStatus(now);
+        }
+        try { ui.onClick('BTN_REC_LOGS', toggleRecording); } catch (e) { /* optional */ }
+        try { ui.onClick('BTN_EXPORT_LOGS', exportLogs); } catch (e) { /* optional */ }
+        try { ui.onClick('BTN_STOP_EXPORT', stopExport); } catch (e) { /* optional */ }
+
+        const studio = require('./cockpit_menu').createMenu(ctx, {
+            targets: POS_TARGETS,
+            nudge: nudgeSelectedPos,
+            reset: resetSelectedPos,
+            recording: () => diagRecorder.getStatus(Date.now()),
+            record: toggleRecording,
+            read: readSensors,
+            details: openDiagnostics,
+            alerts: openAlerts,
+            classicMenu() { ui.open('MAIN'); },
+            diagActive(on) {
+                runtime.studioDiagVisible = Boolean(on);
+                runtime.syncDiagDemand();
+            },
+            sensors() {
+                const m = runtime.lastModel || computeModel(Date.now());
+                const t = m.telemetry || {};
+                const u = m.units || {};
+                const p = m.profile || {};
+                const sum = renderer.lastSummary || {};
+                const ds = (hub.uds && hub.uds.stats) || {};
+                const mem = process.memoryUsage();
+                const mb = (b) => Math.round(b / 1048576) + 'MB';
+                const fT = (c) => (typeof c === 'number' && isFinite(c))
+                    ? (u.tempUnit === 'F' ? (Math.round(c * 9 / 5 + 32) + ' \u00b0F') : (Math.round(c) + ' \u00b0C')) : '--';
+                const tp = t.tpms || {};
+                const fTp = (c) => {
+                    const it = tp[c];
+                    if (!it || typeof it.pressureBar !== 'number') return '--';
+                    const pv = u.pressUnit === 'psi' ? (it.pressureBar * 14.5038).toFixed(0) + ' psi' : it.pressureBar.toFixed(2) + ' bar';
+                    const tv = (typeof it.tempC === 'number' && isFinite(it.tempC)) ? (' ' + fT(it.tempC)) : '';
+                    return pv + tv;
+                };
+                const dsc = t.dscBrake || {};
+                const hn = t.hudNav || {};
+                const dpSt = driverProfiles.getStatus();
+                const hero = sum.hero ? (sum.hero.value + ' ' + sum.hero.unit) : '--';
+                const spdStr = (typeof t.speedKmh === 'number' && isFinite(t.speedKmh))
+                    ? (function () { const s = formatSpeed(t.speedKmh, u); return s.value + ' ' + s.unit; })()
+                    : '--';
+                const rpmStr = (typeof t.rpm === 'number' && isFinite(t.rpm)) ? (Math.round(t.rpm) + ' rpm') : '--';
+                const vr = runtime.visionSettings || reconcileVisionSettings(settings);
+                const ya = t.yanosikAlert || null;
+                const yLabel = !vr.yanosikEnabled ? (vr.wazeEnabled ? 'Waze OCR' : tm('Off'))
+                    : (ya ? (ya.category + ' ' + Math.round(ya.distM) + ' m') : 'Yanosik OK');
+                return {
+                    power: [
+                        [tm('Vehicle'), String(p.vehicleType || '--').toUpperCase() + (t.demo ? ' DEMO' : ' LIVE') + ' / ' + vehicleModeName(p.mode)],
+                        [tm('Efficiency'), hero + ' | ' + (sum.subText || '--')],
+                        [tm('Speed / RPM'), spdStr + ' @ ' + rpmStr],
+                        [tm('HV Battery'), (typeof t.soc === 'number' ? t.soc.toFixed(1) + '%' : '--') + ' | ' + (typeof t.hvKw === 'number' ? t.hvKw.toFixed(1) + ' kW' : '--') + ' | ' + (typeof t.hvVolts === 'number' ? Math.round(t.hvVolts) + ' V' : '--')],
+                        [tm('Range'), 'EV ' + (typeof t.erangeKm === 'number' ? Math.round(t.erangeKm) + ' km' : '--') + ' | Paliwo ' + (typeof t.frangeKm === 'number' ? Math.round(t.frangeKm) + ' km' : '--')],
+                    ],
+                    temps: [
+                        [tm('Oil Temp'), fT(t.oilTempC)],
+                        [tm('Coolant Temp'), fT(t.coolantTempC)],
+                        [tm('Gearbox Oil'), fT(t.gearboxOilC)],
+                        [tm('Intake Air (IAT)'), fT(t.iatC)],
+                        [tm('Cabin Temp'), fT(t.cabinTempC) + (t.cabinHvacMode ? (' [' + String(t.cabinHvacMode).toUpperCase() + ']') : '')],
+                        [tm('HV Batt Temp'), fT(t.battTempC)],
+                    ],
+                    chassis: [
+                        [tm('Gear / Stage'), (t.stage || '--') + ' / ' + (t.program || 'D') + ' / G' + (t.gear != null ? Math.round(t.gear) : '-')],
+                        [tm('Brake Pressure'), (typeof dsc.caliperBar === 'number' ? dsc.caliperBar.toFixed(1) + ' bar' : (typeof t.brakeBar === 'number' ? t.brakeBar.toFixed(1) + ' bar' : '--')) + (typeof t.frictionG === 'number' ? (' / ' + t.frictionG.toFixed(2) + ' g') : '')],
+                        ['FL / FR', fTp('FL') + '  |  ' + fTp('FR')],
+                        ['RL / RR', fTp('RL') + '  |  ' + fTp('RR')],
+                    ],
+                    aux: [
+                        [tm('12V Battery'), (typeof t.v12 === 'number' ? t.v12.toFixed(2) + ' V' : '--') + '  |  ' + (typeof t.soc12 === 'number' ? Math.round(t.soc12) + '%' : '--')],
+                        [tm('UDS Traffic'), 'sent=' + (ds.sent || 0) + ' ok=' + (ds.replies || 0) + ' miss=' + (ds.missed || 0)],
+                        [tm('OAP Memory'), 'RSS ' + mb(mem.rss) + ' | Heap ' + mb(mem.heapUsed) + ' | Ext ' + mb(mem.external)],
+                        [tm('Alert'), p.alert ? p.alert.label : tm('Nominal')],
+                        [tm('Font'), String(sum.fontSource || '--')],
+                    ],
+                    nav: [
+                        [tm('Map Host'), String(settings.get('mapHostMode') || '--') + ' (' + String(renderer.hostingState || '--') + ')'],
+                        [tm('HUD Mode'), String(sum.hudMode || 'all') + ' (woc:' + String(sum.hudMapControl || 'allow') + ') / ' + String(settings.get('hudNavMode') || '--')],
+                        ['Yanosik / Waze', yLabel + (hn.guide ? (' | ' + hn.guide) : '')],
+                        [tm('Driver Profile'), dpSt.profileId ? (dpSt.shortId + ' (' + (dpSt.own ? tm('Own') : tm('Shared')) + ')') : '--'],
+                    ],
+                };
+            },
+            exportLogs,
+            stopExport,
+            editing(active) {
+                runtime.studioEditing = Boolean(active);
+                tick(Date.now(), true);
+            },
+        });
+        runtime.updateStudio = studio.update;
+
         ui.onVisible((name, shown) => {
+            runtime.setPageVisible(name, shown);
+            if (name === 'STUDIO') {
+                studio.visible(shown);
+                if (!shown && typeof runtime.maybeTrimMemory === 'function') runtime.maybeTrimMemory();
+            }
             if (name === 'MAIN') {
                 mainVisible = shown;
                 if (shown) tick(Date.now(), true);
@@ -1133,23 +1575,38 @@ mgu.run({
                 runtime.layoutPosVisible = shown;
                 if (shown) syncLayoutPosStatus();
                 tick(Date.now(), shown);
+            } else if (name === 'HUD') {
+                if (shown) syncVisionLocks(true);
             } else if (name === 'COCKPIT_NAV') {
                 // the HMI may rebuild the screen (updateResources after a language change): re-send the locks
+                runtime.clusterMenuShown = shown;
                 if (shown) {
                     syncVisionLocks(true);
                     syncComfortWingsGaugeSetting(true);
+                    tick(Date.now(), true);
                 }
             } else if (name === 'DIAG') {
                 diagVisible = shown;
                 runtime.diagVisible = shown;
-                hub.syncDemand(settings.values, { diagVisible: shown });
-                if (shown) tick(Date.now(), true);
+                runtime.syncDiagDemand();
+                if (shown) {
+                    const now = Date.now();
+                    tick(now, true);
+                    syncDiagRecordStatus(now);
+                    const st = diagRecorder.getStatus(now).exportState;
+                    if (st && st.active && st.qrPng && typeof ui.image === 'function') {
+                        try { ui.image('DIAG_LOG_QR', st.qrPng); } catch (e) { /* ignore */ }
+                    }
+                }
             }
         });
 
         tick(Date.now(), true);
 
-        ctx.stop = runtime.cleanup;
-        return runtime.cleanup;
+        ctx.stop = () => {
+            studio.visible(false);
+            return runtime.cleanup();
+        };
+        return ctx.stop;
     },
 });

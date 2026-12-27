@@ -1,9 +1,9 @@
 {
   "id": "cockpit-fullview",
   "kind": "tool",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "title": "Cockpit+ FullView Companion",
-  "description": "Configures waze-on-cluster for pure 1632x720 FullView CarPlay/AMAP/Baidu map projection alongside Cockpit+ by disabling overlapping C++ speed/guidance/trip pods cleanly and reversibly",
+  "description": "Configures waze-on-cluster for pure 1632x720 FullView CarPlay map projection alongside Cockpit+ by disabling overlapping C++ speed/guidance/trip pods cleanly, preparing shared BMW fonts, and bundling the on-demand QR diagnostic log exporter",
   "author": "Hyperionism",
   "mguHmi": ["ID7"],
   "requires": {
@@ -13,13 +13,48 @@
   "uninstallable": true,
   "files": [
     {
+      "path": "cjk_gothic.pack",
+      "mode": "0644",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "path": "bmw_font.js",
+      "mode": "0644",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
       "path": "cockpit_fullview.js",
+      "mode": "0755",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "path": "cockpit_logs.js",
       "mode": "0755",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   ],
-  "units": [],
-  "restart": [],
+  "units": [
+    {
+      "name": "cockpit-logs.socket",
+      "from": "cockpit-logs.socket"
+    },
+    {
+      "name": "cockpit-logs.service",
+      "from": "cockpit-logs.service"
+    }
+  ],
+  "enable": [
+    {
+      "unit": "cockpit-logs.socket",
+      "target": "multi-user.target"
+    }
+  ],
+  "recmgr": [
+    "cockpit-logs"
+  ],
+  "restart": [
+    "cockpit-logs.socket"
+  ],
   "activate": ["node", "cockpit_fullview.js", "activate"],
   "deactivate": ["node", "cockpit_fullview.js", "deactivate"]
 }

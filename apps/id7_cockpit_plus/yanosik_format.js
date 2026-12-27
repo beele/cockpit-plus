@@ -52,6 +52,73 @@ function formatYanosikBarText(shortName, meters, lang) {
 }
 
 /**
+ * Alert_Bar text parts with section_control speed limit + post-entry "za"/"in" omission.
+ * Non-section alerts keep the standard "<shortName> za|in <dist>" phrasing.
+ *
+ * @param {object} alert
+ * @param {string} fallbackName
+ * @param {string} lang
+ * @returns {{name:string,connector:string,dist:string,lead:string,text:string}}
+ */
+function formatYanosikAlertBarParts(alert, fallbackName, lang) {
+    const a = alert || {};
+    const isSec = a.category === 'section_control';
+    const limit = (isSec && typeof a.speedLimitKmh === 'number' && isFinite(a.speedLimitKmh) && a.speedLimitKmh > 0)
+        ? Math.round(a.speedLimitKmh) : 0;
+    const inProgress = Boolean(isSec && a.sectionInProgress);
+    const dist = formatYanosikDistance(Number(a.distM) || 0, lang);
+    let name;
+    let connector;
+    if (isSec && limit > 0) {
+        name = (lang === 'pl' ? 'Odcinkowy ' : 'Section ') + limit + ' km/h';
+        connector = inProgress ? ' ' : (lang === 'pl' ? ' za ' : ' in ');
+    } else {
+        name = String(fallbackName || '');
+        connector = (isSec && inProgress) ? ' ' : (lang === 'pl' ? ' za ' : ' in ');
+    }
+    const lead = name + connector;
+    return {
+        name,
+        connector,
+        dist,
+        lead,
+        text: lead + dist,
+    };
+}
+
+/**
+ * Plain-text HUD parts; only section_control with a valid speedLimitKmh includes the
+ * "<N> KM/H" limit and omits "ZA"/"IN" once section measurement is active.
+ */
+function formatYanosikAlertHudParts(alert, fallbackName, lang) {
+    const a = alert || {};
+    const isSec = a.category === 'section_control';
+    const limit = (isSec && typeof a.speedLimitKmh === 'number' && isFinite(a.speedLimitKmh) && a.speedLimitKmh > 0)
+        ? Math.round(a.speedLimitKmh) : 0;
+    if (!isSec || limit <= 0) {
+        if (isSec && a.sectionInProgress) {
+            const name = String(fallbackName || '').trim().toUpperCase();
+            const dist = formatYanosikDistance(Number(a.distM) || 0, lang).toUpperCase();
+            if (!name && !dist) return null;
+            const lead = name ? (name + (dist ? ' ' : '')) : '';
+            return { name, dist, lead, text: lead + dist };
+        }
+        return formatYanosikHudParts(fallbackName, Number(a.distM) || 0, lang);
+    }
+    const inProgress = Boolean(a.sectionInProgress);
+    const name = (lang === 'pl' ? 'ODCINKOWY ' : 'SECTION ') + limit + ' KM/H';
+    const dist = formatYanosikDistance(Number(a.distM) || 0, lang).toUpperCase();
+    const sep = dist ? (inProgress ? ' ' : (lang === 'pl' ? ' ZA ' : ' IN ')) : '';
+    const lead = name + sep;
+    return {
+        name,
+        dist,
+        lead,
+        text: lead + dist,
+    };
+}
+
+/**
  * Compose plain-text HUD Yanosik alert parts without filler words or glass plate
  * ("POLICJA 1,4 KM" / "FOTORADAR 650 M" / "POLICE 1.4 KM").
  *
@@ -77,4 +144,6 @@ module.exports = {
     formatYanosikDistance,
     formatYanosikBarText,
     formatYanosikHudParts,
+    formatYanosikAlertBarParts,
+    formatYanosikAlertHudParts,
 };

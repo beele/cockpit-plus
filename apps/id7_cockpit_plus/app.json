@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
-  "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 offers FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.34: improved Yanosik alerts detection and HUD display, map day/night mode fixes, and D1-D8 bottom-bar gear display fix. IMPORTANT: Yanosik Alerts cannot run simultaneously with Waze Turn Card OCR due to CPU limits. For these features to work properly: 1) for Yanosik Alerts, keep Yanosik running in the background with CarPlay visible on the main screen; 2) for Waze Turn Cards, keep the Waze app open full-screen on the main CarPlay screen. INSTALLATION ISSUE? Solution at: tinyurl.com/3ttw2cva",
-  "version": "0.9.34",
+  "title": "Cockpit+ PL",
+  "description": "Cockpit+ for BMW iDrive 7 offers FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.10.1 introduces a redesigned settings UI for Cockpit+ PL, performance improvements, extended HUD configuration options, and fixes D1-D8 gear display on the bottom bar. IMPORTANT: Yanosik Alerts cannot run simultaneously with Waze Turn Card OCR due to CPU limits. For these features to work properly: 1) for Yanosik Alerts, keep Yanosik running in the background with CarPlay visible on the main screen; 2) for Waze Turn Cards, keep the Waze app open full-screen on the main CarPlay screen. INSTALLATION ISSUE? Solution at: tinyurl.com/3ttw2cva",
+  "version": "0.10.1",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -12,14 +12,15 @@
     "redline_nav.js": "apps/redline/nav.js"
   },
   "bundleNotices": [
-    "Cockpit+ (id7_cockpit_plus) - GNU General Public License v3.0 (GPL-3.0, see LICENSE).",
-    "Built upon chyiz/idrive7-cluster-plus (GPL-3.0) with Cockpit+ 5AU lane guidance, iOS turn card, ETA pill, and adjustable layout.",
+    "Cockpit+ PL (id7_cockpit_plus) - GNU General Public License v3.0 (GPL-3.0, see LICENSE).",
+    "Original Upstream: Copyright (C) 2026 Hyperionism (github.com/Hyperionism/idrive7-cockpit-plus).",
+    "Built upon chyiz/idrive7-cluster-plus (GPL-3.0) with Polish UI, Yanosik Alerts, Waze OCR cards, Comfort Wings Map, Studio UI & Diagnostics.",
     "",
     "Bundled runtime dependencies retain their upstream licenses:",
     "- kit/*, redline_hud_nav.js, redline_nav.js: MIT License (cauliflowermossgrape/idrive7-apps)",
     "- cluster_render_client.js: MPL-2.0, Copyright (C) 2026 Robert Nisipeanu",
     "- jpeg_decoder.js (jpeg-js 0.4.4): Apache-2.0 / BSD-3-Clause",
-    "- kit/fonts/{bold,gear,label,light,num}.json: Ubuntu Font Licence 1.0 (LICENSE-UbuntuFont.txt)",
+    "- kit/fonts/{bold,gear,label,light,num,studio}.json: Ubuntu Font Licence 1.0 (LICENSE-UbuntuFont.txt)",
     "- latin_auto.pack, kit/fonts/cjk.json & cjk_gothic.pack: Noto Sans & Noto Sans CJK (SC/JP/TC/KR), SIL Open Font License 1.1 (LICENSE-NotoSansCJK.txt)"
   ],
   "repoTitle": "Repozytorium GitHub",
@@ -33,9 +34,13 @@
     "cluster-render": "2.10.0",
     "waze-on-cluster": "2.18.5",
     "robertn_waze_cluster": "0.10.2",
-    "cockpit-fullview": "1.1.2"
+    "cockpit-fullview": "1.2.0"
   },
   "signals": {
+    "de.bmw.infotainment.controlelements.FrontCCU": {
+      "_optional": "Read rotary input only while the graphical STUDIO menu has focus without a renderer controller",
+      "statusRotaryEncoderState": "rs"
+    },
     "de.bmw.infotainment.vehicle.CDS": {
       "statusEngineSpeed2": "rs",
       "statusEngineTemperature": "rs",
@@ -283,12 +288,42 @@
   },
   "screens": [
     {
+      "name": "STUDIO",
+      "kind": "canvas",
+      "title": "Cockpit+ PL",
+      "graphic": "STUDIO_GFX",
+      "bar": false,
+      "buttons": [
+        [
+          "ST_PREV",
+          "Poprzednia"
+        ],
+        [
+          "ST_NEXT",
+          "Następna"
+        ],
+        [
+          "ST_OK",
+          "Wybierz"
+        ],
+        [
+          "ST_BACK",
+          "Wstecz"
+        ]
+      ]
+    },
+    {
       "name": "MAIN",
       "kind": "menu",
-      "title": "Cockpit+",
+      "title": "Cockpit+ PL",
       "settings": false,
       "repoLink": false,
       "items": [
+        [
+          "button",
+          "BTN_STUDIO",
+          "Menu graficzne (STUDIO)"
+        ],
         [
           "tworow",
           "STATUS_SUMMARY",
@@ -323,6 +358,7 @@
       "repoLink": true,
       "settings": [
         "enabled",
+        "driverProfileOwn",
         "displayTarget",
         "vehicle",
         "uiLanguage",
@@ -351,7 +387,10 @@
         "fuelEffUnit",
         "evEffUnit",
         "pressUnit",
-        "coldOilC"
+        "coldOilC",
+        "oilWarnC",
+        "coolantWarnC",
+        "gearboxWarnC"
       ]
     },
     {
@@ -428,6 +467,7 @@
         "mediaShowAlbum",
         "widgetTrip",
         "efficiencyWidgetStyle",
+        "tripArcTheme",
         "rightWidgetTextOutline",
         "odoFontSize",
         "widgetTpms",
@@ -457,10 +497,22 @@
       "settings": [
         "mapHostMode",
         "comfortWingsGaugeType",
+        "clusterPauseInSport",
+        "callsHudOnly",
         "nativeMapZoom",
         "mapBezelFeather",
         "mapBezelFeatherCustomPx",
         "clusterTurnCard",
+        [
+          "tworow",
+          "WOC_CARD_STATUS",
+          "Karta manewru na mapie"
+        ],
+        [
+          "button",
+          "BTN_WOC_OFF",
+          "Wyłącz kartę manewru mapy"
+        ],
         "turnCardTriggerM",
         "turnCardAlign",
         "turnCardScale",
@@ -536,8 +588,14 @@
       "title": "HUD",
       "repoLink": false,
       "settings": [
+        "hudMode",
         "hudNavMode",
+        "hudLayoutProfile",
+        "hudPauseInSport",
+        "hudShowRoad",
+        "hudShowTurn",
         "hudHeadway",
+        "hudShowVitals",
         "hudLine1",
         "hudLine2",
         "hudLine3",
@@ -563,6 +621,30 @@
           "button",
           "BTN_PROBE_BRAKE",
           "Zapisz próbę hamulców i HUD (30 s)"
+        ],
+        [
+          "button",
+          "BTN_REC_LOGS",
+          "Nagrywaj logi diagnostyczne (30 min)"
+        ],
+        [
+          "button",
+          "BTN_EXPORT_LOGS",
+          "Eksportuj logi (kod QR na telefon)"
+        ],
+        [
+          "button",
+          "BTN_STOP_EXPORT",
+          "Zatrzymaj udostępnianie logów"
+        ],
+        [
+          "tworow",
+          "DIAG_LOG_STATUS",
+          "Nagrywanie i eksport logów diagnostycznych"
+        ],
+        [
+          "graphic",
+          "DIAG_LOG_QR"
         ],
         [
           "tworow",
@@ -645,6 +727,12 @@
       "default": true
     },
     {
+      "key": "driverProfileOwn",
+      "label": "Pamiętaj ustawienia osobno dla kluczyka",
+      "type": "bool",
+      "default": false
+    },
+    {
       "key": "displayTarget",
       "label": "Wyświetlaj na",
       "type": "choice",
@@ -717,6 +805,34 @@
       ]
     },
     {
+      "key": "tripArcTheme",
+      "label": "Motyw paska zużycia",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        [
+          "auto",
+          "Auto (wg pojazdu)"
+        ],
+        [
+          "gray",
+          "Grafitowy gradient"
+        ],
+        [
+          "orange",
+          "Dynamiczny pomarańcz"
+        ],
+        [
+          "blue",
+          "Błękit Efficiency"
+        ],
+        [
+          "red",
+          "Wyścigowa czerwień"
+        ]
+      ]
+    },
+    {
       "key": "rightWidgetTextOutline",
       "label": "Delikatny czarny obrys tekstu prawego widżetu",
       "type": "bool",
@@ -757,6 +873,34 @@
       "default": false
     },
     {
+      "key": "hudMode",
+      "label": "Tryb HUD",
+      "type": "choice",
+      "default": "all",
+      "options": [
+        [
+          "all",
+          "Wszystko"
+        ],
+        [
+          "yanosik_only",
+          "Tylko ostrzeżenia Yanosik"
+        ],
+        [
+          "guidance_only",
+          "Tylko wskazówki dojazdu"
+        ],
+        [
+          "map_only",
+          "Tylko mapa"
+        ],
+        [
+          "off",
+          "Wył. (off)"
+        ]
+      ]
+    },
+    {
       "key": "hudNavMode",
       "label": "HUD podczas nawigacji",
       "type": "choice",
@@ -780,6 +924,46 @@
           "Ukryj dane HUD na całej trasie"
         ]
       ]
+    },
+    {
+      "key": "hudLayoutProfile",
+      "label": "Układ wysokości HUD",
+      "type": "choice",
+      "default": "standard",
+      "options": [
+        [
+          "standard",
+          "Standardowa wysokość"
+        ],
+        [
+          "reduced",
+          "Kompaktowy (mniejszy z rozwinięciem)"
+        ]
+      ]
+    },
+    {
+      "key": "hudPauseInSport",
+      "label": "Auto-pauza HUD w trybie Sport",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "hudShowRoad",
+      "label": "Baner nazwy drogi i zjazdu na HUD",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudShowTurn",
+      "label": "Strzałka manewru i dystans na HUD",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudShowVitals",
+      "label": "Telemetria po lewej stronie HUD",
+      "type": "bool",
+      "default": true
     },
     {
       "key": "hudHeadway",
@@ -1332,6 +1516,54 @@
       ]
     },
     {
+      "key": "oilWarnC",
+      "label": "Czerwony alert temp. oleju",
+      "type": "number",
+      "unit": "degC",
+      "default": 118,
+      "steps": [
+        105,
+        110,
+        115,
+        118,
+        120,
+        125,
+        130,
+        135
+      ]
+    },
+    {
+      "key": "coolantWarnC",
+      "label": "Czerwony alert temp. płynu",
+      "type": "number",
+      "unit": "degC",
+      "default": 108,
+      "steps": [
+        95,
+        100,
+        105,
+        108,
+        110,
+        115,
+        120
+      ]
+    },
+    {
+      "key": "gearboxWarnC",
+      "label": "Czerwony alert temp. skrzyni",
+      "type": "number",
+      "unit": "degC",
+      "default": 105,
+      "steps": [
+        95,
+        100,
+        105,
+        110,
+        115,
+        120
+      ]
+    },
+    {
       "key": "hudNudgeX",
       "label": "Przesunięcie HUD w poziomie",
       "type": "number",
@@ -1363,8 +1595,9 @@
         0,
         10,
         20,
-        30,
-        40
+        40,
+        60,
+        80
       ]
     },
     {
@@ -1433,6 +1666,18 @@
         8,
         12
       ]
+    },
+    {
+      "key": "clusterPauseInSport",
+      "label": "Wstrzymaj mapę na zegarach w trybie Sport",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "callsHudOnly",
+      "label": "Połączenia tylko na HUD (zachowaj mapę na zegarach)",
+      "type": "bool",
+      "default": false
     },
     {
       "key": "mapHostMode",
@@ -2087,7 +2332,10 @@
         20,
         40,
         80,
-        120
+        120,
+        480,
+        960,
+        1220
       ]
     },
     {
@@ -2104,7 +2352,8 @@
         0,
         10,
         40,
-        100
+        100,
+        230
       ]
     },
     {

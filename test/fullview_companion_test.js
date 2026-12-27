@@ -202,11 +202,11 @@ function testActivatePendingRecoveryWhenWazeArrivesLater() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.9.34');
+  assert.strictEqual(appJson.version, '0.10.1');
   assert.strictEqual(appJson.requires['cluster-render'], '2.10.0');
   assert.strictEqual(appJson.requires['waze-on-cluster'], '2.18.5');
   assert.strictEqual(appJson.requires['robertn_waze_cluster'], '0.10.2');
-  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.2');
+  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.0');
 
   const dryRes = childProcess.execFileSync(
     process.execPath,
@@ -231,11 +231,13 @@ function testAppRequiresAndSchema2Catalog() {
   assert.ok(appEntry.texts && appEntry.texts['zh-TW'] && appEntry.texts['zh-TW'].title, 'app catalog entry must include zh-TW texts');
   assert.strictEqual(appEntry.requires['robertn_waze_cluster'], '0.10.2');
   assert.strictEqual(appEntry.requires['cockpit-fullview'], toolEntry.version);
+  assert.strictEqual(appEntry.title, 'Cockpit+ PL');
+  assert.strictEqual(appEntry.texts && appEntry.texts.pl && appEntry.texts.pl.title, 'Cockpit+ PL');
   const plDesc = appEntry.texts && appEntry.texts.pl && appEntry.texts.pl.description;
   const repoJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
   const repoApp = repoJson.components.find((c) => c.id === 'id7_cockpit_plus');
   assert.strictEqual(plDesc, repoApp.texts.pl.description, 'Schema 2 Polish description must match mgu-repo.json');
-  assert.ok(plDesc.includes('Wersja 0.9.34: usprawnienie odczytu ostrzeżeń Yanosik oraz wyświetlanie na HUD, poprawki błędów mapy dzień/noc, poprawka wyświetlania D1-D8 w dolnej części ekranu.'));
+  assert.ok(plDesc.includes('Wersja 0.10.1 wprowadza nowy wygląd ustawień Cockpit+ PL, poprawki wydajności, rozszerzone możliwości konfiguracji HUD oraz naprawia wyświetlanie biegów D1-D8 na dolnym pasku.'));
   assert.ok(plDesc.includes('WAŻNE:') && plDesc.includes('1)') && plDesc.includes('2)'));
   assert.ok(plDesc.endsWith('PROBLEM Z INSTALACJĄ? Rozwiązanie na stronie: tinyurl.com/3ttw2cva'));
 
@@ -262,6 +264,7 @@ function testAppRequiresAndSchema2Catalog() {
 
   const mguStoreMeta = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'mgu-store.json'), 'utf8'));
   assert.ok(mguStoreMeta.apps && mguStoreMeta.apps.id7_cockpit_plus);
+  assert.strictEqual(mguStoreMeta.apps.id7_cockpit_plus.title, 'Cockpit+ PL');
 }
 
 function testFullviewUpstreamPatcherAndExtraCatalog() {
@@ -459,6 +462,29 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     'utf8'
   );
   fs.writeFileSync(
+    path.join(wocDir, 'src', 'map_feeds.h'),
+    'class MapFeeds {\n    void set_bmw_route(bool on);\n    bool bmw_route_ = false;\n};\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(wocDir, 'src', 'map_feeds.cpp'),
+    [
+      'void MapFeeds::follow() {',
+      '    const bool cluster_on = cluster_on_ && !bmw_route_, hud_on = hud_on_ && !bmw_route_;',
+      '}',
+      'void MapFeeds::set_bmw_route(bool on)',
+      '{',
+      '    if (on == bmw_route_)',
+      '        return;',
+      '    bmw_route_ = on;',
+      '    log_info(on ? "BMW\'s route guides: the map steps aside on the cluster and the HUD"',
+      '                : "BMW\'s route ends: the map back where Show on puts it");',
+      '    follow();',
+      '}'
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  fs.writeFileSync(
     path.join(wocDir, 'src', 'main.cpp'),
     [
       '#include "turn_card_setting.h"',
@@ -558,6 +584,11 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(/^\s*tex_size\s*=\s*1632x720\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*idle_ms\s*=\s*600000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*stall_ms\s*=\s*60000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'keys.cpp'), 'utf8').includes('hud_map_mode_path'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8').includes('hud_map_mode_path = /dev/shm/cockpit-hud-map'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'map_feeds.h'), 'utf8').includes('set_cockpit_hud_off'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'map_feeds.cpp'), 'utf8').includes('!cockpit_hud_off_'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'main.cpp'), 'utf8').includes('read_cockpit_hud_map_mode'));
   assert.ok(/^\s*hosted_vpp_scale\s*=\s*0\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*always_packed\s*=\s*0\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   const qualityConfig = fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8');

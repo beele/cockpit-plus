@@ -16,13 +16,17 @@
 /** Modes derived from the two toggles alone (reconcileVisionSettings().visionMode). */
 const VISION_MODES = Object.freeze(['waze', 'yanosik', 'off']);
 /**
- * Words the control file may hold. `yanosik_paused`: Yanosik selected, but Cockpit+ knows CarPlay
+ * Words the vision control file may hold. `yanosik_paused`: Yanosik selected, but Cockpit+ knows CarPlay
  * is not on the centre screen - no capture, the published alert stays as hidden, heartbeats go on.
  */
 const CONTROL_MODES = Object.freeze(['waze', 'yanosik', 'yanosik_paused', 'off']);
-/** Cockpit+ rewrites the control file at least this often while running, even if unchanged. */
+/** HUD display modes in Cockpit+ -> HUD ("Tryb HUD"). */
+const HUD_MODES = Object.freeze(['all', 'yanosik_only', 'guidance_only', 'map_only', 'off']);
+/** Words written to the HUD-map lease file read by waze-on-cluster ('allow' | 'off'). */
+const HUD_MAP_MODES = Object.freeze(['allow', 'off']);
+/** Cockpit+ rewrites lease control files at least this often while running, even if unchanged. */
 const VISION_LEASE_REFRESH_MS = 2000;
-/** waze-on-cluster treats an existing control file whose mtime is older than this as `off`. */
+/** waze-on-cluster treats an existing control file whose mtime is older than this as expired. */
 const VISION_LEASE_EXPIRY_MS = 10000;
 
 function readSetting(settings, key) {
@@ -87,33 +91,82 @@ function effectiveVisionMode(reconciled, gates) {
     return 'yanosik';
 }
 
+function normalizeHudMode(value) {
+    const v = String(value || '');
+    return HUD_MODES.indexOf(v) >= 0 ? v : 'all';
+}
+
+/**
+ * Resolves effective HUD display permissions and external HUD map suppression (`hudMapControl`)
+ * from settings (`enabled`, `displayTarget`, `hudMode`) so UI, signals, and renderer share one rule.
+ */
+function resolveHudModeState(settings, opts) {
+    const o = opts || {};
+    const runtimeStopped = Boolean(o.runtimeStopped);
+    const cockpitEnabled = readSetting(settings, 'enabled') !== false;
+    const targetPref = String(readSetting(settings, 'displayTarget') || 'both');
+    const wantHudTarget = !runtimeStopped && cockpitEnabled && (targetPref === 'both' || targetPref === 'hud');
+    const hudMode = normalizeHudMode(readSetting(settings, 'hudMode'));
+    const hudActive = wantHudTarget && hudMode !== 'off';
+    const allowYanosikOnHud = hudActive && (hudMode === 'all' || hudMode === 'yanosik_only');
+    const allowGuidanceOnHud = hudActive && (hudMode === 'all' || hudMode === 'guidance_only');
+    const allowTelemetryOnHud = hudActive && hudMode === 'all';
+    const allowMapOnHud = hudActive && (hudMode === 'all' || hudMode === 'map_only');
+    // When Cockpit+ itself is paused/stopped, fail open ('allow') so standalone Mapy Na Zegarach still works.
+    // While Cockpit+ is active, disabling HUD (displayTarget='cluster') or selecting off/yanosik_only/guidance_only
+    // suppresses waze-on-cluster's HUD feed without overwriting its saved map.state.conf toggle.
+    const hudMapControl = (runtimeStopped || !cockpitEnabled)
+        ? 'allow'
+        : ((targetPref === 'cluster' || !allowMapOnHud) ? 'off' : 'allow');
+    return {
+        cockpitEnabled,
+        targetPref,
+        wantHudTarget,
+        hudMode,
+        hudActive,
+        allowYanosikOnHud,
+        allowGuidanceOnHud,
+        allowTelemetryOnHud,
+        allowMapOnHud,
+        hudMapControl,
+    };
+}
+
+function defaultShmControlPath(envName, fileName, fsMod) {
+    const f = fsMod || require('fs');
+    if (envName && process.env[envName]) return process.env[envName];
+    let shm = false;
+    try { shm = f.existsSync('/dev/shm'); } catch (e) { shm = false; }
+    return (shm ? '/dev/shm/' : '/tmp/') + fileName;
+}
+
 /**
  * Resolves the vision-mode control file path: explicit option, then
  * `COCKPIT_VISION_MODE_PATH`, then `/dev/shm/cockpit-vision-mode` when `/dev/shm` exists,
  * else `/tmp/cockpit-vision-mode` (same scheme as `cockpit-native-zoom`).
  */
 function defaultVisionModePath(fsMod) {
-    const f = fsMod || require('fs');
-    if (process.env.COCKPIT_VISION_MODE_PATH) return process.env.COCKPIT_VISION_MODE_PATH;
-    let shm = false;
-    try { shm = f.existsSync('/dev/shm'); } catch (e) { shm = false; }
-    return shm ? '/dev/shm/cockpit-vision-mode' : '/tmp/cockpit-vision-mode';
+    return defaultShmControlPath('COCKPIT_VISION_MODE_PATH', 'cockpit-vision-mode', fsMod);
 }
 
 /**
- * Writes the vision mode (one of CONTROL_MODES) to the control file read by `waze-on-cluster`
- * (Req 3.1-3.3). The write is atomic (temp file in the same directory + rename) and happens
- * when the value differs from the last successful write or when that write is at least
- * `leaseMs` (default 2000 ms) old: the file is a lease the native side lets expire after 10 s
- * without a rewrite. Calling `write()` on every 250 ms tick therefore touches the file about
- * once every 2 s. A failed write leaves the cached value unset, so the next call retries.
- * `opts.now` injects the clock (ms) for tests. Never throws.
+ * Resolves the HUD-map suppression lease file path read by `waze-on-cluster`.
  */
-class VisionModeWriter {
+function defaultHudMapModePath(fsMod) {
+    return defaultShmControlPath('COCKPIT_HUD_MAP_PATH', 'cockpit-hud-map', fsMod);
+}
+
+/**
+ * Atomic lease-file writer shared by vision-mode and HUD-map control writers.
+ * Rewrites when the value changes or when `leaseMs` (default 2000 ms) has elapsed. Never throws.
+ */
+class LeaseFileWriter {
     constructor(opts) {
         const o = opts || {};
         this.fs = o.fs || require('fs');
         this.log = o.log || null;
+        this.label = o.label || 'control';
+        this.validModes = Array.isArray(o.validModes) ? o.validModes : CONTROL_MODES;
         this.path = o.path || defaultVisionModePath(this.fs);
         this.now = typeof o.now === 'function' ? o.now : Date.now;
         this.leaseMs = typeof o.leaseMs === 'number' && o.leaseMs >= 0 ? o.leaseMs : VISION_LEASE_REFRESH_MS;
@@ -153,8 +206,8 @@ class VisionModeWriter {
      * and the lease still fresh).
      */
     write(mode) {
-        if (CONTROL_MODES.indexOf(mode) < 0) {
-            this._warnOnce('mode:' + String(mode), 'vision: ignoring unknown vision mode ' + JSON.stringify(mode));
+        if (this.validModes.indexOf(mode) < 0) {
+            this._warnOnce('mode:' + String(mode), this.label + ': ignoring unknown mode ' + JSON.stringify(mode));
             return false;
         }
         const now = this.now();
@@ -173,7 +226,7 @@ class VisionModeWriter {
             this._last = null;
             try { f.unlinkSync(tmpPath); } catch (e2) { /* tmp never created */ }
             const why = (e && (e.code || e.message)) || String(e);
-            this._warnOnce('err:' + why, 'vision: cannot write vision mode to ' + this.path + ': ' +
+            this._warnOnce('err:' + why, this.label + ': cannot write mode to ' + this.path + ': ' +
                 ((e && e.message) || e) + ' (will retry)');
             return false;
         }
@@ -188,20 +241,49 @@ class VisionModeWriter {
             const prev = this._logged;
             this._logged = mode;
             if (this.log && typeof this.log.info === 'function') {
-                this.log.info('vision: mode ' + (prev || '-') + ' -> ' + mode + ' (' + this.path + ')');
+                this.log.info(this.label + ': mode ' + (prev || '-') + ' -> ' + mode + ' (' + this.path + ')');
             }
         }
         return true;
     }
 }
 
+class VisionModeWriter extends LeaseFileWriter {
+    constructor(opts) {
+        const o = opts || {};
+        super(Object.assign({}, o, {
+            label: 'vision',
+            validModes: CONTROL_MODES,
+            path: o.path || defaultVisionModePath(o.fs),
+        }));
+    }
+}
+
+class HudMapModeWriter extends LeaseFileWriter {
+    constructor(opts) {
+        const o = opts || {};
+        super(Object.assign({}, o, {
+            label: 'hud_map',
+            validModes: HUD_MAP_MODES,
+            path: o.path || defaultHudMapModePath(o.fs),
+        }));
+    }
+}
+
 module.exports = {
     VISION_MODES,
     CONTROL_MODES,
+    HUD_MODES,
+    HUD_MAP_MODES,
     VISION_LEASE_REFRESH_MS,
     VISION_LEASE_EXPIRY_MS,
     reconcileVisionSettings,
     effectiveVisionMode,
+    normalizeHudMode,
+    resolveHudModeState,
     defaultVisionModePath,
+    defaultHudMapModePath,
+    LeaseFileWriter,
     VisionModeWriter,
+    HudMapModeWriter,
 };

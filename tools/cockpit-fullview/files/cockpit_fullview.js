@@ -549,12 +549,158 @@ function deactivate(opts) {
   };
 }
 
+function writeFontFile(file, data) {
+  var tmp = file + '.' + require('crypto').randomBytes(8).toString('hex');
+  try {
+    fs.writeFileSync(tmp, data, { flag: 'wx', mode: 0o644 });
+    fs.chmodSync(tmp, 0o644);
+    fs.renameSync(tmp, file);
+  } finally { safeUnlink(tmp); }
+}
+
+function ensureFontDir(dest) {
+  var parent = path.dirname(dest);
+  if (!fs.lstatSync(parent).isDirectory()) throw new Error('invalid font parent');
+  if (!fs.existsSync(dest)) fs.mkdirSync(dest, 0o755);
+  var dir = fs.lstatSync(dest);
+  if (!dir.isDirectory() || (process.platform === 'linux' && (dir.uid !== process.getuid() || (dir.mode & 0o022)))) {
+    throw new Error('unsafe font directory');
+  }
+  fs.chmodSync(dest, 0o755);
+}
+
+var MGU_FONT_CANDIDATES = [
+  '/mnt/dataro/dataro2/hmi/common/font',
+  '/mnt/dataro/dataro1/hmi/common/font',
+  '/mnt/dataro/data/hmi/common/font',
+  '/mnt/dataro/hddata/hmi/common/font',
+  '/mnt/dataro/hmi/common/font',
+  '/mnt/dataro2/hmi/common/font',
+  '/opt/hmi/data/font',
+  '/usr/share/fonts/bmw'
+];
+
+function listStockFontCandidates(src) {
+  var candidates = [];
+  var extra = Array.isArray(src) ? src : (src ? [src] : []);
+  for (var i = 0; i < extra.length; i++) {
+    if (extra[i] && candidates.indexOf(extra[i]) < 0) candidates.push(extra[i]);
+  }
+  for (var j = 0; j < MGU_FONT_CANDIDATES.length; j++) {
+    if (candidates.indexOf(MGU_FONT_CANDIDATES[j]) < 0) candidates.push(MGU_FONT_CANDIDATES[j]);
+  }
+  return candidates;
+}
+
+function syncStockFonts(src, dest, parser, skipped) {
+  ensureFontDir(dest);
+  var files = fs.readdirSync(src).filter(function (n) { return /\.tt[fc]$/i.test(n); }).sort();
+  var covered = new Set();
+  var selected = [];
+  for (var idx = 0; idx < files.length; idx++) {
+    var name = files[idx];
+    var from = path.join(src, name);
+    var to = path.join(dest, name);
+    var tmp = '';
+    try {
+      var st = fs.lstatSync(from);
+      if (!st.isFile() || st.size > 40 * 1024 * 1024) continue;
+      var latin = /^BMWTA[RL]G\.ttf$/.test(name);
+      var samples = [0x4e2d, 0x8f66, 0x3042, 0xac00, 0xd55c, 0x8eca];
+      var font = parser.parseTtfFile(from, function (face) {
+        return latin
+          ? (face.cmapLookup(65) && face.cmapLookup(48))
+          : samples.some(function (cp) { return !covered.has(cp) && face.cmapLookup(cp); });
+      });
+      if (!font) continue;
+      var hits;
+      try {
+        hits = samples.filter(function (cp) { return font.cmapLookup(cp); });
+      } finally { font.close(); }
+      var prev = fs.existsSync(to) && fs.lstatSync(to);
+      if (!prev || !prev.isFile() || prev.size !== st.size || (prev.mode & 0o777) !== 0o644 ||
+          Math.abs(prev.mtimeMs - st.mtimeMs) > 1000) {
+        var target = to + '.' + require('crypto').randomBytes(8).toString('hex');
+        fs.copyFileSync(from, target, fs.constants.COPYFILE_EXCL);
+        tmp = target;
+        fs.chmodSync(tmp, 0o644);
+        fs.utimesSync(tmp, st.atime, st.mtime);
+        fs.renameSync(tmp, to);
+        tmp = '';
+      }
+      if (!latin) hits.forEach(function (cp) { covered.add(cp); });
+      selected.push(name);
+    } catch (err) {
+      if (tmp) safeUnlink(tmp);
+      if (skipped) skipped.push({ name: name, error: err.code || err.message });
+    }
+  }
+  return selected;
+}
+
+function prepareFonts(src, dest, parser, pack) {
+  ensureFontDir(dest);
+  var status = { stock: [], skipped: [], cache: false };
+  try {
+    var candidates = listStockFontCandidates(src);
+    var sawAnyDir = false;
+    for (var i = 0; i < candidates.length; i++) {
+      var dir = candidates[i];
+      var hasFontFiles = false;
+      try {
+        hasFontFiles = fs.readdirSync(dir).some(function (n) { return /\.tt[fc]$/i.test(n); });
+      } catch (e) { continue; }
+      if (!hasFontFiles) continue;
+      sawAnyDir = true;
+      var dirSkipped = [];
+      var selected = syncStockFonts(dir, dest, parser, dirSkipped);
+      if (dirSkipped.length) status.skipped = status.skipped.concat(dirSkipped);
+      if (selected.length) {
+        status.stockDir = dir;
+        status.stock = selected;
+        break;
+      }
+    }
+    if (!status.stock.length) {
+      status.stockError = sawAnyDir ? 'NO_USABLE_FONTS' : 'ENOENT';
+      status.probedDirs = candidates;
+    }
+  } catch (e) { status.stockError = e.code || e.message; }
+  try {
+    var cdir = path.join(dest, 'cache');
+    ensureFontDir(cdir);
+    var raw = fs.readFileSync(pack);
+    var digest = require('crypto').createHash('sha256').update(raw).digest('hex');
+    var hashFile = path.join(cdir, 'pack.sha256');
+    var cached = fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8') === digest &&
+      parser.openCachedIn(cdir, raw.length);
+    if (!cached) {
+      var buf = require('zlib').inflateSync(raw.slice(12));
+      writeFontFile(path.join(cdir, 'cjk_gothic_v1.ttf'), buf);
+      writeFontFile(path.join(cdir, 'cjk_gothic_v1.meta'), String(raw.length));
+      cached = parser.openCachedIn(cdir, raw.length);
+      if (!cached) throw new Error('font parse failed');
+      cached.close();
+      writeFontFile(hashFile, digest);
+    } else cached.close();
+    status.cache = true;
+  } catch (e) { status.cacheError = e.code || e.message; }
+  writeFontFile(path.join(dest, 'stock_fonts_status.json'), JSON.stringify(status));
+  return status;
+}
+
 function main() {
   var cmd = process.argv[2] || 'activate';
   var skipWazeRestart = process.argv.indexOf('--no-restart-waze') !== -1;
   var res;
   if (cmd === 'activate') {
     res = activate({ skipWazeRestart: skipWazeRestart });
+    try {
+      var parser = require('./bmw_font');
+      var fStatus = prepareFonts(parser.DEFAULT_MGU_FONT_DIR, parser.SHARED_FONT_DIR, parser,
+        path.join(__dirname, parser.CJK_PACK_FILENAME));
+      if (fStatus && fStatus.stock) res.stockFonts = fStatus.stock;
+    } catch (e) { /* non-fatal on bench/test */ }
     if (res && res.viewChanged && process.env.COCKPIT_SKIP_SYSTEMCTL !== '1') {
       notifyPatchdCarplayView('auto', null, function () {
         process.stdout.write(JSON.stringify(res) + '\n');
@@ -588,6 +734,8 @@ module.exports = {
   configureCarplayView: configureCarplayView,
   restoreCarplayView: restoreCarplayView,
   notifyPatchdCarplayView: notifyPatchdCarplayView,
+  syncStockFonts: syncStockFonts,
+  prepareFonts: prepareFonts,
   activate: activate,
   deactivate: deactivate
 };

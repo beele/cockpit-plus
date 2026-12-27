@@ -52,7 +52,7 @@ const {
     createHvacState, feedHvacClimate2, feedHvacClimateMaster, resolveHvacMode,
     calcCarClockOffsetMin,
     computeFrictionBrake, computeChargingState, computeIceBatteryCharge, decodeIceStartReason,
-    decodeDscPressure, decodeDscPedal, decodeDscRegen, flagActive,
+    decodeDscPressure, decodeDscPedal, decodeDscRegen, flagActive, mdriveProgramOf,
 } = require(path.join(APP_DIR, 'signals'));
 const { NavTracker, parseHudStatusText, parseWazeHudShowing, decodeDestinationInfo } = require(path.join(APP_DIR, 'nav_tracker'));
 const {
@@ -86,10 +86,13 @@ function loadFastCheck() {
 
 // Keep the vision-mode control file written by the booted app runtime (vision_settings.js)
 // and Yanosik alert IPC path inside a per-run temp dir instead of the real /dev/shm or /run.
-if (!process.env.COCKPIT_VISION_MODE_PATH || !process.env.YANOSIK_ALERT_PATH) {
+if (!process.env.COCKPIT_VISION_MODE_PATH || !process.env.COCKPIT_HUD_MAP_PATH || !process.env.YANOSIK_ALERT_PATH) {
     const visionModeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-vision-mode-test-'));
     if (!process.env.COCKPIT_VISION_MODE_PATH) {
         process.env.COCKPIT_VISION_MODE_PATH = path.join(visionModeDir, 'cockpit-vision-mode');
+    }
+    if (!process.env.COCKPIT_HUD_MAP_PATH) {
+        process.env.COCKPIT_HUD_MAP_PATH = path.join(visionModeDir, 'cockpit-hud-map');
     }
     if (!process.env.YANOSIK_ALERT_PATH) {
         process.env.YANOSIK_ALERT_PATH = path.join(visionModeDir, 'yanosik_alert.json');
@@ -870,6 +873,7 @@ function inBox(x, y, box) {
         const dataDir = path.join(tmpDir, 'data');
         const ipcDir = path.join(tmpDir, 'ipc');
         fs.mkdirSync(dataDir, { recursive: true });
+        fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ clusterProfile: 'm_compat' }), 'utf8');
         fs.mkdirSync(ipcDir, { recursive: true });
 
         // Verify built uiDescription.json uses BMW's native full-width LT_State_Wide across all screens
@@ -918,6 +922,8 @@ function inBox(x, y, box) {
             hu.start();
             await wait(120);
             assert.strictEqual(errors.length, 0, 'startup must produce zero errors: ' + errors.join('; '));
+            assert.strictEqual(hu.settings.get('clusterProfile'), undefined, 'legacy clusterProfile must be cleared on startup');
+            assert(!fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8').includes('clusterProfile'), 'settings.json must strip legacy clusterProfile');
             assert(cellsUpdated.STATUS_SUMMARY, 'STATUS_SUMMARY native row must populate on MAIN');
             assert(cellsUpdated.TAB_GENERAL && cellsUpdated.TAB_CLUSTER && cellsUpdated.TAB_HUD, 'MAIN 3 setting category tabs must populate');
 
@@ -1124,6 +1130,36 @@ function inBox(x, y, box) {
             hu.ui.comp('TAB_HUD').emit('action', {});
             await wait(20);
             assert(hu.stack.includes('HUD'), 'TAB_HUD must open HUD page');
+            assert.strictEqual(hu.settings.get('hudMode'), 'all', 'hudMode must default to all');
+            assert.strictEqual(fs.readFileSync(process.env.COCKPIT_HUD_MAP_PATH, 'utf8').trim(), 'allow');
+            hu.ui.comp('SET_HUDMODE').emit('action', { row: 1 }); // 'yanosik_only'
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudMode'), 'yanosik_only');
+            assert.strictEqual(enabledStates.SET_HUDNAVMODE, false, 'yanosik_only disables SET_HUDNAVMODE');
+            assert.strictEqual(enabledStates.SET_HUDHEADWAY, false, 'yanosik_only disables SET_HUDHEADWAY');
+            assert.strictEqual(enabledStates.SET_HUDLINE1, false, 'yanosik_only disables SET_HUDLINE1');
+            assert.strictEqual(fs.readFileSync(process.env.COCKPIT_HUD_MAP_PATH, 'utf8').trim(), 'off');
+            hu.ui.comp('SET_HUDMODE').emit('action', { row: 2 }); // 'guidance_only'
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudMode'), 'guidance_only');
+            assert.strictEqual(enabledStates.SET_HUDNAVMODE, true, 'guidance_only enables SET_HUDNAVMODE');
+            assert.strictEqual(enabledStates.SET_HUDHEADWAY, false, 'guidance_only disables SET_HUDHEADWAY');
+            assert.strictEqual(fs.readFileSync(process.env.COCKPIT_HUD_MAP_PATH, 'utf8').trim(), 'off');
+            hu.ui.comp('SET_HUDMODE').emit('action', { row: 3 }); // 'map_only'
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudMode'), 'map_only');
+            assert.strictEqual(enabledStates.SET_HUDNAVMODE, false, 'map_only disables SET_HUDNAVMODE');
+            assert.strictEqual(fs.readFileSync(process.env.COCKPIT_HUD_MAP_PATH, 'utf8').trim(), 'allow');
+            hu.ui.comp('SET_HUDMODE').emit('action', { row: 4 }); // 'off'
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudMode'), 'off');
+            assert.strictEqual(fs.readFileSync(process.env.COCKPIT_HUD_MAP_PATH, 'utf8').trim(), 'off');
+            hu.ui.comp('SET_HUDMODE').emit('action', { row: 0 }); // 'all'
+            await wait(15);
+            assert.strictEqual(hu.settings.get('hudMode'), 'all');
+            assert.strictEqual(enabledStates.SET_HUDNAVMODE, true);
+            assert.strictEqual(enabledStates.SET_HUDHEADWAY, true);
+            assert.strictEqual(fs.readFileSync(process.env.COCKPIT_HUD_MAP_PATH, 'utf8').trim(), 'allow');
             hu.ui.comp('SET_HUDNAVMODE').emit('action', { row: 1 }); // 'own_nav_keep'
             await wait(15);
             assert.strictEqual(hu.settings.get('hudNavMode'), 'own_nav_keep');
@@ -3513,13 +3549,13 @@ function inBox(x, y, box) {
     await test('Cockpit+ app.json, mgu-repo.json, package.json, icon.png & build_catalog.js offline validation', () => {
         const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
-        assert.strictEqual(appSpec.title, 'Cockpit+');
+        assert.strictEqual(appSpec.title, 'Cockpit+ PL');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.9.34');
+        assert.strictEqual(appSpec.version, '0.10.1');
         assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.10.0');
         assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.18.5');
         assert.strictEqual(appSpec.requires && appSpec.requires['robertn_waze_cluster'], '0.10.2');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.2');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.2.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
         assert(fs.existsSync(path.join(APP_DIR, 'jpeg_decoder.js')));
 
@@ -3533,6 +3569,8 @@ function inBox(x, y, box) {
         const repoApp = mguRepo.components.find((c) => c.id === 'id7_cockpit_plus');
         assert(repoTool && repoTool.kind === 'tool' && fs.existsSync(path.join(ROOT, repoTool.path, 'component.json')));
         assert(repoApp && repoApp.version === appSpec.version);
+        assert.strictEqual(repoApp.title, 'Cockpit+ PL');
+        assert.strictEqual(repoApp.texts && repoApp.texts.pl && repoApp.texts.pl.title, 'Cockpit+ PL');
         assert(fs.existsSync(path.join(ROOT, repoApp.icon)));
         assert(fs.existsSync(path.join(ROOT, repoApp.build.python)));
 
@@ -3896,19 +3934,57 @@ function inBox(x, y, box) {
         assert.strictEqual(r.layers.gear_badge.rect.y, 432);
         assert.strictEqual(r.layers.gear_d.visible, false);
 
-        // 2. Adaptive M-cluster anti-blackbox (mdriveActive=true): automatically protects GEAR_WIN even if gearDisplay=next_to_d!
+        // 2. Explicit gearDisplay=next_to_d works on all non-BEV cars (even when mdriveActive or legacy clusterProfile is set),
+        //    while mdriveActive still guards bottom-right cabin_temp (1170) & eta_pill (<=1258) and S/M still hide gear_d.
+        assert.strictEqual(mdriveProgramOf('INVALID'), undefined, 'invalid MDrive sentinel must not latch mdriveActive');
+        assert.strictEqual(mdriveProgramOf('SIGNAL_UNGUELTIG'), undefined);
+        assert.strictEqual(mdriveProgramOf(255), undefined);
+        assert.strictEqual(mdriveProgramOf('D_PROGRAMM'), 'D');
+        assert.strictEqual(mdriveProgramOf('S_MINUS_PROGRAMM'), 'S');
+
         const mClusterModel = Object.assign({}, phevUsModel, {
             telemetry: Object.assign({}, phevUsModel.telemetry, { mdriveActive: true }),
         });
         r.render(mClusterModel, {
-            enabled: true, gearDisplay: 'next_to_d',
+            enabled: true, gearDisplay: 'next_to_d', clusterProfile: 'm_compat',
             belowSpeedLine1: 'efficiency', belowSpeedLine2: 'power',
             etaPillNudgeX: 520, etaPillNudgeY: 40,
         }, 1200);
-        assert.strictEqual(r.layers.gear_d.visible, false, 'mdriveActive must auto-hide bottom-bar gear_d to prevent BLACK_BOX');
-        assert.strictEqual(r.layers.below_speed.visible, true, 'mdriveActive must keep D5 readable under speed');
+        assert.strictEqual(r.layers.gear_d.visible, true, 'explicit gearDisplay=next_to_d must display bottom-bar gear_d cleanly');
+        assert.strictEqual(r.layers.gear_d.rect.x, 1461);
+        assert.strictEqual(r.layers.below_speed.visible, true, 'below_speed metrics must stay visible');
         assert.strictEqual(r.layers.cabin_temp.rect.x, 1170, 'mdriveActive must keep US PHEV cabin_temp clear of 1488..1539');
         assert(r.layers.eta_pill.rect.x + r.layers.eta_pill.rect.w <= 1258, 'mdriveActive must guard bottom-right bar before x=1258');
+        assert.strictEqual(r.lastSummary.showGearDigit, true);
+
+        // S/M drive program still hides bottom-bar D1-D8 gear_d
+        r.render(Object.assign({}, mClusterModel, {
+            telemetry: Object.assign({}, mClusterModel.telemetry, { program: 'S' }),
+        }), { enabled: true, gearDisplay: 'next_to_d' }, 1250);
+        assert.strictEqual(r.layers.gear_d.visible, false, 'S program must still hide D1-D8 bottom-bar gear_d');
+
+        // SignalHub MDrive listener ignores invalid sentinels & only latches on valid programs
+        const mdriveHandlers = {};
+        const mdriveHub = new SignalHub({
+            log: { info: () => {}, warn: () => {}, error: () => {} },
+            spec: JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')),
+            signals: {
+                watch(iface, _inst, handlers) {
+                    mdriveHandlers[iface] = handlers;
+                    return Promise.resolve({ shutdown() {} });
+                },
+            },
+        });
+        mdriveHub.start();
+        const mdCb = mdriveHandlers['de.bmw.infotainment.misc.MDrive'].dataDisplayGearbox;
+        mdCb({});
+        mdCb({ displayProgramGearbox: 'SIGNAL_UNGUELTIG' });
+        mdCb({ displayProgramGearbox: 255 });
+        assert.strictEqual(Boolean(mdriveHub.live.mdriveActive), false, 'invalid MDrive payloads must not latch mdriveActive');
+        mdCb({ displayProgramGearbox: 'D_PROGRAMM' });
+        assert.strictEqual(mdriveHub.live.mdriveActive, true);
+        assert.strictEqual(mdriveHub.live.mdriveProgram, 'D');
+        mdriveHub.stop();
 
         // 3. BEV rendering: corner_left draws BAT/SOC & hv_soc_gauge stays active without ICE coolant/oil
         const bevModel = {
@@ -4532,10 +4608,53 @@ function inBox(x, y, box) {
         assert.strictEqual(shortMq.offsetPx, 0);
         const longLyric = 'When the streetlights shimmer across the midnight boulevard we keep driving forward together';
         const mq0 = computeTitleMarquee(mqCv, longLyric, 392, [38, 35, 32], 32, 0);
+        const mqHold = computeTitleMarquee(mqCv, longLyric, 392, [38, 35, 32], 32, 1300);
         const mqMid = computeTitleMarquee(mqCv, longLyric, 392, [38, 35, 32], 32, 1800);
         assert.strictEqual(mq0.scrolling, true);
         assert.strictEqual(mq0.offsetPx, 0, 'Marquee must start at left edge (0px)');
+        assert.strictEqual(mqHold.rawOffsetPx, 0, 'Marquee must pause smoothly at start edge');
         assert(mqMid.offsetPx > 0 && mqMid.offsetPx <= mq0.overflow, 'Marquee must advance smoothly right');
+
+        // Very long song title must glide slowly (<= 32 px/s cruise), advance <= 1.2 px per 33 ms frame,
+        // and renderMediaFast must update smoothly via subpixel cache without corrupting cover pixels.
+        const veryLongTitle = 'Symphony No. 9 in D Minor Op. 125 IV. Presto - Allegro Assai Extended Remastered Collector Edition Version 2026';
+        const v0 = computeTitleMarquee(mqCv, veryLongTitle, 392, [38, 35, 32], 32, 0);
+        assert(v0.overflow > 500, 'Very long title must exceed 500px overflow, got ' + v0.overflow);
+        let maxStepPx = 0;
+        let prevRaw = 0;
+        for (let ms = 1400; ms <= 18000; ms += 33) {
+            const cur = computeTitleMarquee(mqCv, veryLongTitle, 392, [38, 35, 32], 32, ms);
+            const delta = Math.abs(cur.rawOffsetPx - prevRaw);
+            if (delta > maxStepPx) maxStepPx = delta;
+            prevRaw = cur.rawOffsetPx;
+        }
+        assert(maxStepPx > 0.4 && maxStepPx <= 1.1, '33ms step on long title must stay <= 1.1px (~27px/s max), got ' + maxStepPx.toFixed(3));
+        const mqSlowCheck = computeTitleMarquee(mqCv, veryLongTitle, 392, [38, 35, 32], 32, 11400);
+        assert(mqSlowCheck.rawOffsetPx > 150 && mqSlowCheck.rawOffsetPx < 320,
+            'At 10s of scroll, offset must stay slow & readable (~240px), got ' + mqSlowCheck.rawOffsetPx);
+        {
+            const rMq = new OverlayRenderer({ allowPanel: true, wazeStatusPath: wazeFile, nativeZoomPath: zoomFile });
+            const cfgMq = Object.assign({}, modelBase.settings || {}, { enabled: true, mapHostMode: 'fullview_dials', widgetMedia: true, mediaBackdrop: false });
+            const mqSnap = (nowAt) => ({
+                active: true, playing: true, source: 'Spotify', title: veryLongTitle, artist: 'Beethoven',
+                elapsedSec: 10, totalSec: 300, remainSec: 290, frac: 10 / 300,
+                cover: null, coverRev: 0, trackSinceMs: 1000, titleSinceMs: 1000, page: 'media',
+            });
+            rMq.render({
+                telemetry: { speedKmh: 0, rpm: 0, stage: 'P', gear: 'P', media: mqSnap(1000), rightWidgetPage: 'media' },
+                units: unitsMod.METRIC_PRESET, profile: modelBase.profile, efficiency: {},
+            }, cfgMq, 1000);
+            assert.strictEqual(rMq.renderMediaFast(mqSnap(3000), cfgMq, 3000), true, 'renderMediaFast must paint 33ms marquee progression');
+            assert.strictEqual(rMq.renderMediaFast(mqSnap(3033), cfgMq, 3033), true, 'renderMediaFast must advance half-pixel step at +33ms');
+            const titleAreaNonZero = (() => {
+                const cv = rMq.layers.right_widget.cv;
+                let cnt = 0;
+                for (let y = 296; y < 352; y++) for (let x = 20; x < 420; x++) if (cv.d[(y * cv.w + x) * 4 + 3] > 200) cnt++;
+                return cnt;
+            })();
+            assert(titleAreaNonZero > 500, 'Marquee subpixel blit must paint crisp title pixels');
+            rMq.close();
+        }
 
         // 5. BT/USB playback: stale CarPlayMedia PAUSED must not pause advancing BT/USB; lyrics preserved; cover refetch on 1st track (Item 8)
         const mt = new MediaTracker();
@@ -4974,6 +5093,58 @@ function inBox(x, y, box) {
         const pxIdx = wakeOps.findIndex((o) => o.op === 'pixels' && o.nonZero);
         const showIdx = wakeOps.findIndex((o) => o.op === 'set' && o.visible === true);
         assert(pxIdx >= 0 && showIdx > pxIdx, 'waking from off must upload trip frame before showing right_widget');
+
+        // D. Low-latency renderRightWidgetFast() switches ONLY right_widget (zero ops on other layers,
+        //    identical flicker-free sequencing, alert dismissal & rapid double-tap dedup).
+        mark = ops.length;
+        bcModel.telemetry.media.bcStep = 1;
+        assert.strictEqual(rVis.renderRightWidgetFast(bcModel.telemetry.media, bcCfg, 7100), true);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'fuel');
+        assert(ops.slice(mark).every((o) => o.ref === rwRef), 'renderRightWidgetFast must only touch right_widget');
+        assert(!rwOps(mark).some((o) => o.op === 'set' && o.visible === false), 'fast trip -> fuel must not hide');
+
+        mark = ops.length;
+        bcModel.telemetry.media.bcStep = 2;
+        assert.strictEqual(rVis.renderRightWidgetFast(bcModel.telemetry.media, bcCfg, 7200), true);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'media');
+        assert(ops.slice(mark).every((o) => o.ref === rwRef));
+
+        mark = ops.length;
+        bcModel.telemetry.media.bcStep = 3;
+        assert.strictEqual(rVis.renderRightWidgetFast(bcModel.telemetry.media, bcCfg, 7300), true);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'off');
+        assert(rwOps(mark).some((o) => o.op === 'set' && o.visible === false));
+        assert(rwOps(mark).some((o) => o.op === 'pixels' && o.whole && !o.nonZero));
+
+        mark = ops.length;
+        bcModel.telemetry.media.bcStep = 0;
+        assert.strictEqual(rVis.renderRightWidgetFast(bcModel.telemetry.media, bcCfg, 7400), true);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'trip');
+        const fastWakeOps = rwOps(mark);
+        const fPxIdx = fastWakeOps.findIndex((o) => o.op === 'pixels' && o.nonZero);
+        const fShowIdx = fastWakeOps.findIndex((o) => o.op === 'set' && o.visible === true);
+        assert(fPxIdx >= 0 && fShowIdx > fPxIdx, 'fast wake from off must upload pixels before visible:true');
+
+        // BC fast-path must also dismiss active smart alerts immediately
+        const alertModel = Object.assign({}, bcModel, {
+            profile: Object.assign({}, bcModel.profile, { alert: { id: 'v12', severity: 'amber', heroVal: '11.8 V', label: '12V LOW' } }),
+        });
+        alertModel.telemetry = Object.assign({}, bcModel.telemetry, { media: Object.assign({}, bcModel.telemetry.media, { bcStep: 0 }) });
+        rVis.render(alertModel, bcCfg, 7500);
+        assert.strictEqual(rVis.lastSummary.rightWidgetPage, 'tpms');
+        assert.strictEqual(rVis.lastSummary.alertDismissed, false);
+        alertModel.telemetry.media.bcStep = 1;
+        assert.strictEqual(rVis.renderRightWidgetFast(alertModel.telemetry.media, bcCfg, 7580), true);
+        assert.strictEqual(rVis.lastSummary.alertDismissed, true, 'fast BC path must dismiss active alert immediately');
+
+        // Rapid same-channel double-tap (>= 60 ms) triggers cleanly while < 60 ms bounce & 650 ms cross-channel dedup hold
+        const mtFast = new MediaTracker();
+        assert.strictEqual(mtFast.triggerBcClick('stalk_isc', 1000), true);
+        assert.strictEqual(mtFast.triggerBcClick('stalk_isc', 1040), false, '<60ms bounce ignored');
+        assert.strictEqual(mtFast.triggerBcClick('stalk_isc', 1080), true, '80ms rapid same-source double-click accepted');
+        assert.strictEqual(mtFast.triggerBcClick('kombi_sel', 1200), false, 'cross-channel within 650ms still deduped');
+        mtFast.stop();
+
         rVis.close();
     });
 
@@ -6623,8 +6794,495 @@ function inBox(x, y, box) {
             }), 5500);
             assert.strictEqual(r.layers.hud_yanosik.rect.x + r.layers.hud_yanosik.rect.w, visible.HUD_WINDOW.x + visible.HUD_WINDOW.w);
             assert.strictEqual(r.layers.hud_yanosik.rect.y + r.layers.hud_yanosik.rect.h, visible.HUD_WINDOW.y + visible.HUD_WINDOW.h);
+
+            // 5. Critical HUD Yanosik fixes: NEVER yield under yield_route, wocHudShowing, or miniMapActive!
+            const wocHudModel = mkModel(900, 'speed_camera', false);
+            wocHudModel.telemetry.navRouteActive = true;
+            wocHudModel.telemetry.hudNav = {
+                routeActive: true, wocHudShowing: true, miniMapActive: false, noTurnFallback: false, hasLanes: false,
+                guide: 'WAZE', show: { kind: 'LEFT', dist: '200', unit: 'm', road: 'A2', src: 'waze' },
+            };
+            r.render(wocHudModel, Object.assign({}, baseSet, { hudNavMode: 'yield_route' }), 5600);
+            assert.strictEqual(r.lastSummary.hudYieldedToNav, true, 'telemetry yields on Waze HUD + yield_route');
+            assert.strictEqual(r.layers.hud_main.visible, false);
+            assert.strictEqual(r.layers.hud_yanosik.visible, true, 'Yanosik alert MUST stay visible on Waze HUD even with yield_route');
+            assert(r.layers.hud_yanosik._renderedKey.indexOf('speed_camera|FOTORADAR 900 M|pl|') === 0);
+
+            const miniMapModel = mkModel(500, 'police', false);
+            miniMapModel.telemetry.navRouteActive = true;
+            miniMapModel.telemetry.hudNav = {
+                routeActive: true, wocHudShowing: false, miniMapActive: true, miniMapReason: 'dcsm_0x1000200',
+                guide: 'BMW', show: { kind: 'LEFT', dist: '100', unit: 'm', road: 'Marszalkowska', src: 'events' },
+            };
+            r.render(miniMapModel, Object.assign({}, baseSet, { hudNavMode: 'own_nav_minimap' }), 5700);
+            assert.strictEqual(r.lastSummary.hudYieldedToNav, true);
+            assert.strictEqual(r.layers.hud_yanosik.visible, true, 'Yanosik alert MUST stay visible during BMW mini-map yield');
+
+            // 6. When hud_road overlaps un-nudged hud_yanosik in 'all' mode, _paintHudYanosik draws a readable dark backdrop
+            const roadOverlapModel = mkModel(600, 'speed_camera', false);
+            roadOverlapModel.telemetry.navRouteActive = true;
+            roadOverlapModel.telemetry.hudNav = {
+                routeActive: true, wocHudShowing: false, miniMapActive: false, noTurnFallback: false, hasLanes: false,
+                guide: 'BMW', show: { kind: 'RIGHT', dist: '350', unit: 'm', road: 'Aleja Krakowska', src: 'events' },
+            };
+            r.render(roadOverlapModel, baseSet, 5800);
+            assert.strictEqual(r.layers.hud_road.visible, true);
+            assert.strictEqual(r.layers.hud_yanosik.visible, true);
+            assert(r.layers.hud_yanosik._renderedKey.endsWith('|bg'), 'overlapping hud_road selects dark backdrop');
+            assert(r.layers.hud_yanosik.cv.d[((2 * r.layers.hud_yanosik.cv.w + 2) * 4) + 3] > 0, 'backdrop pixel must be non-transparent');
+            r.render(wocHudModel, Object.assign({}, baseSet, { hudNavMode: 'own_nav_minimap' }), 5900);
+            assert(r.layers.hud_yanosik._renderedKey.endsWith('|clear'), 'without overlapping hud_road backdrop stays clear');
+            assert.strictEqual(r.layers.hud_yanosik.cv.d[((2 * r.layers.hud_yanosik.cv.w + 2) * 4) + 3], 0);
         } finally {
             setLanguage(prevLang);
+        }
+    });
+
+    /* 50. HUD display modes (all / yanosik_only / guidance_only / map_only / off) & live ClusterRender IPC / Yanosik E2E */
+    await test('HUD modes (5 options), COCKPIT_HUD_MAP lease control, SignalHub demand, and live HUD socket delivery', async () => {
+        const fc = loadFastCheck();
+        const {
+            HUD_MODES, HUD_MAP_MODES, resolveHudModeState, HudMapModeWriter,
+        } = require(path.join(APP_DIR, 'vision_settings'));
+        const { setLanguage, getLanguage } = require(path.join(KIT_RT, 'i18n'));
+
+        // 1. app.json & built RHMI expose the 5 Polish hudMode options
+        const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const hudScreen = appSpec.screens.find((sc) => sc.name === 'HUD');
+        assert(hudScreen && hudScreen.settings[0] === 'hudMode', 'HUD screen must put hudMode first');
+        const hudModeSetting = appSpec.settings.find((x) => x.key === 'hudMode');
+        assert(hudModeSetting && hudModeSetting.type === 'choice' && hudModeSetting.default === 'all');
+        assert.deepStrictEqual(hudModeSetting.options, [
+            ['all', 'Wszystko'],
+            ['yanosik_only', 'Tylko ostrzeżenia Yanosik'],
+            ['guidance_only', 'Tylko wskazówki dojazdu'],
+            ['map_only', 'Tylko mapa'],
+            ['off', 'Wył. (off)'],
+        ]);
+        const distTexts = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'rhmiData', 'variantGroups', 'Common', 'texts', 'en_US.json');
+        const distUiDesc = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'rhmiData', 'uiDescriptions', 'ID7', 'uiDescription.json');
+        if (fs.existsSync(distTexts) && fs.existsSync(distUiDesc)) {
+            assert(fs.readFileSync(distUiDesc, 'utf8').indexOf('SET_HUDMODE') >= 0, 'uiDescription.json must include SET_HUDMODE');
+            const strVals = Object.values(JSON.parse(fs.readFileSync(distTexts, 'utf8')));
+            assert(strVals.includes('Tryb HUD') && strVals.includes('Tylko ostrzeżenia Yanosik') && strVals.includes('Wył. (off)'));
+            assert(strVals.length <= 1024, 'RHMI strings must stay <= 1024, got ' + strVals.length);
+        }
+
+        // 2. Property test (fast-check >= 200 runs) on resolveHudModeState + HudMapModeWriter
+        fc.assert(fc.property(
+            fc.boolean(),
+            fc.constantFrom('both', 'cluster', 'hud'),
+            fc.constantFrom('all', 'yanosik_only', 'guidance_only', 'map_only', 'off', 'legacy_unknown'),
+            fc.boolean(),
+            (enabled, displayTarget, hudMode, runtimeStopped) => {
+                const st = resolveHudModeState({ enabled, displayTarget, hudMode }, { runtimeStopped });
+                if (runtimeStopped || !enabled) {
+                    return st.hudMapControl === 'allow' && !st.hudActive && !st.allowYanosikOnHud && !st.allowGuidanceOnHud && !st.allowTelemetryOnHud;
+                }
+                if (displayTarget === 'cluster') {
+                    return st.hudMapControl === 'off' && !st.hudActive && !st.allowYanosikOnHud && !st.allowGuidanceOnHud && !st.allowTelemetryOnHud;
+                }
+                const norm = HUD_MODES.includes(hudMode) ? hudMode : 'all';
+                assert.strictEqual(st.hudMode, norm);
+                assert.strictEqual(HUD_MAP_MODES.includes(st.hudMapControl), true);
+                if (norm === 'off') return st.hudMapControl === 'off' && !st.hudActive;
+                if (norm === 'yanosik_only') return st.hudMapControl === 'off' && st.allowYanosikOnHud && !st.allowGuidanceOnHud && !st.allowTelemetryOnHud && !st.allowMapOnHud;
+                if (norm === 'guidance_only') return st.hudMapControl === 'off' && !st.allowYanosikOnHud && st.allowGuidanceOnHud && !st.allowTelemetryOnHud && !st.allowMapOnHud;
+                if (norm === 'map_only') return st.hudMapControl === 'allow' && !st.allowYanosikOnHud && !st.allowGuidanceOnHud && !st.allowTelemetryOnHud && st.allowMapOnHud;
+                return st.hudMapControl === 'allow' && st.allowYanosikOnHud && st.allowGuidanceOnHud && st.allowTelemetryOnHud && st.allowMapOnHud;
+            }
+        ), { numRuns: PBT_MIN_RUNS });
+
+        // 3. HudMapModeWriter atomic writes & 2s lease refresh
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-hud-mode-e2e-'));
+        const hmPath = path.join(tmpDir, 'cockpit-hud-map');
+        const yPath = path.join(tmpDir, 'yanosik_alert.json');
+        const wPath = path.join(tmpDir, 'status.json');
+        const crPath = path.join(tmpDir, 'cr_status.txt');
+        const sockPath = path.join(tmpDir, 'cr.sock');
+        const prevLang = getLanguage();
+        setLanguage('pl');
+        let sockSrv = null;
+        try {
+            let fakeNow = 10000;
+            const hmw = new HudMapModeWriter({ path: hmPath, now: () => fakeNow });
+            assert.strictEqual(hmw.write('invalid'), false);
+            assert.strictEqual(hmw.write('off'), true);
+            assert.strictEqual(fs.readFileSync(hmPath, 'utf8'), 'off\n');
+            fs.writeFileSync(hmPath, 'clobber\n');
+            fakeNow += 1500; // within 2 s lease -> cached skip
+            hmw.write('off');
+            assert.strictEqual(fs.readFileSync(hmPath, 'utf8'), 'clobber\n');
+            fakeNow += 600; // past 2 s -> lease rewrite
+            hmw.write('off');
+            assert.strictEqual(fs.readFileSync(hmPath, 'utf8'), 'off\n');
+            assert.strictEqual(hmw.write('allow'), true);
+            assert.strictEqual(fs.readFileSync(hmPath, 'utf8'), 'allow\n');
+
+            // 4. SignalHub + YanosikTracker -> OverlayRenderer -> ClusterRender wire protocol (all 5 hudModes + Yanosik pixels!)
+            const sockOps = [];
+            const sockFrames = [];
+            const sockLayers = new Map();
+            const attachHudWire = (c) => {
+                let buf = Buffer.alloc(0);
+                c.on('data', (chunk) => {
+                    buf = Buffer.concat([buf, chunk]);
+                    while (buf.length >= 5) {
+                        const len = buf.readUInt32LE(0);
+                        if (buf.length < 4 + len) break;
+                        const type = buf[4];
+                        const body = buf.slice(5, 4 + len);
+                        buf = buf.slice(4 + len);
+                        if (type === 0x4a) {
+                            const m = JSON.parse(body.toString('utf8'));
+                            sockOps.push(m);
+                            if (m.op === 'hello') {
+                                const ev = Buffer.from(JSON.stringify({ ev: 'hello', backend: 'id7', targets: 'map:1632x720,panel:1920x720,hud:800x480', proto: 1 }), 'utf8');
+                                const pkt = Buffer.alloc(5 + ev.length);
+                                pkt.writeUInt32LE(ev.length + 1, 0); pkt[4] = 0x4a; ev.copy(pkt, 5);
+                                c.write(pkt);
+                            } else if (m.op === 'layer') {
+                                sockLayers.set(m.ref, Object.assign({}, m));
+                            } else if (m.op === 'set' && sockLayers.has(m.ref)) {
+                                Object.assign(sockLayers.get(m.ref), m);
+                            }
+                        } else if (type === 0x46) {
+                            sockFrames.push({ ref: body.readUInt32LE(0), rects: body.readUInt16LE(12), bytes: body.length });
+                        }
+                    }
+                });
+            };
+            sockSrv = net.createServer(attachHudWire);
+            const srvBound = await new Promise((res) => {
+                sockSrv.once('error', () => res(false));
+                sockSrv.listen(sockPath, () => res(true));
+            });
+            const canUnix = !srvBound ? false : await new Promise((res) => {
+                const c = net.connect(sockPath, () => { c.destroy(); res(true); });
+                c.on('error', () => res(false));
+            });
+            let WireCR = ClusterRender;
+            if (!canUnix) {
+                WireCR = class InMemCR extends ClusterRender {
+                    _open() {
+                        if (this.closed || this.sock) return;
+                        const ce = new EventEmitter();
+                        const se = new EventEmitter();
+                        ce.write = (b) => { setImmediate(() => se.emit('data', Buffer.from(b))); return true; };
+                        se.write = (b) => { setImmediate(() => ce.emit('data', Buffer.from(b))); return true; };
+                        ce.destroy = () => { setImmediate(() => { ce.emit('close'); se.emit('close'); }); };
+                        se.destroy = ce.destroy;
+                        attachHudWire(se);
+                        this.sock = ce;
+                        this.blocked = false;
+                        this.connected = false;
+                        this.inbuf = Buffer.alloc(0);
+                        ce.on('connect', () => {
+                            this.connected = true;
+                            this._send({ op: 'hello', app: this.app, proto: 1 });
+                            this._replay(false);
+                        });
+                        ce.on('data', (d) => { if (this.sock === ce) this._data(d); });
+                        ce.on('close', () => { if (this.sock === ce) { this.sock = null; this.ready = false; this.connected = false; } });
+                        setImmediate(() => ce.emit('connect'));
+                    }
+                };
+            }
+
+            const wallNow = Date.now();
+            fs.writeFileSync(crPath, 'slot 0x300 status 2: 0x1000210 class 0 map 1\nslot 0x323 status 2: 0x1000400 class 0 map 1\n');
+            fs.writeFileSync(wPath, JSON.stringify({ state: 'showing', target: 'map', hud: 1, hud_state: 'showing' }));
+            fs.writeFileSync(yPath, JSON.stringify({
+                v: 1, ts_ms: wallNow, mode: 'yanosik', carplay_visible: true, carplay_session: true,
+                popup_visible: true, layout: 1, category: 'speed_camera', dist_m: 650, paused: false, pause_reason: '',
+            }));
+
+            const hub = new SignalHub({ log: { info: () => {}, warn: () => {}, error: () => {} } }, {
+                ipcDir: tmpDir, crStatusPath: crPath, wazeStatusPath: wPath, yanosikAlertPath: yPath,
+            });
+            hub.lastRealSignalT = 5000;
+            hub.live.speedKmh = 72;
+            hub.live.rpm = 1800;
+            hub.live.stage = 'D';
+            hub.live.gear = 5;
+            hub.live.oilTempC = 92;
+            hub.live.coolantTempC = 90;
+            hub.leadTracker.feedGapAhead({ statusMeasurementVehicleDrivingAhead: 1, gapVehicleDrivingAhead: 35 }, 5000);
+            hub.navTracker.feedField('guidance', 'guidanceState', 'ACTIVE');
+            hub.navTracker.feedField('guidance', 'guidingProvider', 'NONE');
+            hub.navTracker.feedEvents({
+                GuidanceEventListError: 'NO_ERROR',
+                viewContent: [{
+                    eventsInView: [{
+                        branch: {
+                            uid: '20',
+                            distanceToDestination: 250,
+                            branchType: 'TURN_LEFT',
+                            formattedDistance: { distance: '250', unit: 'METER' },
+                            description: { elements: [{ text: 'Pulawska' }] },
+                        },
+                    }],
+                }],
+            });
+
+            const snap = hub.snapshot(5200);
+            assert(snap.yanosikAlert && snap.yanosikAlert.category === 'speed_camera' && snap.yanosikAlert.distM === 650,
+                'SignalHub must read yanosik_alert.json alongside waze HUD status');
+
+            const renderer = new OverlayRenderer({
+                ClusterRender: WireCR,
+                socketPath: sockPath,
+                crStatusPath: crPath,
+                wazeStatusPath: wPath,
+                allowPanel: true,
+            });
+            renderer.connect();
+            await new Promise((r) => setTimeout(r, 80));
+
+            const model = {
+                units: unitsMod.METRIC_PRESET,
+                profile: { vehicleType: 'ice', engineOn: true, mode: 'gas_warm', isEv: false, isCold: false, coldCeilingRpm: null, alert: null },
+                telemetry: snap,
+                efficiency: { evKmPerKwh: null, fuelLPer100km: 6.8, isDfco: false },
+            };
+            const baseCfg = {
+                enabled: true, displayTarget: 'both', mapHostMode: 'fullview_dials',
+                wazeTurnEta: false, yanosikAlerts: true, hudYanosik: true,
+                hudNavMode: 'yield_route', hudHeadway: 'full',
+                hudLine1: 'efficiency_gear', hudLine2: 'power', hudLine3: 'temps',
+            };
+
+            // (a) hudMode = 'all' with Waze HUD + yield_route: HUD Yanosik still sends layer & non-empty RGBA pixels!
+            renderer.render(model, Object.assign({}, baseCfg, { hudMode: 'all' }), 6000);
+            await new Promise((r) => setTimeout(r, 60));
+            assert.strictEqual(renderer.layers.hud_yanosik.visible, true);
+            assert(!renderer.layers.hud_main || !renderer.layers.hud_main.visible);
+            const yanCreate = sockOps.find((op) => op.op === 'layer' && op.target === 'hud' && op.ref === renderer.layers.hud_yanosik.ref);
+            assert(yanCreate && yanCreate.contend === 1, 'hud_yanosik socket layer must set contend:1');
+            const yanFrames = sockFrames.filter((f) => f.ref === renderer.layers.hud_yanosik.ref);
+            assert(yanFrames.length > 0, 'hud_yanosik must upload RGBA pixel frames to cluster-render');
+            assert.strictEqual(renderer.layers.hud_yanosik.cv.d.some((v, idx) => (idx & 3) === 3 && v > 0), true,
+                'hud_yanosik rendered buffer must contain non-transparent pixels');
+
+            // Materialize all HUD layers first (no Waze HUD, own_nav_minimap -> all 5 HUD layers active),
+            // then switch cleanly across yanosik_only / guidance_only / map_only / off to prove 100% teardown.
+            const modelNoWocHud = Object.assign({}, model, {
+                telemetry: Object.assign({}, snap, {
+                    hudNav: Object.assign({}, snap.hudNav, { wocHudShowing: false }),
+                }),
+            });
+            renderer.render(modelNoWocHud, Object.assign({}, baseCfg, { hudMode: 'all', hudNavMode: 'own_nav_minimap' }), 6100);
+            assert.strictEqual(renderer.layers.hud_yanosik.visible, true);
+            assert.strictEqual(renderer.layers.hud_main.visible, true);
+            assert.strictEqual(renderer.layers.hud_headway.visible, true);
+            assert.strictEqual(renderer.layers.hud_nav.visible, true);
+            assert.strictEqual(renderer.layers.hud_road.visible, true);
+
+            // (b) hudMode = 'yanosik_only': ONLY hud_yanosik visible, even with hudYanosik=false & telemetry/guidance data!
+            // With displayTarget:'both', cluster turn cards still need nav; with displayTarget:'hud', nav unsubscribes too.
+            hub.syncDemand(Object.assign({}, baseCfg, { hudMode: 'yanosik_only' }));
+            assert.strictEqual(hub._demand.gapAhead, false);
+            assert.strictEqual(hub._demand.nav, true, 'cluster nav stays subscribed when displayTarget is both');
+            hub.syncDemand(Object.assign({}, baseCfg, { displayTarget: 'hud', hudMode: 'yanosik_only' }));
+            assert.strictEqual(hub._demand.nav, false, 'HUD-only yanosik_only unsubscribes nav');
+            renderer.render(modelNoWocHud, Object.assign({}, baseCfg, { hudMode: 'yanosik_only', hudNavMode: 'own_nav_minimap', hudYanosik: false }), 6200);
+            assert.strictEqual(renderer.layers.hud_yanosik.visible, true);
+            assert.strictEqual(renderer.layers.hud_main.visible, false);
+            assert.strictEqual(renderer.layers.hud_headway.visible, false);
+            assert.strictEqual(renderer.layers.hud_nav.visible, false);
+            assert.strictEqual(renderer.layers.hud_road.visible, false);
+
+            // (c) hudMode = 'guidance_only': ONLY hud_nav + hud_road visible (ignores yield_route!), Yanosik/telemetry off
+            hub.syncDemand(Object.assign({}, baseCfg, { displayTarget: 'hud', hudMode: 'guidance_only' }));
+            assert.strictEqual(hub._demand.gapAhead, false);
+            assert.strictEqual(hub._demand.nav, true);
+            renderer.render(modelNoWocHud, Object.assign({}, baseCfg, { hudMode: 'guidance_only' }), 6400);
+            assert.strictEqual(renderer.layers.hud_nav.visible, true);
+            assert.strictEqual(renderer.layers.hud_road.visible, true);
+            assert.strictEqual(renderer.layers.hud_yanosik.visible, false);
+            assert.strictEqual(renderer.layers.hud_main.visible, false);
+            assert.strictEqual(renderer.layers.hud_headway.visible, false);
+
+            // (d) hudMode = 'map_only': ALL Cockpit+ HUD layers hidden
+            hub.syncDemand(Object.assign({}, baseCfg, { displayTarget: 'hud', hudMode: 'map_only' }));
+            assert.strictEqual(hub._demand.gapAhead, false);
+            assert.strictEqual(hub._demand.nav, false);
+            renderer.render(modelNoWocHud, Object.assign({}, baseCfg, { hudMode: 'map_only', hudNavMode: 'own_nav_keep' }), 6600);
+            assert.strictEqual(renderer.layers.hud_nav.visible, false);
+            assert.strictEqual(renderer.layers.hud_road.visible, false);
+            assert.strictEqual(renderer.layers.hud_yanosik.visible, false);
+            assert.strictEqual(renderer.layers.hud_main.visible, false);
+            assert.strictEqual(renderer.layers.hud_headway.visible, false);
+
+            // (e) hudMode = 'off': ALL Cockpit+ HUD layers hidden
+            renderer.render(modelNoWocHud, Object.assign({}, baseCfg, { hudMode: 'off', hudNavMode: 'own_nav_keep' }), 6800);
+            assert.strictEqual(renderer.layers.hud_nav.visible, false);
+            assert.strictEqual(renderer.layers.hud_road.visible, false);
+            assert.strictEqual(renderer.layers.hud_yanosik.visible, false);
+            assert.strictEqual(renderer.layers.hud_main.visible, false);
+            assert.strictEqual(renderer.layers.hud_headway.visible, false);
+
+            // (f) 'all' with Polish 'other' (OSTRZEŻENIE) & speed_camera still renders non-empty pixels
+            const warnModel = Object.assign({}, model, {
+                telemetry: Object.assign({}, snap, { yanosikAlert: { category: 'other', distM: 450, carplayVisible: true, popupVisible: true, mode: 'live', src: 'yanosik' } }),
+            });
+            renderer.render(warnModel, Object.assign({}, baseCfg, { hudMode: 'all', hudNavMode: 'own_nav_keep' }), 7000);
+            assert.strictEqual(renderer.layers.hud_yanosik.visible, true);
+            assert(renderer.layers.hud_yanosik.cv.d.some((v, idx) => (idx & 3) === 3 && v > 0));
+
+            renderer.close();
+            hub.stop();
+        } finally {
+            setLanguage(prevLang);
+            if (sockSrv) try { sockSrv.close(); } catch (e) {}
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    await test('Section control (odcinkowy): speed limit formatting, 500 m active-measurement transition, Alert_Bar & HUD render', () => {
+        const {
+            yanosikBarTextOf, yanosikBarTextParts, yanosikHudTextParts, layoutYanosikBar,
+        } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { formatYanosikAlertBarParts, formatYanosikAlertHudParts } = require(path.join(APP_DIR, 'yanosik_format'));
+        const { YanosikTracker } = require(path.join(APP_DIR, 'yanosik_tracker'));
+        const { setLanguage, getLanguage } = require(path.join(KIT_RT, 'i18n'));
+        const prevLang = getLanguage();
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yan-sec-ctrl-'));
+        try {
+            // 1. Formatting (PL + EN, approaching vs active measurement, fallback, non-section immunity)
+            const aWait = { category: 'section_control', distM: 1400, speedLimitKmh: 140, sectionInProgress: false };
+            const aActive = { category: 'section_control', distM: 13200, speedLimitKmh: 140, sectionInProgress: true };
+            assert.strictEqual(yanosikBarTextOf(aWait, 'pl'), 'Odcinkowy 140 km/h za 1,4 km');
+            assert.strictEqual(yanosikBarTextOf(aActive, 'pl'), 'Odcinkowy 140 km/h 13,2 km');
+            assert.strictEqual(yanosikBarTextOf(aWait, 'en'), 'Section 140 km/h in 1.4 km');
+            assert.strictEqual(yanosikBarTextOf(aActive, 'en'), 'Section 140 km/h 13.2 km');
+
+            const barPWait = yanosikBarTextParts(aWait, 'pl');
+            assert.strictEqual(barPWait.lead, 'Odcinkowy 140 km/h za ');
+            assert.strictEqual(barPWait.dist, '1,4 km');
+            const barPAct = yanosikBarTextParts(aActive, 'pl');
+            assert.strictEqual(barPAct.lead, 'Odcinkowy 140 km/h ');
+            assert.strictEqual(barPAct.dist, '13,2 km');
+
+            assert.strictEqual(yanosikHudTextParts(aWait, 'pl').text, 'ODCINKOWY 140 KM/H ZA 1,4 KM');
+            assert.strictEqual(yanosikHudTextParts(aActive, 'pl').text, 'ODCINKOWY 140 KM/H 13,2 KM');
+            assert.strictEqual(yanosikHudTextParts(aWait, 'en').text, 'SECTION 140 KM/H IN 1.4 KM');
+            assert.strictEqual(yanosikHudTextParts(aActive, 'en').text, 'SECTION 140 KM/H 13.2 KM');
+
+            // No speed limit falls back to legacy label; non-section categories never adopt section fields
+            assert.strictEqual(formatYanosikAlertBarParts({ category: 'section_control', distM: 1100 }, 'Pomiar odcinkowy', 'pl').text, 'Pomiar odcinkowy za 1,1 km');
+            assert.strictEqual(formatYanosikAlertHudParts({ category: 'section_control', distM: 1100 }, 'Pomiar odcinkowy', 'pl').text, 'POMIAR ODCINKOWY 1,1 KM');
+            assert.strictEqual(yanosikBarTextOf({ category: 'speed_camera', distM: 650, speedLimitKmh: 140, sectionInProgress: true }, 'pl'), 'Fotoradar za 650 m');
+            assert.strictEqual(yanosikHudTextParts({ category: 'police', distM: 650, speedLimitKmh: 140, sectionInProgress: true }, 'pl').text, 'POLICJA 650 M');
+
+            // 2. Tracker state machine: close 1st event -> retrigger <= 500 m same limit -> active measurement
+            setLanguage('pl');
+            const alertPath = path.join(tmpDir, 'yanosik_alert.json');
+            const writeAlert = (o) => fs.writeFileSync(alertPath, JSON.stringify(o), 'utf8');
+            const trk = new YanosikTracker({ alertPath, pollIntervalMs: 50 });
+            let wall = 1700001000000;
+            let m = 1000;
+
+            writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: true, category: 'section_control', dist_m: 1400, speed_limit_kmh: 140 });
+            const first = trk.snapshot(wall, m, 108, true); // 30 m/s
+            assert.strictEqual(first.category, 'section_control');
+            assert.strictEqual(first.speedLimitKmh, 140);
+            assert.strictEqual(Boolean(first.sectionInProgress), false);
+
+            // Drive all 1400 m (1400 / 30 = 46.67 s; step 10 x 4.5s = 45s -> 50 m left, then +2s = 60 m -> closes with 10 m overshoot)
+            for (let i = 0; i < 10; i++) {
+                m += 4500; wall += 4500;
+                writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: false, category: '', dist_m: -1, speed_limit_kmh: 0 });
+                assert(trk.snapshot(wall, m, 108, true));
+            }
+            m += 2000; wall += 2000; // 60 m driven -> rem was 50 m -> closed with 10 m overshoot
+            writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: false, category: '', dist_m: -1, speed_limit_kmh: 0 });
+            assert.strictEqual(trk.snapshot(wall, m, 108, true), null, '1st section alert closes after 1400 m');
+
+            // Drive another 300 m (total 310 m <= 500 m after close): 2nd popup arrives with same 140 km/h
+            m += 5000; wall += 5000; writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: false, category: '', dist_m: -1 });
+            assert.strictEqual(trk.snapshot(wall, m, 108, true), null); // 160 m
+            m += 5000; wall += 5000;
+            writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: true, category: 'section_control', dist_m: 13200, speed_limit_kmh: 140 });
+            const activeSnap = trk.snapshot(wall, m, 108, true); // 310 m <= 500 m!
+            assert.strictEqual(activeSnap.distM, 13200);
+            assert.strictEqual(activeSnap.speedLimitKmh, 140);
+            assert.strictEqual(activeSnap.sectionInProgress, true);
+            assert.strictEqual(yanosikBarTextOf(activeSnap, 'pl'), 'Odcinkowy 140 km/h 13,2 km');
+
+            // Drive > 500 m after close -> keeps "za"; different speed limit within 500 m -> keeps "za"
+            const trk2 = new YanosikTracker({ alertPath, pollIntervalMs: 50 });
+            m += 1000; wall += 1000;
+            writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: true, category: 'section_control', dist_m: 400, speed_limit_kmh: 140 });
+            assert.strictEqual(trk2.snapshot(wall, m, 144, true).distM, 400); // 40 m/s
+            m += 5000; wall += 5000; writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: false, category: '', dist_m: -1 }); // 200 m left
+            assert(trk2.snapshot(wall, m, 144, true));
+            m += 5000; wall += 5000; writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: false, category: '', dist_m: -1 }); // closed at 0 m
+            assert.strictEqual(trk2.snapshot(wall, m, 144, true), null);
+            // Drive 360 m at 72 km/h (20 m/s) in 15s (3 x 5s) + different speed limit 120 km/h -> stays approaching
+            m += 4000; wall += 4000; // 80 m <= 500 m
+            writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: true, category: 'section_control', dist_m: 9000, speed_limit_kmh: 120 });
+            const diffLimit = trk2.snapshot(wall, m, 72, true);
+            assert.strictEqual(diffLimit.speedLimitKmh, 120);
+            assert.strictEqual(Boolean(diffLimit.sectionInProgress), false);
+
+            // > 500 m after close with SAME limit 140 -> stays approaching
+            const trk3 = new YanosikTracker({ alertPath, pollIntervalMs: 50 });
+            m += 1000; wall += 1000;
+            writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: true, category: 'section_control', dist_m: 200, speed_limit_kmh: 140 });
+            assert.strictEqual(trk3.snapshot(wall, m, 144, true).distM, 200);
+            m += 5000; wall += 5000; writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: false, category: '', dist_m: -1 }); // closes exact at 200 m
+            assert.strictEqual(trk3.snapshot(wall, m, 144, true), null);
+            for (let k = 0; k < 4; k++) { // 4 x 150 m = 600 m (> 500 m)
+                m += 5000; wall += 5000; writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: false, category: '', dist_m: -1 });
+                assert.strictEqual(trk3.snapshot(wall, m, 108, true), null);
+            }
+            m += 1000; wall += 1000;
+            writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: true, category: 'section_control', dist_m: 13200, speed_limit_kmh: 140 });
+            const past500 = trk3.snapshot(wall, m, 108, true);
+            assert.strictEqual(Boolean(past500.sectionInProgress), false);
+
+            // Late speed_limit_kmh fill-in within 500 m & immediate gantry swap while <= 500 m left
+            const trk4 = new YanosikTracker({ alertPath, pollIntervalMs: 50 });
+            m += 1000; wall += 1000;
+            writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: true, category: 'section_control', dist_m: 300, speed_limit_kmh: 140 });
+            assert.strictEqual(trk4.snapshot(wall, m, 72, true).distM, 300);
+            m += 5000; wall += 5000; // 100 m driven -> 200 m rem (<= 500 m)
+            writeAlert({ v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true, popup_visible: true, category: 'section_control', dist_m: 13200, speed_limit_kmh: 140 });
+            const swapSnap = trk4.snapshot(wall, m, 72, true);
+            assert.strictEqual(swapSnap.sectionInProgress, true);
+            assert.strictEqual(swapSnap.distM, 13200);
+
+            // 3. OverlayRenderer Cluster Alert_Bar + HUD render & key update without '...' truncation
+            const r = new OverlayRenderer(null);
+            const mkM = (yanosikAlert) => ({
+                telemetry: { speedKmh: 129, rpm: 2200, stage: 'D', program: 'D', gear: 7, yanosikAlert },
+                units: { speed: 'kmh', temp: 'C', press: 'bar' },
+                profile: { fuelType: 'benzin', maxRpm: 7000 },
+                efficiency: {},
+            });
+            const cfg = {
+                enabled: true, mapHostMode: 'fullview_dials', wazeTurnEta: false, yanosikAlerts: true,
+                hudYanosik: true, hudMode: 'yanosik_only', hudEnabled: true, displayTarget: 'both',
+                turnCardPlate: 'glass_light', turnCardScale: 1.0,
+            };
+            r.render(mkM(Object.assign({ carplayVisible: true, popupVisible: true, mode: 'live', src: 'yanosik' }, aWait)), cfg, 1000);
+            assert.strictEqual(r.layers.yanosik_alert_bar.visible, true);
+            assert.strictEqual(r.layers.hud_yanosik.visible, true);
+            const keyWaitBar = r.layers.yanosik_alert_bar._renderedKey;
+            const keyWaitHud = r.layers.hud_yanosik._renderedKey;
+            assert.strictEqual(keyWaitHud.indexOf('section_control|ODCINKOWY 140 KM/H ZA 1,4 KM|'), 0);
+            const layoutWait = layoutYanosikBar(r.layers.yanosik_alert_bar.cv, aWait, 1.0, 'pl', r.layers.yanosik_alert_bar.barRect.w);
+            assert.strictEqual(layoutWait.name.indexOf('...'), -1, 'Alert_Bar must fit Odcinkowy 140 km/h za 1,4 km without truncation');
+
+            r.render(mkM(Object.assign({ carplayVisible: true, popupVisible: true, mode: 'live', src: 'yanosik' }, aActive)), cfg, 1200);
+            assert.notStrictEqual(r.layers.yanosik_alert_bar._renderedKey, keyWaitBar);
+            assert.notStrictEqual(r.layers.hud_yanosik._renderedKey, keyWaitHud);
+            assert.strictEqual(r.layers.hud_yanosik._renderedKey.indexOf('section_control|ODCINKOWY 140 KM/H 13,2 KM|'), 0);
+            assert(r.layers.hud_yanosik.cv.d.some((v, idx) => (idx & 3) === 3 && v > 0));
+        } finally {
+            setLanguage(prevLang);
+            fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
 

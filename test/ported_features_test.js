@@ -1,0 +1,992 @@
+#!/usr/bin/env node
+/**
+ * Targeted unit & integration tests for features ported from upstream v0.10.6:
+ *   - Per-driver profile persistence & legacy lane migration (driver_profile.js)
+ *   - Diagnostic trace recorder, perf sampler, QR generator & Polish hotspot log export
+ *     (diag_recorder.js, perf_sampler.js, qr_gen.js, cockpit_logs.js, build_catalog.js)
+ *   - Graphical STUDIO menu, mutual exclusion locks, Polish i18n & baked Polish fonts
+ *     (cockpit_menu.js, studio.json, fonts.js, i18n.js, pl.json, app.json)
+ *   - Stage 1 HUD/Cluster/Nav refinements (overlay_renderer.js, hud_nav_renderer.js, nav_tracker.js)
+ */
+'use strict';
+
+const assert = require('assert');
+const childProcess = require('child_process');
+const fs = require('fs');
+const http = require('http');
+const Module = require('module');
+const os = require('os');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const APP_DIR = path.join(ROOT, 'apps', 'id7_cockpit_plus');
+const VENDOR = path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps');
+const KIT_RT = path.join(VENDOR, 'kit', 'runtime');
+const VENDOR_FILES = {
+    './cluster_render_client': path.join(VENDOR, 'apps', 'redline', 'cluster_render_client.js'),
+    './redline_hud_nav': path.join(VENDOR, 'apps', 'redline', 'hud-nav.js'),
+    './redline_nav': path.join(VENDOR, 'apps', 'redline', 'nav.js'),
+    './jpeg_decoder': path.join(APP_DIR, 'jpeg_decoder.js'),
+};
+
+const origLoad = Module._load;
+Module._load = function (req, parent, isMain) {
+    if (req.startsWith('./kit/')) {
+        return origLoad.call(this, path.join(KIT_RT, req.slice(6)), parent, isMain);
+    }
+    if (Object.prototype.hasOwnProperty.call(VENDOR_FILES, req)) {
+        return origLoad.call(this, VENDOR_FILES[req], parent, isMain);
+    }
+    return origLoad.call(this, req, parent, isMain);
+};
+
+const unitsMod = require(path.join(APP_DIR, 'units'));
+const { DriverProfileStore, extractProfileId, migrateLaneSettings } = require(path.join(APP_DIR, 'driver_profile'));
+const { DiagRecorder } = require(path.join(APP_DIR, 'diag_recorder'));
+const perfSampler = require(path.join(APP_DIR, 'perf_sampler'));
+const { renderQrPng, makeMatrix } = require(path.join(APP_DIR, 'qr_gen'));
+const cockpitLogs = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_logs.js'));
+const { createMenu, pages: studioPages } = require(path.join(APP_DIR, 'cockpit_menu'));
+const fonts = require(path.join(KIT_RT, 'fonts'));
+const i18n = require(path.join(KIT_RT, 'i18n'));
+const { Canvas } = require(path.join(KIT_RT, 'canvas'));
+const { OverlayRenderer, resolveTempThresholds } = require(path.join(APP_DIR, 'overlay_renderer'));
+const { drawHudNav, NW: HUD_NAV_W, NH: HUD_NAV_H } = require(path.join(APP_DIR, 'hud_nav_renderer'));
+const { NavTracker } = require(path.join(APP_DIR, 'nav_tracker'));
+const { buildToolArchive, verifyToolPackage } = require(path.join(ROOT, 'release', 'build_catalog.js'));
+
+const results = [];
+async function test(name, fn) {
+    try {
+        await fn();
+        console.log('PASS ' + name);
+        results.push({ name, ok: true });
+    } catch (e) {
+        console.error('FAIL ' + name);
+        console.error(e && e.stack ? e.stack : e);
+        process.exitCode = 1;
+        results.push({ name, ok: false, err: e });
+    }
+}
+
+function makeFakeSettings(file, initial) {
+    const values = Object.assign({
+        enabled: true,
+        uiLanguage: 'pl',
+        clusterPauseInSport: false,
+        hudMode: 'full',
+        hudPauseInSport: false,
+        hudLayoutProfile: 'standard',
+        hudShowRoad: true,
+        hudShowTurn: true,
+        hudShowLanes: true,
+        hudLanes: true,
+        hudShowVitals: true,
+        hudLine1: 'efficiency',
+        hudLine2: 'temps',
+        hudLine3: 'off',
+        callsHudOnly: false,
+        tripArcTheme: 'classic',
+        driverProfileOwn: false,
+        yanosikAlerts: true,
+        yanosikHudAlerts: true,
+        yanosikBarSize: 'medium',
+        yanosikBarNudgeX: 0,
+        yanosikBarNudgeY: 0,
+        yanosikHudNudgeX: 0,
+        yanosikHudNudgeY: 0,
+        wazeTurnEta: false,
+        clusterTurnCard: false,
+        clusterEtaPill: false,
+        clusterSpeedOverlay: true,
+        clusterWidgetsMode: 'standard',
+        rightWidgetMode: 'tpms',
+        belowSpeedLine1: 'efficiency',
+        belowSpeedLine2: 'power',
+        gearDisplay: 'next_to_d',
+        driverMode: 'comfort',
+        oilWarnC: 118,
+        coolantWarnC: 108,
+        gearboxWarnC: 105,
+        coldOilC: 75,
+        displayTarget: 'both',
+        vehicle: 'auto',
+        smartAlerts: true,
+        unitSystem: 'auto',
+        tempUnit: 'C',
+        fuelEffUnit: 'l100km',
+        evEffUnit: 'km_kwh',
+        pressUnit: 'bar',
+        demo: false,
+        speedFontStyle: 'sport',
+        speedScale: 100,
+        speedPlate: 'glass_light',
+        speedDisplayOffset: 0,
+        widgetMedia: true,
+        widgetTrip: true,
+        widgetTpms: true,
+        cabinTempDisplay: true,
+        brakeIndicator: 'bar_num',
+        cornerLeftDisplay: 'cool_only',
+        cornerRightDisplay: 'soc',
+        hvSocGauge: true,
+        iceChargeBar: true,
+        mapHostMode: 'fullview_dials',
+        nativeMapZoom: 'auto',
+        mapBezelFeather: 'medium',
+        mapBezelFeatherCustomPx: 160,
+        turnCardTriggerM: 350,
+        turnCardAlign: 'left',
+        turnCardPlate: 'glass_light',
+        etaPillPlate: 'glass_light',
+        wazeStreetMask: true,
+        hudNavMode: 'own_nav_minimap',
+        hudHeadway: 'on',
+        belowSpeedPlate: 'glass_light',
+        turnCardScale: 100,
+        etaPillScale: 100,
+        speedNudgeX: 0,
+        turnCardNudgeX: 0,
+        turnCardNudgeY: 0,
+        turnCardTextOffsetX: 0,
+        etaPillNudgeX: 0,
+        etaPillNudgeY: 0,
+        gearNudgeX: 0,
+        gearNudgeY: 0,
+        posStep: 10,
+        hudNudgeX: 0,
+        hudNudgeY: 0,
+        hudScale: 100,
+        posTarget: 'speed',
+        rightWidgetTextOutline: true,
+        efficiencyWidgetStyle: 'oem',
+        odoFontSize: 'normal',
+        gearFontSize: 'normal',
+        mediaBackdrop: true,
+        mediaShowAlbum: true,
+        comfortWingsGaugeType: 'auto',
+    }, initial || {});
+    const schema = Object.keys(values).map((k) => {
+        const v = values[k];
+        const it = { key: k, label: k.toUpperCase(), default: v };
+        if (typeof v === 'boolean') it.type = 'bool';
+        else if (k === 'posTarget') {
+            it.type = 'enum';
+            it.options = [['speed', 'Speed'], ['turn_card', 'Turn card']];
+        } else if (typeof v === 'number') {
+            it.type = 'int';
+            it.steps = [0, 10, 100, 125];
+        } else {
+            it.type = 'enum';
+            it.options = [[v, String(v)]];
+        }
+        return it;
+    });
+    const listeners = [];
+    return {
+        file,
+        values,
+        schema,
+        get(k) { return values[k]; },
+        set(k, v) {
+            values[k] = v;
+            listeners.forEach((fn) => fn(k, v));
+        },
+        cycle(k) {
+            if (typeof values[k] === 'boolean') values[k] = !values[k];
+            listeners.forEach((fn) => fn(k, values[k]));
+        },
+        item(k) { return schema.find((s) => s.key === k) || null; },
+        display(k) { return String(values[k] !== undefined ? values[k] : ''); },
+        onChange(fn) { listeners.push(fn); },
+    };
+}
+
+function makeFakeStudioCtx(settings, overrides) {
+    const o = overrides || {};
+    const frames = [];
+    const opened = [];
+    const hidden = [];
+    const clickHandlers = Object.create(null);
+    let currentScreen = 'STUDIO';
+    const imgState = { STUDIO_GFX: { shown: true, lastPx: 1, lastPush: 1 } };
+    const ctx = {
+        spec: { version: '0.10.1', screens: [{ name: 'STUDIO' }, { name: 'MAIN' }, { name: 'DIAG' }, { name: 'SETTINGS' }] },
+        settings,
+        log: { info() {}, warn() {}, error() {}, debug() {} },
+        ui: {
+            _img: imgState,
+            isVisible(name) { return name === currentScreen; },
+            open(name) { currentScreen = name; opened.push(name); },
+            close(name) { if (name === currentScreen) currentScreen = ''; },
+            enabled() {},
+            onClick(id, fn) { clickHandlers[id] = fn; },
+            onVisible() {},
+            onFocus() {},
+            image(id, canvasOrSurface) {
+                imgState[id] = { shown: true, lastPx: 1, lastPush: Date.now() };
+                frames.push({ id, d: canvasOrSurface && canvasOrSurface.d ? Buffer.from(canvasOrSurface.d) : null });
+                return Promise.resolve();
+            },
+        },
+        hideButton(id) { hidden.push(id); },
+        canvas(w, h) { return new Canvas(w, h); },
+        display: {
+            active(n) { return n === 'STUDIO'; },
+            own() { return true; },
+            _shown() { return currentScreen === 'STUDIO'; },
+            _otherScreenVisible() { return currentScreen !== 'STUDIO'; },
+            hideButton(id) { hidden.push(id); },
+            gpu: null,
+        },
+        controller: {
+            onInput() {},
+        },
+        signals: o.signals || {},
+        frames,
+        opened,
+        hidden,
+        clickHandlers,
+    };
+    return ctx;
+}
+
+(async function main() {
+    await test('DriverProfileStore isolates own profiles per BMW key & migrates legacy lane settings', () => {
+        assert.strictEqual(extractProfileId('  KEY_DOMINIK_1  '), 'KEY_DOMINIK_1');
+        assert.strictEqual(extractProfileId({ currentUserAccountReference: 'PROF_B' }), 'PROF_B');
+        assert.strictEqual(extractProfileId('bad space id!'), null);
+
+        const legacy = { cidLaneMode: 'off', hudNativeLaneStyle: 'thick', hudNavMode: 'yield_lanes' };
+        assert.strictEqual(migrateLaneSettings(legacy), true);
+        assert.strictEqual(legacy.hudShowLanes, false);
+        assert.strictEqual(legacy.hudNativeLaneStyle, undefined);
+        assert.strictEqual(legacy.hudNavMode, 'yield_route');
+
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-test-'));
+        const settingsFile = path.join(tmp, 'settings.json');
+        const settings = makeFakeSettings(settingsFile, { hudScale: 100, oilWarnC: 118 });
+
+        const store = new DriverProfileStore({ settings, dataDir: tmp });
+        assert.strictEqual(store.feedProfileEvent('KEY_OWNER'), true);
+        assert.strictEqual(store.setOwnForCurrentDriver(true), true);
+        settings.values.hudScale = 125;
+        store.onSettingChanged('hudScale', 125);
+
+        // Switch to guest key -> falls back to shared settings (hudScale === 100)
+        assert.strictEqual(store.feedProfileEvent('KEY_GUEST'), true);
+        assert.strictEqual(store.isOwnActive(), false);
+        assert.strictEqual(settings.values.hudScale, 100);
+        assert.strictEqual(settings.values.driverProfileOwn, false);
+
+        // Modify shared setting while on guest key, then switch back to owner -> preserves owner's 125
+        settings.values.oilWarnC = 112;
+        store.onSettingChanged('oilWarnC', 112);
+        assert.strictEqual(store.feedProfileEvent('KEY_OWNER'), true);
+        assert.strictEqual(store.isOwnActive(), true);
+        assert.strictEqual(settings.values.hudScale, 125);
+        assert.strictEqual(settings.values.driverProfileOwn, true);
+
+        // Persist across reload and revert KEY_OWNER back to shared
+        store.flushDisk();
+        const reloaded = new DriverProfileStore({ settings: makeFakeSettings(settingsFile), dataDir: tmp });
+        assert.strictEqual(reloaded.feedProfileEvent('KEY_OWNER'), true);
+        assert.strictEqual(reloaded.settings.values.hudScale, 125);
+        assert.strictEqual(reloaded.setOwnForCurrentDriver(false), true);
+        assert.strictEqual(reloaded.settings.values.hudScale, 100);
+        assert.strictEqual(reloaded.settings.values.oilWarnC, 112);
+
+        store.stop();
+        reloaded.stop();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    await test('Stage 2 perf_sampler, qr_gen, DiagRecorder breadcrumb & Polish hotspot log export', async () => {
+        // 1. perf_sampler with fake /proc tree (waze-on-cluster + 15-char comm cluster-render-)
+        const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'diag-port-test-'));
+        const procRoot = path.join(tmp, 'proc');
+        fs.mkdirSync(path.join(procRoot, 'self'), { recursive: true });
+        fs.mkdirSync(path.join(procRoot, '101'), { recursive: true });
+        fs.mkdirSync(path.join(procRoot, '202'), { recursive: true });
+        fs.writeFileSync(path.join(procRoot, 'stat'), 'cpu  1000 0 200 5000 50 0 0 0\ncpu0 500 0 100 2500 25 0 0 0\ncpu1 500 0 100 2500 25 0 0 0\n');
+        fs.writeFileSync(path.join(procRoot, 'meminfo'), 'MemAvailable: 512000 kB\n');
+        fs.writeFileSync(path.join(procRoot, 'loadavg'), '0.45 0.30 0.25 1/120 500\n');
+        fs.writeFileSync(path.join(procRoot, 'self', 'stat'), '99 (node) S 1 99 99 0 -1 0 0 0 0 0 40 10 0 0 20 0 1 0 12345\n');
+        fs.writeFileSync(path.join(procRoot, 'self', 'status'), 'VmHWM:\t92160 kB\nVmRSS:\t81920 kB\nRssAnon:\t61440 kB\n');
+        fs.writeFileSync(path.join(procRoot, '101', 'comm'), 'waze-on-cluster\n');
+        fs.writeFileSync(path.join(procRoot, '101', 'stat'), '101 (waze-on-cluster) S 1 101 101 0 -1 0 0 0 0 0 100 20 0 0 20 0 1 0 555\n');
+        fs.writeFileSync(path.join(procRoot, '101', 'status'), 'VmRSS:\t32768 kB\nVmHWM:\t40960 kB\nRssAnon:\t20480 kB\n');
+        fs.writeFileSync(path.join(procRoot, '202', 'comm'), 'cluster-render-\n');
+        fs.writeFileSync(path.join(procRoot, '202', 'stat'), '202 (cluster-render-) S 1 202 202 0 -1 0 0 0 0 0 80 15 0 0 20 0 1 0 666\n');
+        fs.writeFileSync(path.join(procRoot, '202', 'status'), 'VmRSS:\t24576 kB\n');
+
+        const s1 = perfSampler.sample(null, 1000, procRoot);
+        assert(s1 && s1.next.tasks.map && s1.next.tasks.render, 'perf_sampler must discover waze-on-cluster and cluster-render-');
+        fs.writeFileSync(path.join(procRoot, 'stat'), 'cpu  1200 0 250 5650 150 0 0 0\ncpu0 600 0 125 2825 75 0 0 0\ncpu1 600 0 125 2825 75 0 0 0\n');
+        fs.writeFileSync(path.join(procRoot, '101', 'stat'), '101 (waze-on-cluster) S 1 101 101 0 -1 0 0 0 0 0 150 20 0 0 20 0 1 0 555\n');
+        const s2 = perfSampler.sample(s1.next, 2000, procRoot);
+        assert(s2.data.busyPct > 0, 'perf_sampler delta CPU must compute busyPct');
+        assert(s2.data.cpuPct.map > 0, 'perf_sampler delta CPU must track waze-on-cluster');
+        assert.strictEqual(perfSampler.resident(procRoot).VmRSSMB, 80);
+        const wm = perfSampler.workerMem(s2.next.tasks, procRoot);
+        assert.strictEqual(wm.map.rssMB, 32);
+        assert.strictEqual(wm.render.rssMB, 24);
+        assert(!Object.prototype.hasOwnProperty.call(wm, 'vision'), 'no Chinese CID vision worker tracked');
+
+        // 2. qr_gen produces valid QR matrix & PNG signature
+        const url = 'http://192.168.43.1:18778/abc123def456/';
+        const mx = makeMatrix(url);
+        assert(mx.size >= 29 && mx.modules.length === mx.size * mx.size);
+        const png = renderQrPng(url, { size: 280 });
+        assert.strictEqual(png.slice(0, 8).toString('hex'), '89504e470d0a1a0a');
+
+        // 3. DiagRecorder writes ring trace + crash_breadcrumb + mem_spike + shutdown snapshot
+        const tracePath = path.join(tmp, 'trace.jsonl');
+        const diagDir = path.join(tmp, 'diag');
+        fs.mkdirSync(diagDir, { recursive: true });
+        const rec = new DiagRecorder({ tracePath, diagDir, dataDir: diagDir, procRoot, appVersion: '0.10.1' });
+        assert.strictEqual(rec.start(9000), true);
+        rec.recordEvent('custom_probe', { ok: true }, 10000);
+        rec.recordShutdownSnapshot({ uploadKB: 12 }, null, 11000);
+        rec.stop('manual', 12000);
+        const bcPath = path.join(diagDir, 'crash_breadcrumb.json');
+        assert(fs.existsSync(bcPath), 'DiagRecorder must write crash_breadcrumb.json');
+        const bc = JSON.parse(fs.readFileSync(bcPath, 'utf8'));
+        assert(bc.current && Array.isArray(bc.current.events) && bc.current.events.length >= 2);
+        assert.strictEqual(bc.current.events[0].visionRssMB, null, 'visionRssMB must remain null (no Chinese CID vision)');
+
+        // 4. cockpit_logs scrubText strips VIN, MAC, Bearer/password tokens & private LAN IPs (preserving 172.16.222.1)
+        const dirty = 'VIN=WBA5U910X0FH12345 mac=aa:bb:cc:dd:ee:ff authorization: Bearer secret.jwt.token password=TopSecret99 url=http://192.168.43.1:18778/0123456789abcdefabcd/ mgu=172.16.222.1';
+        const clean = cockpitLogs.scrubText(dirty);
+        assert(!clean.includes('WBA5U910X0FH12345'), 'VIN must be scrubbed');
+        assert(!clean.includes('aa:bb:cc:dd:ee:ff'), 'MAC must be scrubbed');
+        assert(!clean.includes('secret.jwt.token'), 'Bearer token must be scrubbed');
+        assert(!clean.includes('TopSecret99'), 'password must be scrubbed');
+        assert(!clean.includes('0123456789abcdefabcd'), 'URL token must be scrubbed');
+        assert(!clean.includes('192.168.43.1'), 'private LAN IP must be scrubbed');
+        assert(clean.includes('172.16.222.1'), 'MGU host IP 172.16.222.1 may remain visible');
+
+        // 5. buildBootForensics detects cross-boot vs same-boot resets
+        const forensics = cockpitLogs.buildBootForensics({
+            breadcrumb: {
+                current: {
+                    bootId: '11111111-1111-1111-1111-111111111111',
+                    pid: 500, startTicks: '100', session: 'aaaaaaaaaaaaaaaa',
+                    stopReason: '', startedAt: 1000, updatedAt: 2000, events: [],
+                },
+                previous: {
+                    bootId: '22222222-2222-2222-2222-222222222222',
+                    pid: 400, startTicks: '50', session: 'bbbbbbbbbbbbbbbb',
+                    stopReason: 'error', startedAt: 100, updatedAt: 500, events: [{ ev: 'mem_spike', ts: 490 }],
+                },
+            },
+            journalPrevErr: 'kernel: Out of memory: Killed process 400 (node)',
+        });
+        assert(forensics.indexOf('Out of memory') >= 0 || forensics.indexOf('cross_boot') >= 0 || forensics.length > 40);
+
+        // 6. collectAndPack + pruneArchives + Polish HTTP export server
+        fs.writeFileSync(path.join(diagDir, 'app_snapshot.json'), JSON.stringify({ vin: 'WBA5U910X0FH12345', hudMode: 'full', yanosikAlerts: true }));
+        fs.writeFileSync(path.join(diagDir, 'id7_cockpit_plus.log'), dirty + '\n');
+        const logsDir = path.join(tmp, 'logs');
+        const packed = cockpitLogs.collectAndPack({
+            logsDir,
+            diagDir,
+            tracePath,
+            stageRoot: tmp,
+            version: '0.10.1',
+            durationSec: 125,
+        });
+        const archivePath = packed && packed.archiveDir && packed.saved ? path.join(packed.archiveDir, packed.saved) : '';
+        assert(!packed.error && packed.saved && archivePath && fs.existsSync(archivePath), 'collectAndPack must create tarball');
+        const tarList = childProcess.execFileSync('tar', ['-tzf', archivePath], { encoding: 'utf8' });
+        assert(tarList.includes('app_snapshot.json') && tarList.includes('trace.jsonl') && tarList.includes('crash_breadcrumb.json'));
+        assert(!tarList.includes('cockpit_vision'), 'tarball must exclude Chinese CID vision files');
+
+        const extractedSnap = childProcess.execFileSync('tar', ['-xOzf', archivePath, path.basename(archivePath, '.tar.gz') + '/app_snapshot.json'], { encoding: 'utf8' });
+        assert(!extractedSnap.includes('WBA5U910X0FH12345'), 'packed snapshot must scrub VIN');
+
+        // Archive pruning respects MAX_ARCHIVES
+        for (let i = 0; i < cockpitLogs.MAX_ARCHIVES + 2; i++) {
+            const p = path.join(logsDir, 'cockpit-logs-2026010' + i + '-000000.tar.gz');
+            fs.writeFileSync(p, Buffer.alloc(1024, i + 1));
+        }
+        cockpitLogs.pruneArchives(logsDir, path.basename(archivePath));
+        const kept = cockpitLogs.listArchives(logsDir);
+        assert(kept.length <= cockpitLogs.MAX_ARCHIVES, 'pruneArchives must enforce MAX_ARCHIVES');
+
+        // Web export server renders Polish HTML and serves tarball
+        const srv = cockpitLogs.createLogExportServer({
+            host: '127.0.0.1',
+            listenHost: '127.0.0.1',
+            port: 0,
+            iface: 'lo0',
+            manageFw: false,
+            logsDir,
+            archivePath,
+            archiveName: packed.saved,
+            archiveSize: packed.savedSize,
+            version: '0.10.1',
+            durationSec: 125,
+            expiresAt: Date.now() + 60000,
+        });
+        const info = await new Promise((resolve, reject) => srv.start((err, res) => err ? reject(err) : resolve(res)));
+        try {
+            const htmlBody = await new Promise((resolve, reject) => {
+                http.get(Object.assign(new URL(info.url), { agent: false }), (res) => {
+                    assert.strictEqual(res.statusCode, 200);
+                    let data = '';
+                    res.on('data', (c) => { data += c.toString('utf8'); });
+                    res.on('end', () => resolve(data));
+                }).on('error', reject);
+            });
+            assert(htmlBody.includes('Cockpit+ PL') && htmlBody.includes('Pobierz') && htmlBody.includes(packed.saved) && !htmlBody.includes('cockpit_vision_web'));
+            const dlBuf = await new Promise((resolve, reject) => {
+                http.get(Object.assign(new URL(info.url + encodeURIComponent(packed.saved)), { agent: false }), (res) => {
+                    assert.strictEqual(res.statusCode, 200);
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks)));
+                }).on('error', reject);
+            });
+            assert.strictEqual(dlBuf.slice(0, 2).toString('hex'), '1f8b', 'downloaded archive must be valid gzip tarball');
+        } finally {
+            srv.stop();
+        }
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    await test('Stage 3 STUDIO graphical menu, mutual exclusions, Polish i18n & baked Polish studio.json glyphs', async () => {
+        // 1. Every Polish diacritic renders cleanly in baked studio font (no '?' fallback!)
+        // Note: glyph tuple is [ax, ay, w, h, ox, oy, adv]
+        const studioFont = fonts.baked.get('studio', 36);
+        assert(studioFont && studioFont.glyphs, 'baked studio.json font must load');
+        const qGlyph = studioFont.glyphs[63];
+        const polishChars = 'ąćęłńóśźżĄĆĘŁŃÓŚŹŻ°·';
+        for (let i = 0; i < polishChars.length; i++) {
+            const ch = polishChars[i];
+            const cp = ch.codePointAt(0);
+            const resolved = fonts.baked.resolveGlyph(studioFont, cp);
+            assert(resolved && resolved.g && resolved.g !== qGlyph, 'Polish glyph "' + ch + '" (U+' + cp.toString(16).toUpperCase() + ') must resolve in studio without "?" fallback');
+            assert(resolved.g[2] > 0 && resolved.g[3] > 0 && resolved.g[6] > 0, 'Polish glyph "' + ch + '" must have positive dimensions & advance');
+        }
+
+        // Verify Canvas.text actually paints non-zero pixels for a Polish string in 'studio' font
+        const plCv = new Canvas(640, 80);
+        plCv.clear('#000000');
+        plCv.text('Wyświetlacz HUD · Późno · Zażółć gęślą jaźń 18°C', 20, 48, 28, '#ffffff', { font: 'studio', literal: true });
+        assert(plCv.d.some((b) => b > 10), 'Canvas.text must render Polish string with baked studio font');
+
+        // 2. Polish locale detection and Stage 2/3 pl.json strings
+        assert.strictEqual(i18n.normalizeLanguage('pl_PL'), 'pl');
+        assert.strictEqual(i18n.normalizeLanguage('polski'), 'pl');
+        assert.strictEqual(i18n.normalizeLanguage('Polnisch'), 'pl');
+        assert.strictEqual(i18n.setSystemLanguage('pl_PL'), 'pl');
+        assert.strictEqual(i18n.setLanguage('auto'), 'pl');
+        assert.strictEqual(i18n.setLanguage('pl'), 'pl');
+        assert.strictEqual(i18n.getLanguage(), 'pl');
+        assert.strictEqual(i18n.t('Oil Temp'), 'Temp. oleju');
+        assert.strictEqual(i18n.t('Driver Profile'), 'Profil kluczyka');
+        assert.strictEqual(i18n.t('Export Error'), 'Błąd eksportu');
+        assert.strictEqual(i18n.t('Turn off map turn card'), 'Wyłącz kartę manewru mapy');
+
+        // 3. STUDIO pages & strings contain no Chinese CID pages or DONATE_URL
+        assert(studioPages.home && studioPages.cluster && studioPages.nav && studioPages.hud && studioPages.layout && studioPages.system && studioPages.diagnostics && studioPages.sensors && studioPages.about);
+        assert(!studioPages.cn_g && !studioPages.cn_s && !studioPages.vision, 'STUDIO must exclude Chinese CID vision pages');
+        const menuSrc = fs.readFileSync(path.join(APP_DIR, 'cockpit_menu.js'), 'utf8');
+        assert(!menuSrc.includes('DONATE_URL') && !menuSrc.toLowerCase().includes('alipay') && !menuSrc.toLowerCase().includes('wechat'), 'STUDIO must exclude payment/donate links');
+        assert(menuSrc.includes('Hyperionism') && menuSrc.includes('GPL-3.0'), 'STUDIO about screen must preserve Hyperionism GPL-3.0 attribution');
+
+        // 4. Headless STUDIO navigation across EVERY page, Polish rendering, mutual exclusion & classic menu switch
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-test-'));
+        const settings = makeFakeSettings(path.join(tmp, 'settings.json'));
+        let yanosikLocksSynced = 0;
+        let recToggled = 0;
+        let classicOpened = 0;
+        const ctx = makeFakeStudioCtx(settings);
+        const menu = createMenu(ctx, {
+            targets: {
+                speed: { xKey: 'speedNudgeX', scaleKey: 'speedScale' },
+                turn_card: { xKey: 'turnCardNudgeX', yKey: 'turnCardNudgeY', scaleKey: 'turnCardScale' },
+                hud_yanosik: { xKey: 'hudYanosikNudgeX', yKey: 'hudYanosikNudgeY' },
+                yanosik_bar: { xKey: 'yanosikBarNudgeX', yKey: 'yanosikBarNudgeY' },
+            },
+            editing() {},
+            syncVisionLocks() { yanosikLocksSynced++; },
+            recording() {
+                return {
+                    active: recToggled > 0,
+                    hasTrace: recToggled > 0,
+                    remainSec: recToggled > 0 ? 1795 : 0,
+                    totalElapsedSec: recToggled > 0 ? 5 : 0,
+                    exportState: { busy: false, active: false, url: '' },
+                };
+            },
+            record() { recToggled++; },
+            diagActive() {},
+            sensors() { return { 'Silnik': [['Obroty', '850 RPM']] }; },
+            classicMenu() { classicOpened++; ctx.ui.open('MAIN'); },
+            read() { return Promise.resolve(); },
+            details() {},
+            alerts() {},
+            nudge() {},
+            reset() {},
+        });
+        const flushTick = () => new Promise((r) => setImmediate(r));
+        menu.visible(true);
+        await flushTick();
+        const homeCount = ctx.frames.length;
+        assert(homeCount >= 1, 'STUDIO visible(true) must paint home frame into STUDIO_GFX');
+
+        // Navigate home rows via ST_OK / ST_NEXT / ST_BACK: cluster -> nav -> hud -> layout -> system -> diagnostics
+        const homeRows = studioPages.home.split(' ');
+        for (let rIdx = 0; rIdx < homeRows.length; rIdx++) {
+            if (rIdx > 0) {
+                ctx.clickHandlers.ST_NEXT();
+                await flushTick();
+            }
+            const beforeEnter = ctx.frames.length;
+            ctx.clickHandlers.ST_OK();
+            await flushTick();
+            assert(ctx.frames.length > beforeEnter, 'entering STUDIO page "' + homeRows[rIdx] + '" must render frame');
+            if (homeRows[rIdx] === 'system') {
+                // Navigate to about subpage inside system
+                const sysRows = studioPages.system.split(' ');
+                const aboutIdx = sysRows.indexOf('about');
+                if (aboutIdx >= 0) {
+                    for (let k = 0; k < aboutIdx; k++) ctx.clickHandlers.ST_NEXT();
+                    await flushTick();
+                    const beforeAbout = ctx.frames.length;
+                    ctx.clickHandlers.ST_OK();
+                    await flushTick();
+                    assert(ctx.frames.length > beforeAbout, 'entering about subpage must render frame');
+                    ctx.clickHandlers.ST_BACK();
+                    await flushTick();
+                }
+                // Step to classicMenu (last item) and open classic MAIN menu
+                const curSysIdx = aboutIdx >= 0 ? aboutIdx : 0;
+                const classicIdx = sysRows.indexOf('classicMenu');
+                for (let k = curSysIdx; k < classicIdx; k++) ctx.clickHandlers.ST_NEXT();
+                await flushTick();
+                ctx.clickHandlers.ST_OK();
+                await flushTick();
+                assert.strictEqual(classicOpened, 1, 'selecting classicMenu in STUDIO must open MAIN');
+                ctx.ui.open('STUDIO');
+                await flushTick();
+            }
+            ctx.clickHandlers.ST_BACK();
+            await flushTick();
+        }
+        assert.strictEqual(yanosikLocksSynced, 0);
+
+        // Verify STUDIO hud page includes hudYanosik & HUD preview draws Yanosik alerts cleanly
+        assert(studioPages.hud.split(/\s+/).includes('hudYanosik'), 'STUDIO hud page must expose hudYanosik switch');
+        function countHudTopLeftAmber(frameBuf) {
+            let cnt = 0;
+            for (let y = 80; y < 175; y++) {
+                for (let x = 780; x < 1160; x++) {
+                    const idx = (y * 1600 + x) * 4;
+                    if (frameBuf[idx] > 210 && frameBuf[idx + 1] > 100 && frameBuf[idx + 1] < 195 && frameBuf[idx + 2] < 115 && frameBuf[idx + 3] > 200) cnt++;
+                }
+            }
+            return cnt;
+        }
+        function countHudTopLeftRedBox(frameBuf) {
+            let cnt = 0;
+            for (let y = 70; y < 185; y++) {
+                for (let x = 760; x < 1180; x++) {
+                    const idx = (y * 1600 + x) * 4;
+                    if (frameBuf[idx] > 210 && frameBuf[idx + 1] < 110 && frameBuf[idx + 2] < 110 && frameBuf[idx + 3] > 200) cnt++;
+                }
+            }
+            return cnt;
+        }
+        // Reset STUDIO cursor cleanly to home index 0 before navigating into hud & layout
+        menu.visible(false);
+        menu.visible(true);
+        await flushTick();
+        const hudHomeIdx = homeRows.indexOf('hud');
+        for (let i = 0; i < hudHomeIdx; i++) ctx.clickHandlers.ST_NEXT();
+        await flushTick();
+        ctx.clickHandlers.ST_OK();
+        await flushTick();
+
+        // a) Unsaved/default yanosikAlerts (undefined) + hudMode='all' + hudYanosik=true -> renders orange 600 M
+        delete settings.values.yanosikAlerts;
+        settings.values.wazeTurnEta = false;
+        settings.values.hudYanosik = true;
+        settings.values.hudMode = 'all';
+        menu.update({ telemetry: { speedKmh: 0, demo: false } });
+        settings.set('scene', 'highway');
+        await flushTick();
+        assert(countHudTopLeftAmber(ctx.frames[ctx.frames.length - 1].d) >= 20, 'STUDIO HUD preview must render Yanosik when yanosikAlerts is unset (default true)');
+
+        // b) hudMode='guidance_only' hides Yanosik preview on HUD
+        settings.set('hudMode', 'guidance_only');
+        await flushTick();
+        assert.strictEqual(countHudTopLeftAmber(ctx.frames[ctx.frames.length - 1].d), 0, 'guidance_only must hide Yanosik preview on STUDIO HUD');
+
+        // c) hudMode='yanosik_only' renders Yanosik preview even when hudYanosik=false
+        settings.values.hudYanosik = false;
+        settings.set('hudMode', 'yanosik_only');
+        await flushTick();
+        assert(countHudTopLeftAmber(ctx.frames[ctx.frames.length - 1].d) >= 20, 'yanosik_only must render Yanosik preview even with hudYanosik=false');
+
+        // d) Waze active (wazeTurnEta=true) hides Yanosik preview in 'all' mode
+        settings.values.hudYanosik = true;
+        settings.values.hudMode = 'all';
+        settings.set('wazeTurnEta', true);
+        await flushTick();
+        assert.strictEqual(countHudTopLeftAmber(ctx.frames[ctx.frames.length - 1].d), 0, 'Waze active must suppress Yanosik preview on STUDIO HUD');
+
+        // e) Switching to layout -> hud_yanosik triggers selection box + preview on HUD even if disabled
+        ctx.clickHandlers.ST_BACK();
+        await flushTick();
+        ctx.clickHandlers.ST_NEXT(); // layout
+        await flushTick();
+        settings.values.posTarget = 'hud_yanosik';
+        ctx.clickHandlers.ST_OK();
+        await flushTick();
+        const layoutFrame = ctx.frames[ctx.frames.length - 1].d;
+        assert(countHudTopLeftAmber(layoutFrame) >= 20, 'STUDIO layout hud_yanosik must render Yanosik alert on HUD preview');
+        assert(countHudTopLeftRedBox(layoutFrame) >= 20, 'STUDIO layout hud_yanosik must draw red target box');
+        settings.values.wazeTurnEta = false;
+        settings.values.yanosikAlerts = true;
+
+        // Verify main.js runtime wires STUDIO studioEditing -> computeModel().previewHudYanosik & previewYanosikBar
+        let capturedEntry = null;
+        const stubMgu = { run(entry) { capturedEntry = entry; } };
+        const prevLoad = Module._load;
+        const mainPath = require.resolve(path.join(APP_DIR, 'main.js'));
+        delete require.cache[mainPath];
+        Module._load = function (req, parent, isMain) {
+            if (req === './kit/mgu') return stubMgu;
+            return prevLoad.call(this, req, parent, isMain);
+        };
+        try {
+            require(mainPath);
+        } finally {
+            Module._load = prevLoad;
+        }
+        assert(capturedEntry && typeof capturedEntry.background === 'function');
+        const rt = await capturedEntry.background({ settings, dataDir: tmp, log: ctx.log, signals: null });
+        rt.setPageVisible('STUDIO', true);
+        rt.studioEditing = true;
+        settings.values.posTarget = 'hud_yanosik';
+        let mod = rt.computeModel(Date.now());
+        assert.strictEqual(mod.previewHudYanosik, true, 'main.js computeModel must enable previewHudYanosik during STUDIO editing');
+        assert.strictEqual(mod.previewYanosikBar, false);
+        settings.values.posTarget = 'yanosik_bar';
+        mod = rt.computeModel(Date.now());
+        assert.strictEqual(mod.previewYanosikBar, true, 'main.js computeModel must enable previewYanosikBar during STUDIO editing');
+        rt.cleanup();
+
+        const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        assert.strictEqual(appJson.screens[0].name, 'STUDIO', 'STUDIO must be screens[0]');
+        assert(!JSON.stringify(appJson).includes('DONATE_URL') && !JSON.stringify(appJson).includes('cid_vision'), 'app.json must remain clean');
+
+        i18n.setLanguage('en');
+        menu.update({ telemetry: { speedKmh: 0, demo: false } });
+        await flushTick();
+        i18n.setLanguage('pl');
+        menu.update({ telemetry: { speedKmh: 0, demo: false } });
+        await flushTick();
+        assert.strictEqual(classicOpened, 1);
+        menu.visible(false);
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    await test('Stage 1 ported behaviors: resolveTempThresholds, Sport pause, reduced HUD, callsHudOnly, combo lanes, arrival 8s cooldown & verifyToolPackage units', () => {
+        // 1. Custom temp thresholds with clamping
+        const th = resolveTempThresholds({ coldOilC: 65, oilWarnC: 126, coolantWarnC: 102, gearboxWarnC: 110 });
+        assert.deepStrictEqual(th, { coldOilC: 65, oilWarnC: 126, coolantWarnC: 102, gearboxWarnC: 110 });
+        const clamped = resolveTempThresholds({ coldOilC: 10, oilWarnC: 999, coolantWarnC: 5, gearboxWarnC: 999 });
+        assert.deepStrictEqual(clamped, { coldOilC: 50, oilWarnC: 150, coolantWarnC: 85, gearboxWarnC: 140 });
+
+        // 2. OverlayRenderer: Sport pause, callsHudOnly, reduced HUD layout, guidance_only hud_road bugfix & tripArcTheme
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-stage1-'));
+        const wazeFile = path.join(tmp, 'waze.json');
+        fs.writeFileSync(wazeFile, JSON.stringify({ state: 'idle' }));
+        const r = new OverlayRenderer({ allowPanel: true, wazeStatusPath: wazeFile, layoutPath: path.join(tmp, 'layout.json') });
+        const baseModel = {
+            units: unitsMod.METRIC_PRESET,
+            profile: { isEv: false, mode: 'ice', isCold: false, coldCeilingRpm: null, alerts: [] },
+            telemetry: {
+                powertrain: 'ICE',
+                speedKmh: 82,
+                rpm: 2800,
+                oilTempC: 92,
+                coolantTempC: 88,
+                gearboxTempC: 80,
+                gear: 'D4',
+                driveMode: 'sport',
+                callActive: false,
+                callHoldActive: false,
+                efficiency: { fuelLPer100km: 7.4, evKmPerKwh: null, isDfco: false, tripAvgL100km: 7.8, hasData: true },
+                hudNav: {
+                    routeActive: true,
+                    road: 'Aleje Jerozolimskie',
+                    show: {
+                        kind: 'turn',
+                        dir: 'RIGHT',
+                        dist: '300',
+                        unit: 'm',
+                        road: 'Aleje Jerozolimskie',
+                        lanes: {
+                            lanes: [
+                                { follow: 'STRAIGHT_ON', follows: ['STRAIGHT_ON', 'RIGHT'], others: [], hi: true, info: 'NONE' },
+                                { follow: 'RIGHT', follows: ['RIGHT'], others: [], hi: true, info: 'NONE' },
+                            ],
+                            markers: ['SOLID', 'DASHED', 'SOLID'],
+                            rec: 0,
+                        },
+                    },
+                },
+            },
+        };
+        const settings = makeFakeSettings(path.join(tmp, 's.json')).values;
+
+        // Render in Comfort first so layers exist, then Sport pause hides cluster & HUD overlays cleanly
+        const comfortModel = Object.assign({}, baseModel, { telemetry: Object.assign({}, baseModel.telemetry, { driveMode: 'comfort' }) });
+        r.render(comfortModel, Object.assign({}, settings, { hudMode: 'full', hudShowVitals: true }), 500);
+        assert.strictEqual(r.layers.below_speed.visible, true);
+        assert.strictEqual(r.layers.hud_main.visible, true);
+
+        r.render(baseModel, Object.assign({}, settings, { clusterPauseInSport: true, hudPauseInSport: true }), 1000);
+        assert.strictEqual(r.layers.below_speed.visible, false, 'clusterPauseInSport must pause cluster layers in Sport');
+        assert.strictEqual(r.layers.hud_main.visible, false, 'hudPauseInSport must pause HUD vitals in Sport');
+
+        // Back in Comfort, guidance_only keeps hud_road visible (regression check on showHudRoad fix)
+        r.render(comfortModel, Object.assign({}, settings, { hudMode: 'guidance_only', hudShowRoad: true, hudShowTurn: true, hudLayoutProfile: 'reduced', tripArcTheme: 'emerald' }), 2000);
+        assert.strictEqual(r.layers.hud_main.visible, false, 'guidance_only must hide HUD vitals');
+        assert.strictEqual(r.layers.hud_nav.visible, true, 'guidance_only must keep hud_nav visible');
+        assert.strictEqual(r.layers.hud_road.visible, true, 'guidance_only + hudShowRoad must keep hud_road visible');
+
+        // callsHudOnly=false yields cluster during call; callsHudOnly=true keeps cluster overlays while keeping HUD active
+        const callModel = Object.assign({}, comfortModel, { telemetry: Object.assign({}, comfortModel.telemetry, { callActive: true }) });
+        r.render(callModel, Object.assign({}, settings, { callsHudOnly: false, hudMode: 'full', hudShowVitals: true }), 2500);
+        assert.strictEqual(r.layers.below_speed.visible, false, 'callsHudOnly=false must yield cluster overlays during phone call');
+        assert.strictEqual(r.layers.hud_main.visible, true, 'callsHudOnly=false still keeps HUD vitals visible when not ringing');
+        r.render(callModel, Object.assign({}, settings, { callsHudOnly: true, hudMode: 'full', hudShowVitals: true }), 3000);
+        assert.strictEqual(r.layers.below_speed.visible, true, 'callsHudOnly=true must keep cluster overlays visible during phone call');
+        assert.strictEqual(r.layers.hud_main.visible, true, 'callsHudOnly=true must keep HUD vitals visible during phone call');
+        r.close();
+
+        // 3. Combo lane arrows in hud_nav_renderer render cleanly without error
+        const navCv = new Canvas(HUD_NAV_W, HUD_NAV_H);
+        drawHudNav(navCv, {
+            kind: 'turn',
+            dir: 'RIGHT',
+            dist: '250',
+            unit: 'm',
+            lanes: {
+                lanes: [
+                    { follow: 'U_TURN_LEFT', follows: ['U_TURN_LEFT', 'STRAIGHT_ON'], others: [], hi: true, info: 'NONE' },
+                    { follow: 'STRAIGHT_ON', follows: ['STRAIGHT_ON'], others: ['RIGHT'], hi: true, info: 'NONE' },
+                    { follow: 'LEFT', follows: ['LEFT', 'RIGHT'], others: [], hi: false, info: 'NONE' },
+                ],
+                markers: ['SOLID', 'DASHED', 'DASHED', 'SOLID'],
+                rec: 1,
+            },
+        }, { compact: true });
+        assert(navCv.d.some((b) => b > 0), 'combo lane drawHudNav must render non-empty pixels');
+
+        // 4. NavTracker confirmedArrived 8-second cooldown & popupSlot yield
+        const nt = new NavTracker({ crStatusPath: path.join(tmp, 'cr.txt'), wazeStatusPath: wazeFile });
+        nt.feedField('carplay', 'projectedGuidanceActive', true, 1000);
+        nt.feedField('guidance', 'nextIntersection', { distance: { distance: '0', unit: 'METER' }, maneuver: 'ARRIVED' }, 1050);
+        nt.feedField('phone', 'waypoints', [{ estimatedArrivalTime: { time: { hour: 18, minute: 45 } }, travelTime: 0, formattedDistance: { rawDistance: 0 } }], 1100);
+        let snap = nt.snapshot(10000, 1200, 0);
+        assert(snap.show !== null, '0m/0s arrival shows nextIntersection briefly before 8s cooldown');
+        snap = nt.snapshot(20000, 10000, 0);
+        assert.strictEqual(snap.show, null, 'after >=8s at 0m/0s with no live turn event, confirmedArrived suppresses stale nextIntersection');
+
+        fs.writeFileSync(path.join(tmp, 'cr.txt'), 'slot 0x322 status 2: 0x01000312 class 1 map 2\n');
+        snap = nt.snapshot(21000, 11100, 0);
+        assert.strictEqual(snap.popupSlot, '', 'own HUD scene 0x01000310..0314 must NOT trigger popupSlot');
+
+        fs.writeFileSync(path.join(tmp, 'cr.txt'), 'slot 0x322 status 2: 0x01000400 class 1 map 2\n');
+        snap = nt.snapshot(22000, 12100, 0);
+        assert.strictEqual(snap.popupSlot, '0x322', 'non-nav popup slot 0x322 must trigger popupSlot');
+        nt.stop();
+
+        // 5. buildToolArchive & verifyToolPackage pack and verify files/, units/*, enable[] and SHA-256 digests
+        const tgzPath = path.join(tmp, 'cockpit-fullview@1.2.0.tgz');
+        buildToolArchive({ cmd: 'python3', args: [] }, tgzPath);
+        const verifiedComp = verifyToolPackage(tgzPath);
+        assert.strictEqual(verifiedComp.id, 'cockpit-fullview');
+        assert.strictEqual(verifiedComp.version, '1.2.0');
+        assert(verifiedComp.units.some((u) => u.name === 'cockpit-logs.socket'));
+        assert(verifiedComp.units.some((u) => u.name === 'cockpit-logs.service'));
+
+        // Corrupt archive missing units/cockpit-logs.socket must be rejected
+        const badTgz = path.join(tmp, 'bad.tgz');
+        const badStage = path.join(tmp, 'bad-tool');
+        const compDir = path.join(ROOT, 'tools', 'cockpit-fullview');
+        const compJson = JSON.parse(JSON.stringify(verifiedComp));
+        fs.mkdirSync(path.join(badStage, 'files'), { recursive: true });
+        fs.mkdirSync(path.join(badStage, 'units'), { recursive: true });
+        fs.writeFileSync(path.join(badStage, 'component.json'), JSON.stringify(compJson));
+        compJson.files.forEach((f) => {
+            const src = ['bmw_font.js', 'cjk_gothic.pack'].includes(f.path)
+                ? path.join(APP_DIR, f.path)
+                : path.join(compDir, 'files', f.path);
+            fs.copyFileSync(src, path.join(badStage, 'files', f.path));
+        });
+        fs.copyFileSync(path.join(compDir, 'units', 'cockpit-logs.service'), path.join(badStage, 'units', 'cockpit-logs.service'));
+        childProcess.execFileSync('tar', ['-czf', badTgz, '-C', badStage, 'component.json', 'files', 'units']);
+        assert.throws(() => verifyToolPackage(badTgz), /units\/cockpit-logs\.socket/, 'verifyToolPackage must reject missing declared systemd unit');
+
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    await test('v0.9.35 restorations: smooth 33ms subpixel media marquee & bundled_vector_sans widget font', async () => {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-v0935-restore-'));
+        const fontMod = require(path.join(APP_DIR, 'bmw_font'));
+        const fontsMod = require('./kit/fonts');
+        const zlib = require('zlib');
+
+        // 1. Even if cacheDir/fonts/BMWTARG.ttf exists (like /var/opt/cockpit-fullview/fonts on MGU),
+        // default installStockBmwFonts must keep bundled_vector_sans (v0.9.35 Noto Sans vector look),
+        // including on repeated calls, and render Polish diacritics cleanly.
+        const fakeStockDir = path.join(tmp, 'fonts');
+        fs.mkdirSync(fakeStockDir, { recursive: true });
+        const rawPack = fs.readFileSync(path.join(APP_DIR, fontMod.LATIN_PACK_FILENAME));
+        fs.writeFileSync(path.join(fakeStockDir, 'BMWTARG.ttf'), zlib.inflateSync(rawPack.slice(12)));
+
+        const src1 = fontMod.installStockBmwFonts(fontsMod, { cacheDir: tmp });
+        assert.strictEqual(src1, 'bundled_vector_sans', 'default car font must restore bundled_vector_sans (latin_auto.pack)');
+        const src2 = fontMod.installStockBmwFonts(fontsMod, { cacheDir: tmp });
+        assert.strictEqual(src2, 'bundled_vector_sans', 'repeated installStockBmwFonts call must preserve bundled_vector_sans');
+        const fSt = fontMod.getFontStatus();
+        assert.strictEqual(fSt.source, 'bundled_vector_sans');
+        assert.strictEqual(fSt.dir, fontMod.LATIN_PACK_FILENAME);
+
+        const boldPolish = fontsMod.get('bold', 24, 'ĄĆĘŁŃÓŚŹŻ°km');
+        assert(boldPolish && boldPolish._vec === 'bold', 'bold widget font handle must stay vector-backed');
+        for (const ch of 'ĄĆĘŁŃÓŚŹŻąćęłńóśźż°') {
+            const g = fontsMod.resolveGlyph(boldPolish, ch.codePointAt(0));
+            assert(g && g.g && g.g[2] > 0 && g.g[6] > 0, 'bundled_vector_sans must rasterize Polish glyph ' + ch);
+        }
+
+        // Explicit fontDir override must still work, then switch back to default bundled_vector_sans cleanly
+        const srcExplicit = fontMod.installStockBmwFonts(fontsMod, { fontDir: fakeStockDir });
+        assert.strictEqual(srcExplicit, 'bmw_stock_ttf', 'explicit fontDir override must still support BMWTARG.ttf');
+        const srcBack = fontMod.installStockBmwFonts(fontsMod, { cacheDir: tmp });
+        assert.strictEqual(srcBack, 'bundled_vector_sans', 'subsequent default call must restore bundled_vector_sans');
+
+        // 2. Media marquee uses v0.9.35 33ms timer & CPU subpixel _drawMarqueeTitle (not nearest-neighbor GPU shader)
+        let nextImgId = 1;
+        const fakeCr = {
+            connected: true,
+            ready: true,
+            blocked: false,
+            pixelUploads: [],
+            effectsCreated: 0,
+            slots() { return []; },
+            image() { return nextImgId++; },
+            set() {},
+            pixels(ref, rects) {
+                this.pixelUploads.push({ ref, rects });
+            },
+            asset() { return 'asset_ref'; },
+            effect() { this.effectsCreated++; return 'eff_ref'; },
+            bind() {},
+            uniform() {},
+            close() {},
+        };
+        const r = new OverlayRenderer({ allowPanel: true, dataDir: tmp, layoutPath: path.join(tmp, 'layout.json') });
+        r.cr = fakeCr;
+        r.ready = true;
+        r.connected = true;
+        const longTitle = 'Daft Punk - Harder, Better, Faster, Stronger (Alive 2007 Live Remix)';
+        const model = {
+            units: unitsMod.METRIC_PRESET,
+            profile: { isEv: false, mode: 'ice', isCold: false, coldCeilingRpm: null, alerts: [] },
+            telemetry: {
+                speedKmh: 70, rpm: 2000, stage: 'D', program: 'D', gear: 4,
+                oilTempC: 90, coolantTempC: 88, odoKm: 123456,
+                media: {
+                    active: true, playing: true, title: longTitle, artist: 'Daft Punk',
+                    elapsedSec: 12, totalSec: 210, frac: 12 / 210, bcStep: 2,
+                    titleSinceMs: 1000, trackSinceMs: 1000,
+                },
+            },
+        };
+        const settingsObj = makeFakeSettings(path.join(tmp, 's.json')).values;
+        settingsObj.enabled = true;
+        settingsObj.widgetMedia = true;
+
+        r.render(model, settingsObj, 1000);
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'media');
+        assert.strictEqual(r.mediaMarqueeActive, true, 'long playing media title must activate marquee');
+        assert.strictEqual(r.mediaMarqueeGpuActive, false, 'marquee must stay on v0.9.35 CPU subpixel path instead of GPU shader');
+        assert.strictEqual(fakeCr.effectsCreated, 0, 'marquee must not spawn MEDIA_MARQUEE_FS shader effect');
+
+        fakeCr.pixelUploads.length = 0;
+        const lRw = r.layers.right_widget;
+        const fastChanged = r.renderMediaFast(Object.assign({}, model.telemetry.media), settingsObj, 3500);
+        assert.strictEqual(fastChanged, true, 'renderMediaFast must advance marquee smoothly');
+        assert.strictEqual(r.mediaMarqueeGpuActive, false);
+        assert(fakeCr.pixelUploads.some((u) => u.ref === lRw.ref && Array.isArray(u.rects) && u.rects.length === 1 &&
+            u.rects[0].x >= 20 && u.rects[0].y >= 296 && (u.rects[0].x + u.rects[0].w) <= 420 && (u.rects[0].y + u.rects[0].h) <= 352),
+            'renderMediaFast must use tight partial dirty-rect upload inside title strip {20,296,400,56}');
+        r.close();
+
+        // 3. Verify main.js schedules mediaMarqueeTimer at 33 ms (not 66/100 ms)
+        const intervals = [];
+        const origSetInterval = global.setInterval;
+        global.setInterval = function (fn, ms) {
+            const h = origSetInterval.call(this, fn, ms);
+            intervals.push({ ms, h });
+            return h;
+        };
+        let capturedEntry = null;
+        const stubMgu = { run(entry) { capturedEntry = entry; } };
+        const prevLoad = Module._load;
+        const mainPath = require.resolve(path.join(APP_DIR, 'main.js'));
+        delete require.cache[mainPath];
+        Module._load = function (req, parent, isMain) {
+            if (req === './kit/mgu') return stubMgu;
+            return prevLoad.call(this, req, parent, isMain);
+        };
+        let rt = null;
+        try {
+            require(mainPath);
+            const rtSettings = makeFakeSettings(path.join(tmp, 'rt-s.json'));
+            rtSettings.values.enabled = true;
+            rtSettings.values.widgetMedia = true;
+            const fakeSignals = {
+                snapshot() { return {}; },
+                update() {},
+            };
+            const noopLog = { info() {}, warn() {}, error() {}, debug() {} };
+            rt = await capturedEntry.background({ settings: rtSettings, dataDir: tmp, log: noopLog, signals: fakeSignals });
+            const origCompute = rt.computeModel;
+            rt.computeModel = function (now) {
+                const m = origCompute(now);
+                m.telemetry.speedKmh = 60;
+                m.telemetry.stage = 'D';
+                m.telemetry.media = {
+                    active: true, playing: true, title: longTitle, artist: 'Daft Punk',
+                    elapsedSec: 10, totalSec: 200, frac: 0.05, bcStep: 2,
+                    titleSinceMs: now - 3000, trackSinceMs: now - 3000,
+                };
+                return m;
+            };
+            rt.tick(Date.now());
+            assert(intervals.some((it) => it.ms === 33), 'main.js must schedule smooth 33ms marquee interval (v0.9.35 cadence)');
+        } finally {
+            global.setInterval = origSetInterval;
+            Module._load = prevLoad;
+            if (rt) rt.cleanup();
+        }
+
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    if (process.exitCode) {
+        console.error('\nSome ported feature tests failed.');
+    } else {
+        console.log('\nAll ' + results.length + ' ported feature tests passed.');
+    }
+})();

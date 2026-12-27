@@ -6,23 +6,23 @@
       "kind": "tool",
       "title": "Cockpit+ FullView Companion",
       "description": "Keeps legacy waze-on-cluster 2.x forks in pure FullView mode without overlapping C++ pods cleanly and reversibly",
-      "version": "1.1.2",
+      "version": "1.2.0",
       "mguHmi": ["ID7"],
       "path": "tools/cockpit-fullview"
     },
     {
       "id": "id7_cockpit_plus",
       "kind": "app",
-      "title": "Cockpit+",
-      "description": "Cockpit+ for BMW iDrive 7 offers FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.9.34: improved Yanosik alerts detection and HUD display, map day/night mode fixes, and D1-D8 bottom-bar gear display fix. IMPORTANT: Yanosik Alerts cannot run simultaneously with Waze Turn Card OCR due to CPU limits. For these features to work properly: 1) for Yanosik Alerts, keep Yanosik running in the background with CarPlay visible on the main screen; 2) for Waze Turn Cards, keep the Waze app open full-screen on the main CarPlay screen. INSTALLATION ISSUE? Solution at: tinyurl.com/3ttw2cva",
-      "version": "0.9.34",
+      "title": "Cockpit+ PL",
+      "description": "Cockpit+ for BMW iDrive 7 offers FullView navigation, customizable instrument-cluster widgets and HUD. Version 0.10.1 introduces a redesigned settings UI for Cockpit+ PL, performance improvements, extended HUD configuration options, and fixes D1-D8 gear display on the bottom bar. IMPORTANT: Yanosik Alerts cannot run simultaneously with Waze Turn Card OCR due to CPU limits. For these features to work properly: 1) for Yanosik Alerts, keep Yanosik running in the background with CarPlay visible on the main screen; 2) for Waze Turn Cards, keep the Waze app open full-screen on the main CarPlay screen. INSTALLATION ISSUE? Solution at: tinyurl.com/3ttw2cva",
+      "version": "0.10.1",
       "mguHmi": ["ID7"],
       "path": "apps/id7_cockpit_plus",
       "requires": {
         "cluster-render": "2.10.0",
         "waze-on-cluster": "2.18.5",
         "robertn_waze_cluster": "0.10.2",
-        "cockpit-fullview": "1.1.2"
+        "cockpit-fullview": "1.2.0"
       },
       "icon": "apps/id7_cockpit_plus/icon.png",
       "build": {
@@ -32,8 +32,8 @@
       },
       "texts": {
         "pl": {
-          "title": "Cockpit+",
-          "description": "Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.9.34: usprawnienie odczytu ostrzeżeń Yanosik oraz wyświetlanie na HUD, poprawki błędów mapy dzień/noc, poprawka wyświetlania D1-D8 w dolnej części ekranu. WAŻNE: Ostrzeżenia Yanosik nie działają razem z odczytem Kart Manewru Waze ze względu na ograniczenia CPU. Aby funkcje te działały poprawnie: 1) dla Ostrzeżeń Yanosik trzeba mieć uruchomionego Yanosika w tle oraz widoczny ekran CarPlay na ekranie głównym, a 2) dla Kart Manewru Waze otwartą aplikację Waze w widoku pełnoekranowym. PROBLEM Z INSTALACJĄ? Rozwiązanie na stronie: tinyurl.com/3ttw2cva"
+          "title": "Cockpit+ PL",
+          "description": "Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.10.1 wprowadza nowy wygląd ustawień Cockpit+ PL, poprawki wydajności, rozszerzone możliwości konfiguracji HUD oraz naprawia wyświetlanie biegów D1-D8 na dolnym pasku. WAŻNE: Ostrzeżenia Yanosik nie działają razem z odczytem Kart Manewru Waze ze względu na ograniczenia CPU. Aby funkcje te działały poprawnie: 1) dla Ostrzeżeń Yanosik trzeba mieć uruchomionego Yanosika w tle oraz widoczny ekran CarPlay na ekranie głównym, a 2) dla Kart Manewru Waze otwartą aplikację Waze w widoku pełnoekranowym. PROBLEM Z INSTALACJĄ? Rozwiązanie na stronie: tinyurl.com/3ttw2cva"
         }
       }
     }

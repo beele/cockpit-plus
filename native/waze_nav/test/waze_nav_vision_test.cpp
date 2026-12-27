@@ -680,10 +680,31 @@ int main()
        yanosik_category_from_color(YANOSIK_COLOR_RED) == "" &&
        yanosik_category_from_color(YANOSIK_COLOR_UNKNOWN) == "");
 
-    ok("yanosik_detail_is_section_control detects Ograniczenie/Dlugosc incl. 1-edit OCR slip",
+    ok("yanosik_detail_is_section_control detects Ograniczenie/Dlugosc/Srednia incl. 1-edit OCR slip",
        yanosik_detail_is_section_control("Ograniczenie: 120 km/hD\xC5\x82" "ugo\xC5\x9B\xC4\x87" ": 3\xE2\x80\xA6") &&
+       yanosik_detail_is_section_control("Ograniczenie: 140 km/h\xC5\x9A" "rednia: 12\xE2\x80\xA6") &&
        yanosik_detail_is_section_control("dtugosc: 4.2 km") &&
+       yanosik_detail_is_section_control("Srednla: 129 km/h") &&
        !yanosik_detail_is_section_control("300 m \xE2\x86\x96\xEF\xB8\x8F"));
+
+    {
+        bool sl_ok = true;
+        sl_ok = sl_ok && yanosik_read_speed_limit("Ograniczenie: 140 km/hD\xC5\x82" "ugo\xC5\x9B\xC4\x87" ": 13\xE2\x80\xA6") == 140;
+        sl_ok = sl_ok && yanosik_read_speed_limit("Ograniczenie: 140 km/h\xC5\x9A" "rednia: 12\xE2\x80\xA6") == 140;
+        sl_ok = sl_ok && yanosik_read_speed_limit("Ograniczenie: 140 km/h\xC5\x9A" "rednia: 129 km/h") == 140;
+        sl_ok = sl_ok && yanosik_read_speed_limit("Ograniczenie. 80 km/hDlugosc: 4,2 km") == 80;
+        sl_ok = sl_ok && yanosik_read_speed_limit("Ograniczenle l4O kn/hDlugosc l3") == 140;
+        sl_ok = sl_ok && yanosik_read_speed_limit("Limit: 100 km/h") == 100;
+        sl_ok = sl_ok && yanosik_read_speed_limit("140 km/hD\xC5\x82" "ugo\xC5\x9B\xC4\x87" ": 13") == 140;
+        sl_ok = sl_ok && yanosik_read_speed_limit("\xC5\x9A" "rednia: 129 km/h") == 0;
+        sl_ok = sl_ok && yanosik_read_speed_limit("D\xC5\x82" "ugo\xC5\x9B\xC4\x87" ": 13,6 km") == 0;
+        sl_ok = sl_ok && yanosik_read_speed_limit("Fotoradar 300 m") == 0;
+        sl_ok = sl_ok && yanosik_read_speed_limit("Ograniczenie: 500 km/h") == 0;
+        sl_ok = sl_ok && yanosik_read_speed_limit("Ograniczenie: 5 km/h") == 0;
+        sl_ok = sl_ok && yanosik_read_speed_limit("Ograniczenie: 140 m") == 0;
+        sl_ok = sl_ok && yanosik_read_speed_limit("2140 km/h") == 0;
+        ok("yanosik_read_speed_limit reads limits from Ograniczenie rows and ignores Dlugosc/Srednia", sl_ok);
+    }
 
     {
         int dm = -1;
@@ -760,6 +781,37 @@ int main()
         yr.feed_reading(r_none, true, 13000);
         deb_ok = deb_ok && yr.snapshot().category.empty() && yr.snapshot().dist_m == -1;
         ok("YanosikReader debounce handles publish, tolerance update, OCR jump, unreadable hold, replace, and 2 s withdraw", deb_ok);
+
+        /* 2b. section_control speed_limit_kmh debouncing, hold, reset, and JSON serialization */
+        YanosikPopupReading rs;
+        rs.valid = true; rs.layout = 2; rs.category = "section_control"; rs.dist_m = 1400; rs.speed_limit_kmh = 140;
+        yr.feed_reading(rs, true, 14000);
+        bool sl_deb_ok = yr.snapshot().category.empty();
+        rs.dist_m = 1300;
+        yr.feed_reading(rs, true, 14250);
+        sl_deb_ok = sl_deb_ok && yr.snapshot().category == "section_control" &&
+                    yr.snapshot().dist_m == 1300 && yr.snapshot().speed_limit_kmh == 140;
+        sl_deb_ok = sl_deb_ok && yr.status_json(14250).find("\"speed_limit_kmh\":140") != std::string::npos;
+
+        /* Transient speed_limit=0 OCR miss keeps previously agreed 140 */
+        rs.dist_m = 1200; rs.speed_limit_kmh = 0;
+        yr.feed_reading(rs, true, 14500);
+        yr.feed_reading(rs, true, 14750);
+        sl_deb_ok = sl_deb_ok && yr.snapshot().dist_m == 1200 && yr.snapshot().speed_limit_kmh == 140;
+
+        /* Late update of limit (2 agreeing frames) updates to 120; replacing with speed_camera resets to 0 */
+        rs.speed_limit_kmh = 120;
+        yr.feed_reading(rs, true, 15000);
+        sl_deb_ok = sl_deb_ok && yr.snapshot().speed_limit_kmh == 140;
+        yr.feed_reading(rs, true, 15250);
+        sl_deb_ok = sl_deb_ok && yr.snapshot().speed_limit_kmh == 120;
+
+        yr.feed_reading(r, true, 15500);
+        yr.feed_reading(r, true, 15750);
+        sl_deb_ok = sl_deb_ok && yr.snapshot().category == "speed_camera" &&
+                    yr.snapshot().speed_limit_kmh == 0 &&
+                    yr.status_json(15750).find("\"speed_limit_kmh\":0") != std::string::npos;
+        ok("YanosikReader debounces section_control speed_limit_kmh, holds across 0-limit frames, and resets on category switch", sl_deb_ok);
     }
 
     /* 3. Control file lease resolution (D1: missing/unknown -> off, fresh -> word, stale > 10 s -> off) */
@@ -998,6 +1050,39 @@ int main()
             yanosik_match_category_by_title("Kontrola predkosci") == "speed_check" &&
             yanosik_match_category_by_title("Inspekcja Transportu Drogowego") == "inspection";
         ok("P-TITLE PBT (1500 runs): title matching handles case, diacritics, <=floor(len/5) edits, and longest match", ptitle_ok);
+    }
+
+    /* HUD map mode lease file (Cockpit+ -> waze-on-cluster) */
+    {
+        bool hm_ok = true;
+        hm_ok = hm_ok && parse_cockpit_hud_map_mode("off\n") == "off";
+        hm_ok = hm_ok && parse_cockpit_hud_map_mode("  off  ") == "off";
+        hm_ok = hm_ok && parse_cockpit_hud_map_mode("allow\n") == "allow";
+        hm_ok = hm_ok && parse_cockpit_hud_map_mode("") == "allow";
+        hm_ok = hm_ok && parse_cockpit_hud_map_mode("OFF") == "allow";
+        hm_ok = hm_ok && parse_cockpit_hud_map_mode("garbage") == "allow";
+        hm_ok = hm_ok && resolve_cockpit_hud_map_mode(false, "off", 50000, 50000) == "allow";
+        hm_ok = hm_ok && resolve_cockpit_hud_map_mode(true, "off\n", 50000, 59999) == "off";
+        hm_ok = hm_ok && resolve_cockpit_hud_map_mode(true, "off\n", 50000, 60000) == "off";
+        hm_ok = hm_ok && resolve_cockpit_hud_map_mode(true, "off\n", 50000, 60001) == "allow";
+        hm_ok = hm_ok && resolve_cockpit_hud_map_mode(true, "allow\n", 50000, 50500) == "allow";
+
+        const std::string p = "/tmp/waze_nav_hud_map_test_" + std::to_string((long)getpid());
+        remove(p.c_str());
+        bool stale = true;
+        hm_ok = hm_ok && read_cockpit_hud_map_mode(p, &stale) == "allow" && !stale;
+        if (FILE *f = std::fopen(p.c_str(), "wb")) {
+            std::fputs("off\n", f);
+            std::fclose(f);
+        }
+        hm_ok = hm_ok && read_cockpit_hud_map_mode(p, &stale) == "off" && !stale;
+        if (FILE *f = std::fopen(p.c_str(), "wb")) {
+            std::fputs("allow\n", f);
+            std::fclose(f);
+        }
+        hm_ok = hm_ok && read_cockpit_hud_map_mode(p, &stale) == "allow" && !stale;
+        remove(p.c_str());
+        ok("HUD map lease control: fail-open on missing/stale, 'off' suppresses when fresh", hm_ok);
     }
 
     std::printf(failures ? "%d FAILED\n" : "all waze_nav_vision tests passed\n", failures);
