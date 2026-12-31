@@ -33,6 +33,8 @@ const MAX_STEP_SEC = 5;
 const STEP_INTERVAL_M = 100;
 const DIST_EPSILON_M = 1e-6;
 const SECTION_RETRIGGER_WINDOW_M = 500;
+const UNMARKED_FAR_DIST_M = 3000;
+const UNMARKED_FAR_TTL_MS = 15000;
 const DIAG_LOG_REPEAT_MS = 15000;
 const SERVICE_UNSUPPORTED_MS = 10000;
 
@@ -344,6 +346,7 @@ class YanosikTracker {
                 initialDistM: raw.dist_m,
                 remM: raw.dist_m,
                 lastStepM: m,
+                startedAtM: m,
                 sawGone: false,
                 speedLimitKmh: rawSecLimit,
                 sectionInProgress,
@@ -371,22 +374,29 @@ class YanosikTracker {
             a.lastStepM = m;
             a.remM = reckonStep(a.remM, speedKmh, dt);
             this.activeMode = (freshRead && popupVisible && !a.sawGone) ? 'live' : 'reckon';
-            if (a.remM <= DIST_EPSILON_M) {
+            const unmarkedFarExpired = Boolean(
+                a.category === 'unmarked_police' &&
+                a.initialDistM > UNMARKED_FAR_DIST_M &&
+                (m - a.startedAtM) >= UNMARKED_FAR_TTL_MS
+            );
+            if (a.remM <= DIST_EPSILON_M || unmarkedFarExpired) {
                 if (!a.sawGone) {
                     this.completedPopup = { category: a.category, initialDistM: a.initialDistM };
                 }
-                const spdMs = (isFiniteNumber(speedKmh) && speedKmh > 0) ? (speedKmh / 3.6) : 0;
-                const overshootM = Math.max(0, spdMs * dt - prevRemM);
-                if (a.category === 'section_control') {
-                    if (!a.sectionInProgress && a.speedLimitKmh > 0 &&
-                        overshootM <= SECTION_RETRIGGER_WINDOW_M + DIST_EPSILON_M) {
-                        this.lastClosedSection = {
-                            speedLimitKmh: a.speedLimitKmh,
-                            drivenSinceCloseM: overshootM,
-                            lastStepM: m,
-                        };
-                    } else {
-                        this.lastClosedSection = null;
+                if (a.remM <= DIST_EPSILON_M) {
+                    const spdMs = (isFiniteNumber(speedKmh) && speedKmh > 0) ? (speedKmh / 3.6) : 0;
+                    const overshootM = Math.max(0, spdMs * dt - prevRemM);
+                    if (a.category === 'section_control') {
+                        if (!a.sectionInProgress && a.speedLimitKmh > 0 &&
+                            overshootM <= SECTION_RETRIGGER_WINDOW_M + DIST_EPSILON_M) {
+                            this.lastClosedSection = {
+                                speedLimitKmh: a.speedLimitKmh,
+                                drivenSinceCloseM: overshootM,
+                                lastStepM: m,
+                            };
+                        } else {
+                            this.lastClosedSection = null;
+                        }
                     }
                 }
                 this.reset(true);
@@ -463,6 +473,8 @@ module.exports = {
     STALE_FILE_MS,
     STEP_INTERVAL_M,
     SECTION_RETRIGGER_WINDOW_M,
+    UNMARKED_FAR_DIST_M,
+    UNMARKED_FAR_TTL_MS,
     DIAG_LOG_REPEAT_MS,
     SERVICE_UNSUPPORTED_MS,
 };

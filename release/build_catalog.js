@@ -384,7 +384,7 @@ function main() {
       texts: {
         pl: {
           title: storeAppTitle,
-          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.10.1 wprowadza nowy wygląd ustawień Cockpit+ PL, poprawki wydajności, rozszerzone możliwości konfiguracji HUD oraz naprawia wyświetlanie biegów D1-D8 na dolnym pasku. WAŻNE: Ostrzeżenia Yanosik nie działają razem z odczytem Kart Manewru Waze ze względu na ograniczenia CPU. Aby funkcje te działały poprawnie: 1) dla Ostrzeżeń Yanosik trzeba mieć uruchomionego Yanosika w tle oraz widoczny ekran CarPlay na ekranie głównym, a 2) dla Kart Manewru Waze otwartą aplikację Waze w widoku pełnoekranowym. PROBLEM Z INSTALACJĄ? Rozwiązanie na stronie: tinyurl.com/3ttw2cva'
+          description: 'Cockpit+ dla BMW iDrive 7 oferuje nawigację FullView, konfigurowalne widżety zestawu wskaźników i HUD. Wersja 0.10.2 poprawia zużycie energii w hybrydach, dodaje wyraźny dystans przejechany na EV oraz wprowadza osobną opcję wyświetlania biegów D1-D8 dla zegarów M Style. WAŻNE: Ostrzeżenia Yanosik nie działają razem z odczytem Kart Manewru Waze ze względu na ograniczenia CPU. Aby funkcje te działały poprawnie: 1) dla Ostrzeżeń Yanosik trzeba mieć uruchomionego Yanosika w tle oraz widoczny ekran CarPlay na ekranie głównym, a 2) dla Kart Manewru Waze otwartą aplikację Waze w widoku pełnoekranowym. PROBLEM Z INSTALACJĄ? Rozwiązanie na stronie: tinyurl.com/3ttw2cva'
         },
         'zh-CN': {
           title: 'Cockpit+ 驾驶舱增强',

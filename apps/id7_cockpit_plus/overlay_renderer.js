@@ -248,6 +248,9 @@ const BELOW_SPEED_BASE = { x: 392, y: 445, w: 214, h: 84 };
 // Strictly x >= 1461 so we NEVER overlap KOMBI4's GEAR_WIN (1380..1460), which both clips digits
 // and latches BMW's safety BLACK_BOX over the Right Wing (1406..1597, 342..419).
 const GEAR_D_BASE = { x: 1461, y: 650, w: 26, h: 56 };
+// M-style anti-black-box keep-out band (KOMBI4 bottom strip x=1210..1605, y>=646) for dedicated next_to_d_m mode.
+const M_SAFE_BOTTOM = 644;
+const GEAR_D_M_BASE = { x: 1144, y: 654, w: 54, h: 50 };
 // Compact stacked OEM 'CABIN' micro-header + HVAC-colored interior temp between gear_d (1461..1487) and stock ambient (+57°F at 1540+)
 const CABIN_TEMP_BASE = { x: 1488, y: 654, w: 51, h: 50 };
 const BRAKE_RAIL_BASE = { x: 1280, y: 609, w: 296, h: 31 };
@@ -2788,9 +2791,9 @@ class OverlayRenderer {
             subCol = COL.softBlue;
         } else {
             hero = profile.isEv
-                ? formatEvEff(eff.evKmPerKwh, units)
+                ? formatEvEff(eff.evKmPerKwh, units, { isRegen: Boolean(eff.evIsRegen) })
                 : formatFuelEff(eff.fuelLPer100km, eff.isDfco, units);
-            heroCol = profile.mode === 'ev_regen' ? COL.cyan : COL.white;
+            heroCol = (profile.mode === 'ev_regen' || (profile.isEv && eff.evIsRegen)) ? COL.cyan : COL.white;
             heroUnitCol = profile.isEv ? COL.softBlue : COL.white;
 
             if (profile.isEv) {
@@ -3013,7 +3016,9 @@ class OverlayRenderer {
             )
         );
 
-        const showGearDigit = !isBevCar && gearDisplay === 'next_to_d' && inNormalD;
+        const isNextToDM = !isBevCar && gearDisplay === 'next_to_d_m';
+        const isNextToD = !isBevCar && (gearDisplay === 'next_to_d' || isNextToDM);
+        const showGearDigit = isNextToD && inNormalD;
 
         this.lastSummary = {
             hero, heroCol, heroUnitCol, subText, subCol, subBolt, inNormalD, dGearText,
@@ -3237,6 +3242,30 @@ class OverlayRenderer {
                 this._setVisible('yanosik_alert_bar', false);
             }
 
+            // Pre-compute bottom cabin X and M-style bottom-bar gear rect so eta_pill can stay clear of next_to_d_m.
+            const isMetricTemp = Boolean(units && units.tempUnit === 'C');
+            const defaultCabinX = autoSafeBottom
+                ? ((isPhevCar || isBevCar) ? 1170 : 1712)
+                : (!isPhevCar ? 1712 : (isMetricTemp ? 1170 : 1488));
+            let gdRectPre = null;
+            if (isNextToDM && (showGearDigit || previewGear)) {
+                const gdMBase = Object.assign({}, GEAR_D_M_BASE, {
+                    x: (showCabinTemp && defaultCabinX === 1170) ? 1110 : GEAR_D_M_BASE.x,
+                });
+                const gdMNx = clamp(gearNudgeX, -300, 700);
+                const gdMNy = clamp(gearNudgeY, -360, 40);
+                gdRectPre = resolveWidgetRect(layoutState, 'gear_d', gdMBase, cx + gdMNx, cy + gdMNy, {
+                    minX: 140,
+                    maxX: 1850 - gdMBase.w,
+                    minY: 40,
+                    maxY: 710 - gdMBase.h,
+                });
+                // Anti-black-box guard (only for next_to_d_m): never touch KOMBI4 M-style bottom strip (x=1210..1605, y>=646).
+                if (gdRectPre.y + gdRectPre.h > M_SAFE_BOTTOM && gdRectPre.x < 1605 && gdRectPre.x + gdRectPre.w > 1210) {
+                    gdRectPre.y = Math.max(40, M_SAFE_BOTTOM - gdRectPre.h);
+                }
+            }
+
             // 1a5. Bottom-Center iOS Arrival ETA Capsule (760..1160, 628..674 by default; scalable with GEAR_WIN guard)
             if (showPanelEtaPill || (preview === 'eta_pill')) {
                 const epNx = clamp(Number(s.etaPillNudgeX) || 0, -520, 520);
@@ -3261,6 +3290,10 @@ class OverlayRenderer {
                 } else if (epRect.y + epRect.h > 646 && epRect.x + epRect.w > 1378) {
                     epRect.x = Math.max(220, 1378 - epRect.w);
                 }
+                if (gdRectPre && epRect.y + epRect.h > gdRectPre.y && epRect.y < gdRectPre.y + gdRectPre.h &&
+                    epRect.x < gdRectPre.x + gdRectPre.w && epRect.x + epRect.w > gdRectPre.x - 8) {
+                    epRect.x = Math.max(220, gdRectPre.x - 8 - epRect.w);
+                }
                 if (preview === 'eta_pill') mark('panel', epRect, 'eta', showPanelEtaPill);
                 if (showPanelEtaPill) {
                     const lEp = this._ensureOrLocal('eta_pill', Object.assign({ target: 'panel', visible: true, z: 14 }, epRect));
@@ -3279,30 +3312,43 @@ class OverlayRenderer {
                 this._setVisible('eta_pill', false);
             }
 
-            // 1b. Zone 2: Shift Position — freely movable gear_badge in below_speed mode, or GEAR_WIN-safe next_to_d
-            if (showGearDigit || (previewGear && gearDisplay === 'next_to_d')) {
-                const gdNx = clamp(gearNudgeX, 0, 240);
-                const gdNy = clamp(gearNudgeY, -160, 24);
-                const gdH = GEAR_D_BASE.h;
-                const gdBase = Object.assign({}, GEAR_D_BASE, {
-                    x: GEAR_D_BASE.x,
-                    y: GEAR_D_BASE.y,
-                    w: GEAR_D_BASE.w,
-                    h: gdH,
-                });
-                const gdRect = resolveWidgetRect(layoutState, 'gear_d', gdBase, cx + gdNx, cy + gdNy, {
-                    minX: 1461,
-                    maxX: gdNx > 0 ? 1700 : 1464,
-                    minY: gdNy !== 0 ? 490 : clamp(gdBase.y - 12, 0, 720 - gdH),
-                    maxY: gdNy !== 0 ? 672 : clamp(gdBase.y + 12, 0, 720 - gdH),
-                });
-                gdRect.x = Math.max(1461, gdRect.x);
-                if (previewGear && gearDisplay === 'next_to_d') mark('panel', gdRect, 'digit', showGearDigit);
+            // 1b. Zone 2: Shift Position — freely movable gear_badge in below_speed mode,
+            //     GEAR_WIN-safe next_to_d (standard clusters), or anti-black-box next_to_d_m (M-style clusters).
+            if (showGearDigit || (previewGear && isNextToD)) {
+                let gdRect;
+                if (isNextToDM) {
+                    gdRect = gdRectPre || Object.assign({}, GEAR_D_M_BASE);
+                } else {
+                    const gdNx = clamp(gearNudgeX, 0, 240);
+                    const gdNy = clamp(gearNudgeY, -160, 24);
+                    const gdH = GEAR_D_BASE.h;
+                    const gdBase = Object.assign({}, GEAR_D_BASE, {
+                        x: GEAR_D_BASE.x,
+                        y: GEAR_D_BASE.y,
+                        w: GEAR_D_BASE.w,
+                        h: gdH,
+                    });
+                    gdRect = resolveWidgetRect(layoutState, 'gear_d', gdBase, cx + gdNx, cy + gdNy, {
+                        minX: 1461,
+                        maxX: gdNx > 0 ? 1700 : 1464,
+                        minY: gdNy !== 0 ? 490 : clamp(gdBase.y - 12, 0, 720 - gdH),
+                        maxY: gdNy !== 0 ? 672 : clamp(gdBase.y + 12, 0, 720 - gdH),
+                    });
+                    gdRect.x = Math.max(1461, gdRect.x);
+                }
+                if (previewGear && isNextToD) mark('panel', gdRect, isNextToDM ? 'gear' : 'digit', showGearDigit);
                 if (showGearDigit) {
                     const lGd = this._ensureOrLocal('gear_d', Object.assign({ target: 'panel', visible: true, z: 14 }, gdRect));
-                    const gdKey = String(Math.round(t.gear)) + '|' + gearFont + '|' + gdRect.w + 'x' + gdRect.h;
+                    const gdKey = (isNextToDM ? ('M|' + dGearText) : String(Math.round(t.gear))) + '|' + gearFont + '|' + gdRect.w + 'x' + gdRect.h;
                     if (gdKey !== lGd._renderedKey || (this.cr && !lGd.prevBuf)) {
-                        this._paintGearNextToD(lGd.cv, String(Math.round(t.gear)), 38, gearFont);
+                        if (isNextToDM) {
+                            lGd.cv.clear(COL.clear);
+                            const gdMFontSize = 28;
+                            const gdMBaseline = Math.round((lGd.cv.h + gdMFontSize * 0.65) / 2);
+                            drawGearDisplayText(lGd.cv, dGearText, Math.round(lGd.cv.w / 2), gdMBaseline, gdMFontSize, COL.white, { align: 'center' }, gearFont);
+                        } else {
+                            this._paintGearNextToD(lGd.cv, String(Math.round(t.gear)), 38, gearFont);
+                        }
                         lGd._renderedKey = gdKey;
                     }
                     this._setVisible('gear_d', true);
@@ -3313,7 +3359,7 @@ class OverlayRenderer {
                 this._setVisible('gear_d', false);
             }
 
-            if (useStandaloneGearBadge || (previewGear && gearDisplay !== 'next_to_d')) {
+            if (useStandaloneGearBadge || (previewGear && !isNextToD)) {
                 const gbNx = clamp(gearNudgeX, -300, 1220);
                 const gbNy = clamp(gearNudgeY, -360, 230);
                 const gbFontSize = Math.round(26 * gearFontScale);
@@ -3331,7 +3377,7 @@ class OverlayRenderer {
                 if (gbRect.y + gbRect.h > 646 && gbRect.x < 1461 && gbRect.x + gbRect.w > 1378) {
                     gbRect.y = 646 - gbRect.h;
                 }
-                if (previewGear && gearDisplay !== 'next_to_d') mark('panel', gbRect, 'gear', useStandaloneGearBadge || Boolean(bsGearStr));
+                if (previewGear && !isNextToD) mark('panel', gbRect, 'gear', useStandaloneGearBadge || Boolean(bsGearStr));
                 if (useStandaloneGearBadge) {
                     const lGb = this._ensureOrLocal('gear_badge', Object.assign({ target: 'panel', visible: true, z: 14 }, gbRect));
                     const gbKey = dGearText + '|' + gearFont + '|' + gbFontSize + '|' + gbRect.w + 'x' + gbRect.h;
@@ -3354,10 +3400,6 @@ class OverlayRenderer {
             //   - Metric / autoSafeBottom PHEV / BEV cars: x=1170..1221 (left of COMFORT [1230+], clear of ETA pill, +14.5°C & EV_RANGE)
             //   - US PHEV cars: x=1488..1539 (between gear_d [1461..1487] and shorter stock +57°F [1540+])
             if (showCabinTemp) {
-                const isMetricTemp = Boolean(units && units.tempUnit === 'C');
-                const defaultCabinX = autoSafeBottom
-                    ? ((isPhevCar || isBevCar) ? 1170 : 1712)
-                    : (!isPhevCar ? 1712 : (isMetricTemp ? 1170 : 1488));
                 const cabinCustom = Boolean(layoutState && layoutState.customKeys && layoutState.customKeys.cabin_temp);
                 const cabinBase = Object.assign({}, CABIN_TEMP_BASE, { x: defaultCabinX });
                 const minCabinX = defaultCabinX === 1488 ? 1487 : defaultCabinX - 12;
@@ -3628,7 +3670,7 @@ class OverlayRenderer {
                 h: MAP_RIGHT_RECT.h,
             };
             const alertMap = activeAlert;
-            const gearOnMapRight = gearDisplay === 'next_to_d' ? dGearText : '';
+            const gearOnMapRight = isNextToD ? dGearText : '';
             const showMapRight = Boolean(showBrakeRail || cornerRightMode !== 'off' || gearOnMapRight || alertMap);
             const lMapRight = this._ensureOrLocal('map_right', {
                 target: 'map', klass: 'overlay', contend: false,
@@ -4247,18 +4289,33 @@ class OverlayRenderer {
             this._clearMediaCaches(false);
             oemFuel = rightWidgetPage === 'fuel' && s.efficiencyWidgetStyle !== 'simple';
             if (rightWidgetPage === 'fuel') {
+                const edNative = (typeof t.bcEdriveKm === 'number' && isFinite(t.bcEdriveKm) && t.bcEdriveKm >= 0) ? t.bcEdriveKm : null;
+                const edEst = (eff && typeof eff.estEdriveDistKm === 'number' && isFinite(eff.estEdriveDistKm) && eff.estEdriveDistKm > 0)
+                    ? eff.estEdriveDistKm : null;
+                const edSrc = edNative !== null ? 'native' : (edEst !== null ? 'est' : 'none');
+                const edVal = edNative !== null ? edNative : edEst;
                 rwKey = 'F|' + getLanguage() + '|' + [
-                    units.system, units.fuelEffUnit, units.evEffUnit,
+                    units.system, units.distUnit, units.fuelEffUnit, units.evEffUnit,
                     oemFuel ? ('oem:' + tripArcTheme) : 'simple',
                     profile.vehicleType || '',
-                    t.bcResetLabel || '',
+                    profile && profile.vehicleConfirmed === false ? '0' : '1',
+                    profile && profile.isEv ? 'E' : 'F',
+                    t.sailing ? 1 : 0, t.iceStartReason || '',
+                    typeof t.regenRecoveryPct === 'number' ? t.regenRecoveryPct : '-',
+                    (t.bcResetOption || '') + ':' + (t.bcResetLabel || ''),
                     Math.round((t.bcFuelLPer100km || -1) * 10),
+                    (typeof t.avgFuelL100 === 'number' && isFinite(t.avgFuelL100)) ? t.avgFuelL100.toFixed(1) : '-',
                     Math.round((eff && eff.tripAvgFuelL100 || -1) * 10),
                     Math.round((eff && eff.fuelInstLPer100km || -1) * 10),
                     Math.round((eff && eff.evKmPerKwh || -1) * 10),
                     Math.round((t.avgEvKmPerKwh || -1) * 10),
+                    (typeof t.bcEvKmPerKwh === 'number' && isFinite(t.bcEvKmPerKwh)) ? t.bcEvKmPerKwh.toFixed(2) : '-',
+                    (eff && eff.tripAvgEvState) || '',
+                    (eff && typeof eff.tripAvgEvKmPerKwh === 'number' && isFinite(eff.tripAvgEvKmPerKwh)) ? eff.tripAvgEvKmPerKwh.toFixed(2) : '-',
+                    edSrc + ':' + (edVal !== null ? edVal.toFixed(1) : '-'),
                     Math.round((t.hvKw || 0) * 10),
                     eff && eff.isDfco ? 1 : 0,
+                    eff && eff.evIsRegen ? 1 : 0,
                     isFuelCardCharging(t, eff, profile) ? 1 : 0,
                     rightWidgetTextOutline ? 1 : 0,
                 ].join('|');
@@ -4793,7 +4850,7 @@ class OverlayRenderer {
         const e = eff || {};
         const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
         const st = this._effDisplay || (this._effDisplay = { numAtMs: 0, barAtMs: 0, barFuelL100: null, barEvKmKwh: null, numFuelL100: null, numEvKmKwh: null, mode: '' });
-        const modeKey = (profile && profile.isEv ? 'E' : 'F') + ':' + (e.isDfco ? 'D' : 'N');
+        const modeKey = (profile && profile.isEv ? 'E' : 'F') + ':' + (e.isDfco ? 'D' : (e.evIsRegen ? 'R' : 'N'));
         const rawFuel = (typeof e.fuelLPer100km === 'number' && isFinite(e.fuelLPer100km) && e.fuelLPer100km > 0) ? e.fuelLPer100km : null;
         const rawEv = (typeof e.evKmPerKwh === 'number' && isFinite(e.evKmPerKwh) && e.evKmPerKwh > 0) ? e.evKmPerKwh : null;
         const immediate = (st.numAtMs === 0) || (now < st.numAtMs) || (modeKey !== st.mode) ||
@@ -4905,7 +4962,10 @@ class OverlayRenderer {
         let scale;
         if (isEv) {
             if (evMode === 'kwh_100km') scale = { max: 40, mid: '20', top: '40', unit: 'kWh/100km', higherBetter: false };
+            else if (evMode === 'kwh_100mi') scale = { max: 60, mid: '30', top: '60', unit: 'kWh/100mi', higherBetter: false };
+            else if (evMode === 'wh_km') scale = { max: 400, mid: '200', top: '400', unit: 'Wh/km', higherBetter: false };
             else if (evMode === 'wh_mi') scale = { max: 600, mid: '300', top: '600', unit: 'Wh/mi', higherBetter: false };
+            else if (evMode === 'km_kwh') scale = { max: 20, mid: '10', top: '20', unit: 'km/kWh', higherBetter: true };
             else scale = { max: 20, mid: '10', top: '20', unit: 'mi/kWh', higherBetter: true };
         } else {
             if (fuelMode === 'l_100km') scale = { max: 20, mid: '10', top: '20', unit: 'l/100 km', higherBetter: false };
@@ -4917,13 +4977,19 @@ class OverlayRenderer {
         // 2. Instantaneous value (responsive curved bar) + formatted display text (calm numeric readout)
         let instNum = null;
         let instText = '---';
+        const evRegenNow = Boolean(isEv && eff && eff.evIsRegen);
         if (isEv) {
-            const ef = formatEvEff(eff && eff.evKmPerKwh, units);
+            const ef = formatEvEff(eff && eff.evKmPerKwh, units, { isRegen: evRegenNow });
             instText = ef.value;
             const barEv = (eff && typeof eff.evBarKmPerKwh === 'number' && isFinite(eff.evBarKmPerKwh)) ? eff.evBarKmPerKwh : (eff && eff.evKmPerKwh);
-            if (typeof barEv === 'number' && isFinite(barEv) && barEv > 0) {
-                if (evMode === 'kwh_100km') instNum = isRegen ? 0 : (100 / barEv);
-                else if (evMode === 'wh_mi') instNum = isRegen ? 0 : (1000 / (barEv * 0.6213711922));
+            if (evRegenNow) {
+                instNum = scale.higherBetter ? scale.max : 0;
+            } else if (typeof barEv === 'number' && isFinite(barEv) && barEv > 0) {
+                if (evMode === 'kwh_100km') instNum = 100 / barEv;
+                else if (evMode === 'kwh_100mi') instNum = 160.9344 / barEv;
+                else if (evMode === 'wh_km') instNum = 1000 / barEv;
+                else if (evMode === 'wh_mi') instNum = 1000 / (barEv * 0.6213711922);
+                else if (evMode === 'km_kwh') instNum = barEv;
                 else instNum = barEv * 0.6213711922;
             }
         } else {
@@ -4940,19 +5006,31 @@ class OverlayRenderer {
             }
         }
 
-        // 3. Trip / Car-Status average value for Ø pointer
+        // 3. Trip / Car-Status average value for Ø pointer (distinguish OEM BC/ResetLogic avg vs local trip estimate)
         let avgNum = null;
         let avgText = '';
+        let avgIsTripEst = false;
         const rawAvgFuel = (typeof tel.avgFuelL100 === 'number' && isFinite(tel.avgFuelL100) && tel.avgFuelL100 > 0)
             ? tel.avgFuelL100
             : ((typeof tel.bcFuelLPer100km === 'number' && isFinite(tel.bcFuelLPer100km) && tel.bcFuelLPer100km > 0)
                 ? tel.bcFuelLPer100km
                 : (eff && typeof eff.tripAvgFuelL100 === 'number' && isFinite(eff.tripAvgFuelL100) && eff.tripAvgFuelL100 > 0
                     ? eff.tripAvgFuelL100 : null));
-        if (isEv && typeof tel.avgEvKmPerKwh === 'number' && isFinite(tel.avgEvKmPerKwh) && tel.avgEvKmPerKwh > 0) {
-            if (evMode === 'kwh_100km') { avgNum = 100 / tel.avgEvKmPerKwh; avgText = avgNum.toFixed(1); }
-            else if (evMode === 'wh_mi') { avgNum = 1000 / (tel.avgEvKmPerKwh * 0.6213711922); avgText = String(Math.round(avgNum)); }
-            else { avgNum = tel.avgEvKmPerKwh * 0.6213711922; avgText = avgNum.toFixed(1); }
+        const oemAvgEv = (typeof tel.avgEvKmPerKwh === 'number' && isFinite(tel.avgEvKmPerKwh) && tel.avgEvKmPerKwh > 0)
+            ? tel.avgEvKmPerKwh
+            : ((typeof tel.bcEvKmPerKwh === 'number' && isFinite(tel.bcEvKmPerKwh) && tel.bcEvKmPerKwh > 0) ? tel.bcEvKmPerKwh : null);
+        const rawAvgEv = oemAvgEv !== null
+            ? oemAvgEv
+            : (eff && typeof eff.tripAvgEvKmPerKwh === 'number' && isFinite(eff.tripAvgEvKmPerKwh) && eff.tripAvgEvKmPerKwh > 0
+                ? eff.tripAvgEvKmPerKwh : null);
+        if (isEv && rawAvgEv !== null) {
+            avgIsTripEst = (oemAvgEv === null);
+            if (evMode === 'kwh_100km') { avgNum = 100 / rawAvgEv; avgText = avgNum.toFixed(1); }
+            else if (evMode === 'kwh_100mi') { avgNum = 160.9344 / rawAvgEv; avgText = avgNum.toFixed(1); }
+            else if (evMode === 'wh_km') { avgNum = 1000 / rawAvgEv; avgText = String(Math.round(avgNum)); }
+            else if (evMode === 'wh_mi') { avgNum = 1000 / (rawAvgEv * 0.6213711922); avgText = String(Math.round(avgNum)); }
+            else if (evMode === 'km_kwh') { avgNum = rawAvgEv; avgText = avgNum.toFixed(1); }
+            else { avgNum = rawAvgEv * 0.6213711922; avgText = avgNum.toFixed(1); }
         } else if (!isEv && rawAvgFuel !== null) {
             if (fuelMode === 'l_100km') { avgNum = rawAvgFuel; avgText = avgNum.toFixed(1); }
             else if (fuelMode === 'km_l') { avgNum = 100 / rawAvgFuel; avgText = avgNum.toFixed(1); }
@@ -5090,11 +5168,17 @@ class OverlayRenderer {
             const avgLabelY = clamp(yAvg + 10, yTop + 26, yBot + 4);
             const phiCx = oxA + 29;
             const phiCy = avgLabelY - 9;
-            cv.arc(phiCx, phiCy, 5.2, 7.1, 0, 360, [236, 244, 252, 250]);
-            cv.line(phiCx - 6.5, phiCy + 6.5, phiCx + 6.5, phiCy - 6.5, 1.8, [236, 244, 252, 250]);
-            const avgMaxW = Math.max(44, 398 - (phiCx + 11));
+            if (!avgIsTripEst) {
+                cv.arc(phiCx, phiCy, 5.2, 7.1, 0, 360, [236, 244, 252, 250]);
+                cv.line(phiCx - 6.5, phiCy + 6.5, phiCx + 6.5, phiCy - 6.5, 1.8, [236, 244, 252, 250]);
+            }
+            const avgStartX = avgIsTripEst ? (oxA + 22) : (phiCx + 11);
+            const avgMaxW = Math.max(44, 398 - avgStartX);
             const avgFit = fitTextLine(cv, avgText, avgMaxW, [30, 26, 22], 'num');
-            drawTextOutline(cv, avgFit.text, phiCx + 11, avgLabelY, avgFit.size, COL.white, { font: 'num', align: 'left' });
+            drawTextOutline(cv, avgFit.text, avgStartX, avgLabelY, avgFit.size, avgIsTripEst ? COL.softBlue : COL.white, { font: 'num', align: 'left' });
+            if (avgIsTripEst) {
+                drawTextOutline(cv, tr('TRIP EST'), avgStartX, avgLabelY - 22, 11, COL.tagBlue, { font: 'bold', align: 'left' });
+            }
         }
 
         const heroX = 214;
@@ -5116,11 +5200,22 @@ class OverlayRenderer {
             cv.circle(dotX, 401, 4.6, stInfo.dotRgb);
             drawTextOutline(cv, stFit.text, dotX + 12, 407, stFit.size, stInfo.color, { font: 'bold', align: 'left' });
         }
+        if (isPhev) {
+            const edInfo = formatPhevEdriveDistance(tel, eff, units);
+            const lblStr = edInfo.label + '  ';
+            const edFit = fitTextLine(cv, lblStr + edInfo.valueText, 372, [30, 28, 26, 23, 20], 'bold');
+            const lblW = cv.textWidth(lblStr, edFit.size, { font: 'bold' });
+            const valW = cv.textWidth(edInfo.valueText, edFit.size, { font: 'bold' });
+            const startX = Math.max(leftX, Math.round(midX - (lblW + valW) / 2));
+            drawTextOutline(cv, lblStr, startX, 445, edFit.size, '#9fc4e8', { font: 'bold', align: 'left' });
+            drawTextOutline(cv, edInfo.valueText, startX + lblW, 445, edFit.size, COL.cyan, { font: 'bold', align: 'left' });
+        }
     }
 
-    /** Separate BC page for average and instantaneous fuel consumption. */
+    /** Separate BC page for average and instantaneous consumption (ICE & EV / PHEV). */
     _paintRightFuel(cv, t, units, eff, outlineOn, profile) {
         cv.clear(COL.clear);
+        const tel = t || {};
         const draw = (str, x, y, size, color, opts) => outlineOn
             ? drawTextSubtleBlackOutline(cv, str, x, y, size, color, opts)
             : cv.text(str, x, y, size, color, opts);
@@ -5130,28 +5225,65 @@ class OverlayRenderer {
         const ink = '#f0f1f2';
         const quiet = '#858b92';
         const line = [225, 229, 234, 105];
-        const avgL100 = (typeof t.bcFuelLPer100km === 'number' && isFinite(t.bcFuelLPer100km) && t.bcFuelLPer100km > 0)
-            ? t.bcFuelLPer100km
-            : (eff && typeof eff.tripAvgFuelL100 === 'number' && isFinite(eff.tripAvgFuelL100) && eff.tripAvgFuelL100 > 0
-                ? eff.tripAvgFuelL100 : null);
-        const avgFuel = formatFuelEff(avgL100, false, units);
-        const instFuel = formatFuelEff(eff && eff.fuelInstLPer100km, eff && eff.isDfco, units);
+        const isEv = Boolean(profile && profile.isEv);
+        const isPhev = Boolean(profile && profile.vehicleType === 'phev');
+        const charging = isFuelCardCharging(tel, eff, profile);
+
+        let avgFmt;
+        let instFmt;
+        if (isEv) {
+            const oemAvgEv = (typeof tel.avgEvKmPerKwh === 'number' && isFinite(tel.avgEvKmPerKwh) && tel.avgEvKmPerKwh > 0)
+                ? tel.avgEvKmPerKwh
+                : ((typeof tel.bcEvKmPerKwh === 'number' && isFinite(tel.bcEvKmPerKwh) && tel.bcEvKmPerKwh > 0)
+                    ? tel.bcEvKmPerKwh : null);
+            const rawAvgEv = oemAvgEv !== null
+                ? oemAvgEv
+                : (eff && typeof eff.tripAvgEvKmPerKwh === 'number' && isFinite(eff.tripAvgEvKmPerKwh) && eff.tripAvgEvKmPerKwh > 0
+                    ? eff.tripAvgEvKmPerKwh : null);
+            const avgNetZero = oemAvgEv === null && eff && (eff.tripAvgEvState === 'net_regen' || eff.tripAvgEvState === 'zero_net');
+            avgFmt = formatEvEff(rawAvgEv, units, { isRegen: Boolean(avgNetZero) });
+            const rawInstEv = eff && (eff.evInstKmPerKwh !== undefined ? eff.evInstKmPerKwh : eff.evKmPerKwh);
+            const evRegenFmt = Boolean((eff && eff.evIsRegen) || (charging && (typeof tel.speedKmh !== 'number' || tel.speedKmh > 1.5)));
+            instFmt = formatEvEff(rawInstEv, units, { isRegen: evRegenFmt });
+        } else {
+            const avgL100 = (typeof tel.avgFuelL100 === 'number' && isFinite(tel.avgFuelL100) && tel.avgFuelL100 > 0)
+                ? tel.avgFuelL100
+                : ((typeof tel.bcFuelLPer100km === 'number' && isFinite(tel.bcFuelLPer100km) && tel.bcFuelLPer100km > 0)
+                    ? tel.bcFuelLPer100km
+                    : (eff && typeof eff.tripAvgFuelL100 === 'number' && isFinite(eff.tripAvgFuelL100) && eff.tripAvgFuelL100 > 0
+                        ? eff.tripAvgFuelL100 : null));
+            avgFmt = formatFuelEff(avgL100, false, units);
+            instFmt = formatFuelEff(eff && eff.fuelInstLPer100km, eff && eff.isDfco, units);
+        }
 
         // Top section (label + value) is 30% larger than the bottom one. The value keeps its
         // baseline (226) and the label moves up by the extra cap height.
         const avgS = SIMPLE_FUEL_AVG_SCALE;
-        draw(tr('AVG. FUEL'), midX, 180 - Math.round(30 * (avgS - 1)), Math.round(16 * avgS), quiet, { font: 'label', align: 'center' });
-        const avgFit = fitTextLine(cv, avgFuel.value + ' ' + avgFuel.unit, rightX - leftX, [30, 28, 26, 24, 22].map((v) => Math.round(v * avgS)), 'bold');
+        const avgLblKey = isEv ? 'AVG. EV' : 'AVG. FUEL';
+        const avgLblCol = isEv ? COL.softBlue : quiet;
+        const instLblKey = isEv
+            ? (charging ? 'EV REGEN' : 'INSTANT EV')
+            : (charging ? 'BATTERY CHARGING' : 'INSTANT FUEL');
+        draw(tr(avgLblKey), midX, 180 - Math.round(30 * (avgS - 1)), Math.round(16 * avgS), avgLblCol, { font: 'label', align: 'center' });
+        const avgFit = fitTextLine(cv, avgFmt.value + ' ' + avgFmt.unit, rightX - leftX, [30, 28, 26, 24, 22].map((v) => Math.round(v * avgS)), 'bold');
         draw(avgFit.text, midX, 226, avgFit.size, ink, { font: 'bold', align: 'center' });
         cv.fillRect(leftX, 260, rightX - leftX, 1, line);
-        // Battery charging (the OEM card's COASTING + blue battery): the bottom section turns blue,
-        // reads CHARGING and shows the OEM battery icon; the value is formatted as before.
-        const charging = isFuelCardCharging(t, eff, profile);
+        // Battery charging / EV regen: the bottom section turns blue, reads CHARGING / EV REGEN
+        // and shows the OEM battery icon; the value is formatted accordingly.
         const instCol = charging ? COL.cyan : ink;
-        draw(tr(charging ? 'BATTERY CHARGING' : 'INSTANT FUEL'), midX, 304, 16, charging ? COL.cyan : quiet, { font: 'label', align: 'center' });
-        const instFit = fitTextLine(cv, instFuel.value + ' ' + instFuel.unit, rightX - leftX, [30, 28, 26, 24, 22], 'bold');
+        const instLblCol = charging ? COL.cyan : (isEv ? COL.softBlue : quiet);
+        draw(tr(instLblKey), midX, 304, 16, instLblCol, { font: 'label', align: 'center' });
+        const instFit = fitTextLine(cv, instFmt.value + ' ' + instFmt.unit, rightX - leftX, [30, 28, 26, 24, 22], 'bold');
         draw(instFit.text, midX, 350, instFit.size, instCol, { font: 'bold', align: 'center' });
         if (charging) drawEffBatteryIcon(cv, midX - 13, 366, EFF_BATTERY_CHARGING_RGBA);
+
+        if (isPhev) {
+            const edInfo = formatPhevEdriveDistance(tel, eff, units);
+            cv.fillRect(leftX, 393, rightX - leftX, 1, line);
+            draw(edInfo.label, midX, 418, 20, quiet, { font: 'label', align: 'center' });
+            const edFit = fitTextLine(cv, edInfo.valueText, rightX - leftX, [32, 30, 27, 24], 'bold');
+            draw(edFit.text, midX, 452, edFit.size, COL.cyan, { font: 'bold', align: 'center' });
+        }
     }
 
     /**
@@ -6269,11 +6401,24 @@ const EFF_BATTERY_CHARGING_RGBA = [56, 199, 255, 255];
  * The battery is being charged, as the OEM efficiency card shows it (COASTING with the blue
  * battery): fuel cut (DFCO) or HV battery charging at 1 kW or more; EV: regen.
  */
+function formatPhevEdriveDistance(t, eff, units) {
+    const tel = t || {};
+    const hasNative = typeof tel.bcEdriveKm === 'number' && isFinite(tel.bcEdriveKm) && tel.bcEdriveKm >= 0;
+    const estKm = (eff && typeof eff.estEdriveDistKm === 'number' && isFinite(eff.estEdriveDistKm) && eff.estEdriveDistKm > 0)
+        ? eff.estEdriveDistKm : null;
+    const isMi = Boolean(units && units.distUnit === 'mi');
+    const scale = isMi ? 0.6213711922 : 1;
+    const unit = isMi ? ' mi' : ' km';
+    const label = hasNative ? tr('EV DISTANCE') : (estKm !== null ? tr('EV EST') : tr('EV DISTANCE'));
+    const km = hasNative ? tel.bcEdriveKm : estKm;
+    const valueText = km !== null ? ((km * scale).toFixed(1) + unit) : ('--' + unit);
+    return { label, valueText, source: hasNative ? 'native' : (estKm !== null ? 'est' : 'none') };
+}
 function isFuelCardCharging(t, eff, profile) {
     const tel = t || {};
     const isEv = Boolean(profile && profile.isEv);
     const hvKw = (typeof tel.hvKw === 'number' && isFinite(tel.hvKw)) ? tel.hvKw : null;
-    if (isEv) return Boolean((profile && profile.mode === 'ev_regen') || (hvKw !== null && hvKw <= -0.5));
+    if (isEv) return Boolean((eff && eff.evIsRegen) || (profile && profile.mode === 'ev_regen') || (hvKw !== null && hvKw <= -0.5));
     return Boolean((eff && eff.isDfco) || (hvKw !== null && hvKw <= -1.0));
 }
 /** The OEM efficiency card's 26x19 battery icon (terminals, minus and plus), top-left at x, y. */
@@ -6291,9 +6436,7 @@ function formatEfficiencyStatus(t, eff, profile, units) {
     const isPhev = Boolean(profile && profile.vehicleType === 'phev');
     const isDfco = Boolean(!isEv && eff && eff.isDfco);
     const hvKw = (typeof tel.hvKw === 'number' && isFinite(tel.hvKw)) ? tel.hvKw : null;
-    const isRegen = isEv
-        ? Boolean((profile && profile.mode === 'ev_regen') || (hvKw !== null && hvKw <= -0.5))
-        : Boolean(isDfco || (hvKw !== null && hvKw <= -1.0));
+    const isRegen = isFuelCardCharging(tel, eff, profile);
 
     if (tel.sailing === true) {
         return { text: tr('SAILING  -  COASTING FREE'), color: COL.cyan, dotRgb: [56, 199, 255, 255] };
