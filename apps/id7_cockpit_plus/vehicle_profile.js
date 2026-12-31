@@ -125,24 +125,73 @@ function detectAnomaly(telemetry, units, state, nowMs, settings) {
         state._soc12LowSince = 0;
     }
 
-    // 4. 12V Auxiliary battery low voltage (< 12.1 V sustained >= 5s)
-    if (typeof t.v12 === 'number' && isFinite(t.v12) && t.v12 > 5 && t.v12 < 12.1) {
-        if (!state._v12LowSince) state._v12LowSince = nowMs;
-        if (nowMs - state._v12LowSince >= 5000) {
-            const vCrit = t.v12 < 11.7;
-            return {
-                id: 'v12',
-                severity: vCrit ? 'red' : 'amber',
-                label: '12V ' + t.v12.toFixed(1) + 'V',
-                hudText: vCrit ? '12V Battery Critical' : '12V Battery Low',
-                title: vCrit ? '12V VOLTAGE CRITICAL' : '12V BATTERY LOW',
-                heroVal: t.v12.toFixed(1) + ' V',
-                detail: '12V Aux Voltage < ' + (vCrit ? '11.7 V' : '12.1 V'),
-                advice: vCrit ? 'Check charging system / battery' : 'Drive or charge to replenish 12V',
-            };
-        }
-    } else {
+    // 4. 12V Auxiliary battery low voltage (< 12.1 V)
+    // Guard against starter cranking sag (e.g. 10.5V cached for 10-15s between slow UDS polls) and stale/pre-sleep reads:
+    // - suppress during cranking (0 < rpm < 500), 30s after engine start, and 30s after cold boot / wake-up;
+    // - when live UDS timestamps (v12AtMs) are present, reject readings stamped before protection ends, expire stale
+    //   samples (> 65s old; slow UDS poll in signals.js is ~20s), and require >= 2 strictly monotonic samples whose
+    //   actual sample-timestamp span is >= 15s.
+    const V12_GRACE_MS = 30000;
+    const V12_STALE_MS = 65000;
+    if (!state._bootAtMs) state._bootAtMs = nowMs;
+    if (t.carLocked || t.huPowerOff) {
+        state._bootAtMs = 0;
+        state._engineStartAtMs = 0;
+        state._prevRpmRunning = false;
         state._v12LowSince = 0;
+        state._v12FirstLowAt = 0;
+        state._v12LastSampleAt = 0;
+        state._v12LowSamples = 0;
+    } else {
+        const rpm = typeof t.rpm === 'number' && isFinite(t.rpm) ? t.rpm : 0;
+        const cranking = rpm > 0 && rpm < 500;
+        const running = rpm >= 500;
+        if (running && !state._prevRpmRunning) state._engineStartAtMs = nowMs;
+        state._prevRpmRunning = running;
+
+        const hasLiveTs = typeof t.v12AtMs === 'number' && isFinite(t.v12AtMs) && t.v12AtMs > 0;
+        const inEngineStartGrace = state._engineStartAtMs > 0 && (nowMs - state._engineStartAtMs) < V12_GRACE_MS;
+        const inBootGrace = hasLiveTs && state._bootAtMs > 0 && (nowMs - state._bootAtMs) < V12_GRACE_MS;
+        const validAfterMs = Math.max(
+            state._bootAtMs > 0 ? (state._bootAtMs + V12_GRACE_MS) : 0,
+            state._engineStartAtMs > 0 ? (state._engineStartAtMs + V12_GRACE_MS) : 0
+        );
+        const sampleFresh = !hasLiveTs || (
+            t.v12AtMs >= validAfterMs &&
+            t.v12AtMs <= nowMs + 5000 &&
+            (nowMs - t.v12AtMs) <= V12_STALE_MS
+        );
+
+        if (!cranking && !inEngineStartGrace && !inBootGrace && sampleFresh &&
+            typeof t.v12 === 'number' && isFinite(t.v12) && t.v12 > 5 && t.v12 < 12.1) {
+            if (!state._v12LowSince) state._v12LowSince = nowMs;
+            if (hasLiveTs && t.v12AtMs > (state._v12LastSampleAt || 0)) {
+                if (!state._v12FirstLowAt) state._v12FirstLowAt = t.v12AtMs;
+                state._v12LastSampleAt = t.v12AtMs;
+                state._v12LowSamples = (state._v12LowSamples || 0) + 1;
+            }
+            const sustained = hasLiveTs
+                ? ((state._v12LowSamples || 0) >= 2 && state._v12FirstLowAt > 0 && (state._v12LastSampleAt - state._v12FirstLowAt >= 15000))
+                : (nowMs - state._v12LowSince >= 5000);
+            if (sustained) {
+                const vCrit = t.v12 < 11.7;
+                return {
+                    id: 'v12',
+                    severity: vCrit ? 'red' : 'amber',
+                    label: '12V ' + t.v12.toFixed(1) + 'V',
+                    hudText: vCrit ? '12V Battery Critical' : '12V Battery Low',
+                    title: vCrit ? '12V VOLTAGE CRITICAL' : '12V BATTERY LOW',
+                    heroVal: t.v12.toFixed(1) + ' V',
+                    detail: '12V Aux Voltage < ' + (vCrit ? '11.7 V' : '12.1 V'),
+                    advice: vCrit ? 'Check charging system / battery' : 'Drive or charge to replenish 12V',
+                };
+            }
+        } else {
+            state._v12LowSince = 0;
+            state._v12FirstLowAt = 0;
+            state._v12LastSampleAt = 0;
+            state._v12LowSamples = 0;
+        }
     }
 
     return null;
@@ -155,12 +204,23 @@ class VehicleProfile {
 
     reset() {
         this.detectedType = null; // null until clear evidence ('bev' | 'phev' | 'ice')
+        this.inferredType = null;
         this.iceOnlySince = 0;
         this.bevOnlySince = 0;
         this.seenIce = false;
+        this.confirmedIce = false;
         this.engineOn = false;
         this.engineOffSince = 0;
-        this._alertState = { _v12LowSince: 0, _soc12LowSince: 0 };
+        this._alertState = {
+            _bootAtMs: 0,
+            _engineStartAtMs: 0,
+            _prevRpmRunning: false,
+            _v12LowSince: 0,
+            _v12FirstLowAt: 0,
+            _v12LastSampleAt: 0,
+            _v12LowSamples: 0,
+            _soc12LowSince: 0,
+        };
     }
 
     evaluate(telemetry, settings, units, nowMs) {
@@ -169,46 +229,65 @@ class VehicleProfile {
         const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
 
         // 1. Vehicle type ('auto' | 'bev' | 'phev' | 'ice')
+        // Always update inferredType & confirmedIce independently of manual override so switching back to 'auto'
+        // or reading powertrain telemetry/alerts is never poisoned or missing verified ICE proof.
         const rpmVal = typeof t.rpm === 'number' && isFinite(t.rpm) ? t.rpm : 0;
+        const rpmValid = t.rpmValid === undefined ? true : Boolean(t.rpmValid);
         const oilVal = typeof t.oilTempC === 'number' && isFinite(t.oilTempC) ? t.oilTempC : null;
         const coolVal = typeof t.coolantTempC === 'number' && isFinite(t.coolantTempC) ? t.coolantTempC : null;
+        const measuredGear = (typeof t.measuredGear === 'number' && isFinite(t.measuredGear))
+            ? t.measuredGear
+            : (t.measuredGear === undefined && typeof t.gear === 'number' && isFinite(t.gear) ? t.gear : null);
         const hasHv = (t.soc !== null && t.soc !== undefined) ||
             (t.hvKw !== null && t.hvKw !== undefined) ||
             (t.battTempC !== null && t.battTempC !== undefined) ||
             (t.erangeKm !== null && t.erangeKm !== undefined) ||
             Boolean(t.smeAnswered);
-        const hasIce = (rpmVal > 0) ||
-            (oilVal !== null) ||
-            (typeof t.frangeKm === 'number' && isFinite(t.frangeKm) && t.frangeKm > 0) ||
-            (typeof t.dmeFuelLh === 'number' && isFinite(t.dmeFuelLh)) ||
-            (typeof t.gear === 'number' && isFinite(t.gear) && t.gear >= 1);
-        if (hasIce) {
+        const frangePos = typeof t.frangeKm === 'number' && isFinite(t.frangeKm) && t.frangeKm > 0;
+        const frangeIsFuelDedicated = t.frangeSource === 'fuel_dedicated' || (t.frangeSource === undefined && !hasHv);
+        const oilIsIceProof = oilVal !== null && (oilVal !== 0 || t.oilTempSource === 'dme_uds');
+        // Strong ICE proof (deliberately excludes coolantTempC, guessedGear, generic oilTempC===0, and combined BEV range)
+        const hasStrongIce =
+            (rpmValid && rpmVal >= 350) ||
+            (typeof t.dmeFuelLh === 'number' && isFinite(t.dmeFuelLh) && t.dmeFuelLh > 0) ||
+            Boolean(t.injDeltaActive) ||
+            (measuredGear !== null && measuredGear >= 2 && measuredGear <= 8) ||
+            (frangePos && frangeIsFuelDedicated) ||
+            oilIsIceProof;
+        if (hasStrongIce) {
             this.seenIce = true;
+            this.confirmedIce = true;
             this.bevOnlySince = 0;
         }
 
-        if (s.vehicle === 'bev' || s.vehicle === 'phev' || s.vehicle === 'ice') {
-            this.detectedType = s.vehicle;
-        } else if (hasHv) {
+        if (hasHv) {
             this.iceOnlySince = 0;
-            if (hasIce || this.seenIce) {
-                this.detectedType = 'phev';
+            if (hasStrongIce || this.confirmedIce) {
+                this.inferredType = 'phev';
             } else {
                 if (!this.bevOnlySince) this.bevOnlySince = now;
                 const explicitNoFuelRange = (typeof t.frangeKm === 'number' && isFinite(t.frangeKm) && t.frangeKm === 0);
-                if (explicitNoFuelRange || (now - this.bevOnlySince >= 3000)) {
-                    this.detectedType = 'bev';
-                } else if (!this.detectedType) {
-                    this.detectedType = 'phev';
+                const earlyBevStartup = Boolean(
+                    typeof t.erangeKm === 'number' && isFinite(t.erangeKm) && t.erangeKm > 0 &&
+                    (!frangePos || !frangeIsFuelDedicated) &&
+                    !oilIsIceProof && (!rpmValid || rpmVal === 0) &&
+                    (measuredGear === null || measuredGear <= 1)
+                );
+                if (explicitNoFuelRange || earlyBevStartup || (now - this.bevOnlySince >= 3000)) {
+                    this.inferredType = 'bev';
                 }
             }
-        } else if (oilVal !== null || coolVal !== null || (typeof t.frangeKm === 'number' && isFinite(t.frangeKm) && t.frangeKm > 0)) {
-            this.detectedType = 'ice';
+        } else if (hasStrongIce || (frangePos && t.frangeSource !== 'electric')) {
+            this.inferredType = 'ice';
             this.bevOnlySince = 0;
-        } else if (rpmVal > 400 && !t.smeAnswered) {
+        } else if (rpmValid && rpmVal > 400 && !t.smeAnswered) {
             if (!this.iceOnlySince) this.iceOnlySince = now;
-            if (now - this.iceOnlySince >= 5000) this.detectedType = 'ice';
+            if (now - this.iceOnlySince >= 5000) this.inferredType = 'ice';
         }
+
+        const isManual = s.vehicle === 'bev' || s.vehicle === 'phev' || s.vehicle === 'ice';
+        this.detectedType = isManual ? s.vehicle : this.inferredType;
+        const vehicleConfirmed = isManual ? true : Boolean(this.inferredType);
         const vehicleType = this.detectedType || 'phev';
 
         // 2. Engine running hysteresis (prevent flicker on quick PHEV starts/stops)
@@ -260,6 +339,10 @@ class VehicleProfile {
 
         return {
             vehicleType,
+            effectiveType: vehicleType,
+            inferredType: this.inferredType,
+            confirmedIce: this.confirmedIce,
+            vehicleConfirmed,
             engineOn: this.engineOn,
             mode,
             isEv: mode === 'ev_drive' || mode === 'ev_regen',

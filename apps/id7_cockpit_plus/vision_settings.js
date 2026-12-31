@@ -1,28 +1,24 @@
 'use strict';
 /**
- * vision_settings.js - Mutual exclusion of the two center-screen vision readers in
- * `waze-on-cluster`: Waze Turn Cards / ETA (`wazeTurnEta`) and Yanosik alerts
- * (`yanosikAlerts`, iPhone / CarPlay). Only one reader may run at a time, so the
- * menu greys out the other toggle and a stored conflict is resolved in favor of Waze.
+ * vision_settings.js - Which parts of the native reader and the HUD run, derived from the settings.
  *
- * The reconciled `visionMode` combined with the runtime gates (`effectiveVisionMode`: Cockpit+
- * switched off, CarPlay known not on the centre screen) is what Cockpit+ writes to the
- * vision-mode control file (`/dev/shm/cockpit-vision-mode`) read by the native extractor.
- * The file is a lease: Cockpit+ rewrites it at least every 2 s and `waze-on-cluster` treats a
- * file older than 10 s as `off`, so a crashed or stopped Cockpit+ never leaves the grabber on.
+ * Cockpit+ writes two control files for `waze-on-cluster`:
+ *   /dev/shm/cockpit-vision-mode  'waze' | 'off'   - read Waze's turn card from the centre screen
+ *   /dev/shm/cockpit-hud-map      'allow' | 'off'  - draw the phone map on the head-up display
+ * Both are leases: Cockpit+ rewrites them at least every 2 s, and `waze-on-cluster` ignores a file
+ * older than 10 s, so a crashed or stopped Cockpit+ never leaves its last choice behind.
  *
  * Strict Node 8.16.2 (ES2017): no optional chaining (?.) or nullish coalescing (??).
  */
-/** Modes derived from the two toggles alone (reconcileVisionSettings().visionMode). */
-const VISION_MODES = Object.freeze(['waze', 'yanosik', 'off']);
-/**
- * Words the control file may hold. `yanosik_paused`: Yanosik selected, but Cockpit+ knows CarPlay
- * is not on the centre screen - no capture, the published alert stays as hidden, heartbeats go on.
- */
-const CONTROL_MODES = Object.freeze(['waze', 'yanosik', 'yanosik_paused', 'off']);
-/** Cockpit+ rewrites the control file at least this often while running, even if unchanged. */
+/** Words the vision-mode control file may hold. */
+const VISION_MODES = Object.freeze(['waze', 'off']);
+/** HUD display modes in Cockpit+ -> HUD. */
+const HUD_MODES = Object.freeze(['all', 'guidance_only', 'map_only', 'off']);
+/** Words written to the HUD-map lease file read by waze-on-cluster ('allow' | 'off'). */
+const HUD_MAP_MODES = Object.freeze(['allow', 'off']);
+/** Cockpit+ rewrites lease control files at least this often while running, even if unchanged. */
 const VISION_LEASE_REFRESH_MS = 2000;
-/** waze-on-cluster treats an existing control file whose mtime is older than this as `off`. */
+/** waze-on-cluster treats an existing control file whose mtime is older than this as expired. */
 const VISION_LEASE_EXPIRY_MS = 10000;
 
 function readSetting(settings, key) {
@@ -32,62 +28,61 @@ function readSetting(settings, key) {
 }
 
 /**
- * Reconciles both toggles and derives the vision mode.
- *
- * `settings` is either a settings store with `get(key)` or a plain values object;
- * null/undefined is treated as empty. Defaults: `wazeTurnEta` on unless strictly
- * `false`, `yanosikAlerts` off unless strictly `true`.
- *
- * Returns:
- *   wazeEnabled / yanosikEnabled - effective toggles, never both true (Req 2.5: Waze wins)
- *   wazeLocked    - Waze toggle greyed out because Yanosik is on (Req 2.2)
- *   yanosikLocked - Yanosik toggle greyed out because Waze is on (Req 2.1)
- *   visionMode    - 'yanosik' | 'waze' | 'off' (Req 3.1-3.3)
- *   changed       - true when a stored `yanosikAlerts: true` was forced off; the caller
- *                   should persist `yanosikAlerts = false`
+ * Mode word for the vision-mode control file. The Waze reader runs unless the Waze turn card
+ * setting (`wazeTurnEta`) or Cockpit+ itself is switched off, the runtime has stopped, or nothing
+ * on screen uses its readings (`wazeShown === false`, from SignalHub's demand flags).
  */
-function reconcileVisionSettings(settings) {
-    const waze = readSetting(settings, 'wazeTurnEta') !== false;
-    const yanRequested = readSetting(settings, 'yanosikAlerts') === true;
-    const changed = waze && yanRequested;
-    const yan = yanRequested && !changed;
-    return {
-        wazeEnabled: waze,
-        yanosikEnabled: yan,
-        wazeLocked: yan,
-        yanosikLocked: waze,
-        visionMode: yan ? 'yanosik' : (waze ? 'waze' : 'off'),
-        changed,
-    };
+function resolveVisionMode(settings, opts) {
+    if (opts && (opts.runtimeStopped || opts.wazeShown === false)) return 'off';
+    if (readSetting(settings, 'enabled') === false) return 'off';
+    return readSetting(settings, 'wazeTurnEta') === false ? 'off' : 'waze';
+}
+
+function normalizeHudMode(value) {
+    const v = String(value || '');
+    return HUD_MODES.indexOf(v) >= 0 ? v : 'all';
 }
 
 /**
- * Mode word for the control file: the reconciled toggles plus the runtime gates.
- *
- *   reconciled - reconcileVisionSettings() result (only `visionMode` is read; a missing or
- *                unknown value counts as 'off', so a bad input never starts a reader)
- *   gates      - optional { cockpitEnabled, wazeShown, carplayOnScreen, yanosikRelevant }. Each gate only
- *                acts when strictly `false`; `true`/undefined/null mean "on / unknown = no effect".
- *     cockpitEnabled  === false -> 'off' whatever the toggles say (Cockpit+ switched off)
- *     wazeShown       === false -> 'off' instead of 'waze' (nothing of Cockpit+ shows its readings)
- *     yanosikRelevant === false -> 'off' instead of a Yanosik mode (its alerts are shown nowhere)
- *     carplayOnScreen === false -> 'yanosik_paused' instead of 'yanosik' (CarPlay known not on
- *                                  the centre screen); never affects 'waze' (Waze has its own
- *                                  SOME/IP and frame gates in waze-on-cluster)
- *
- * main.js sets wazeShown and yanosikRelevant from SignalHub's demand flags. No car signal for
- * carplayOnScreen is wired today (none is documented for the MGU); the native reader gates on
- * the CarPlay stream and on frames without CarPlay UI.
+ * Resolves effective HUD display permissions and external HUD map suppression (`hudMapControl`)
+ * from settings (`enabled`, `displayTarget`, `hudMode`) so UI, signals, and renderer share one rule.
  */
-function effectiveVisionMode(reconciled, gates) {
-    const g = gates || {};
-    const base = reconciled && VISION_MODES.indexOf(reconciled.visionMode) >= 0 ? reconciled.visionMode : 'off';
-    if (g.cockpitEnabled === false) return 'off';
-    if (base === 'waze' && g.wazeShown === false) return 'off';
-    if (base !== 'yanosik') return base;
-    if (g.yanosikRelevant === false) return 'off';
-    if (g.carplayOnScreen === false) return 'yanosik_paused';
-    return 'yanosik';
+function resolveHudModeState(settings, opts) {
+    const o = opts || {};
+    const runtimeStopped = Boolean(o.runtimeStopped);
+    const cockpitEnabled = readSetting(settings, 'enabled') !== false;
+    const targetPref = String(readSetting(settings, 'displayTarget') || 'both');
+    const wantHudTarget = !runtimeStopped && cockpitEnabled && (targetPref === 'both' || targetPref === 'hud');
+    const hudMode = normalizeHudMode(readSetting(settings, 'hudMode'));
+    const hudActive = wantHudTarget && hudMode !== 'off';
+    const allowGuidanceOnHud = hudActive && (hudMode === 'all' || hudMode === 'guidance_only');
+    const allowTelemetryOnHud = hudActive && hudMode === 'all';
+    const allowMapOnHud = hudActive && (hudMode === 'all' || hudMode === 'map_only');
+    // When Cockpit+ itself is paused/stopped, fail open ('allow') so standalone Maps on cluster still works.
+    // While Cockpit+ is active, disabling HUD (displayTarget='cluster') or selecting off/guidance_only
+    // suppresses waze-on-cluster's HUD feed without overwriting its saved map.state.conf toggle.
+    const hudMapControl = (runtimeStopped || !cockpitEnabled)
+        ? 'allow'
+        : ((targetPref === 'cluster' || !allowMapOnHud) ? 'off' : 'allow');
+    return {
+        cockpitEnabled,
+        targetPref,
+        wantHudTarget,
+        hudMode,
+        hudActive,
+        allowGuidanceOnHud,
+        allowTelemetryOnHud,
+        allowMapOnHud,
+        hudMapControl,
+    };
+}
+
+function defaultShmControlPath(envName, fileName, fsMod) {
+    const f = fsMod || require('fs');
+    if (envName && process.env[envName]) return process.env[envName];
+    let shm = false;
+    try { shm = f.existsSync('/dev/shm'); } catch (e) { shm = false; }
+    return (shm ? '/dev/shm/' : '/tmp/') + fileName;
 }
 
 /**
@@ -96,28 +91,29 @@ function effectiveVisionMode(reconciled, gates) {
  * else `/tmp/cockpit-vision-mode` (same scheme as `cockpit-native-zoom`).
  */
 function defaultVisionModePath(fsMod) {
-    const f = fsMod || require('fs');
-    if (process.env.COCKPIT_VISION_MODE_PATH) return process.env.COCKPIT_VISION_MODE_PATH;
-    let shm = false;
-    try { shm = f.existsSync('/dev/shm'); } catch (e) { shm = false; }
-    return shm ? '/dev/shm/cockpit-vision-mode' : '/tmp/cockpit-vision-mode';
+    return defaultShmControlPath('COCKPIT_VISION_MODE_PATH', 'cockpit-vision-mode', fsMod);
 }
 
 /**
- * Writes the vision mode (one of CONTROL_MODES) to the control file read by `waze-on-cluster`
- * (Req 3.1-3.3). The write is atomic (temp file in the same directory + rename) and happens
- * when the value differs from the last successful write or when that write is at least
- * `leaseMs` (default 2000 ms) old: the file is a lease the native side lets expire after 10 s
- * without a rewrite. Calling `write()` on every 250 ms tick therefore touches the file about
- * once every 2 s. 'off' needs no lease (an expired file means the same) and is written once.
- * A failed write leaves the cached value unset, so the next call retries.
- * `opts.now` injects the clock (ms) for tests. Never throws.
+ * Resolves the HUD-map suppression lease file path read by `waze-on-cluster`.
  */
-class VisionModeWriter {
+function defaultHudMapModePath(fsMod) {
+    return defaultShmControlPath('COCKPIT_HUD_MAP_PATH', 'cockpit-hud-map', fsMod);
+}
+
+/**
+ * Atomic lease-file writer shared by vision-mode and HUD-map control writers.
+ * Rewrites when the value changes or when `leaseMs` (default 2000 ms) has elapsed. Never throws.
+ */
+class LeaseFileWriter {
     constructor(opts) {
         const o = opts || {};
         this.fs = o.fs || require('fs');
         this.log = o.log || null;
+        this.label = o.label || 'control';
+        this.validModes = Array.isArray(o.validModes) ? o.validModes : VISION_MODES;
+        // What the reader of the file assumes without a fresh one: needs no lease, so it is written once.
+        this.restMode = o.restMode || 'off';
         this.path = o.path || defaultVisionModePath(this.fs);
         this.now = typeof o.now === 'function' ? o.now : Date.now;
         this.leaseMs = typeof o.leaseMs === 'number' && o.leaseMs >= 0 ? o.leaseMs : VISION_LEASE_REFRESH_MS;
@@ -157,11 +153,11 @@ class VisionModeWriter {
      * and the lease still fresh).
      */
     write(mode) {
-        if (CONTROL_MODES.indexOf(mode) < 0) {
-            this._warnOnce('mode:' + String(mode), 'vision: ignoring unknown vision mode ' + JSON.stringify(mode));
+        if (this.validModes.indexOf(mode) < 0) {
+            this._warnOnce('mode:' + String(mode), this.label + ': ignoring unknown mode ' + JSON.stringify(mode));
             return false;
         }
-        if (mode === 'off' && this._last === 'off') return true;
+        if (mode === this.restMode && this._last === mode) return true;
         const now = this.now();
         // A clock that went backwards counts as an expired lease (rewrite rather than go stale).
         if (mode === this._last && this._lastAt >= 0 && now >= this._lastAt && now - this._lastAt < this.leaseMs) {
@@ -178,7 +174,7 @@ class VisionModeWriter {
             this._last = null;
             try { f.unlinkSync(tmpPath); } catch (e2) { /* tmp never created */ }
             const why = (e && (e.code || e.message)) || String(e);
-            this._warnOnce('err:' + why, 'vision: cannot write vision mode to ' + this.path + ': ' +
+            this._warnOnce('err:' + why, this.label + ': cannot write mode to ' + this.path + ': ' +
                 ((e && e.message) || e) + ' (will retry)');
             return false;
         }
@@ -193,20 +189,48 @@ class VisionModeWriter {
             const prev = this._logged;
             this._logged = mode;
             if (this.log && typeof this.log.info === 'function') {
-                this.log.info('vision: mode ' + (prev || '-') + ' -> ' + mode + ' (' + this.path + ')');
+                this.log.info(this.label + ': mode ' + (prev || '-') + ' -> ' + mode + ' (' + this.path + ')');
             }
         }
         return true;
     }
 }
 
+class VisionModeWriter extends LeaseFileWriter {
+    constructor(opts) {
+        const o = opts || {};
+        super(Object.assign({}, o, {
+            label: 'vision',
+            validModes: VISION_MODES,
+            path: o.path || defaultVisionModePath(o.fs),
+        }));
+    }
+}
+
+class HudMapModeWriter extends LeaseFileWriter {
+    constructor(opts) {
+        const o = opts || {};
+        super(Object.assign({}, o, {
+            label: 'hud_map',
+            validModes: HUD_MAP_MODES,
+            restMode: 'allow',
+            path: o.path || defaultHudMapModePath(o.fs),
+        }));
+    }
+}
+
 module.exports = {
     VISION_MODES,
-    CONTROL_MODES,
+    HUD_MODES,
+    HUD_MAP_MODES,
     VISION_LEASE_REFRESH_MS,
     VISION_LEASE_EXPIRY_MS,
-    reconcileVisionSettings,
-    effectiveVisionMode,
+    resolveVisionMode,
+    normalizeHudMode,
+    resolveHudModeState,
     defaultVisionModePath,
+    defaultHudMapModePath,
+    LeaseFileWriter,
     VisionModeWriter,
+    HudMapModeWriter,
 };

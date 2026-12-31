@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD. The whole app is in English, with one Display language setting for English or Polish. Important: Waze guidance (maneuver cards and ETA) only works when Waze is open full-screen on the main CarPlay screen. Yanosik alerts (iPhone, off by default) read the same screen, so they can't run together with the Waze cards.",
-  "version": "0.9.40",
+  "description": "Cockpit+ for BMW iDrive 7 with FullView navigation, customizable instrument-cluster widgets and HUD, and a graphical settings menu. In English, with one Display language setting for English or Polish. Important: Waze guidance (maneuver cards and ETA) only works when Waze is open full-screen on the main CarPlay screen.",
+  "version": "0.11.0",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -13,13 +13,14 @@
   },
   "bundleNotices": [
     "Cockpit+ (id7_cockpit_plus) - GNU General Public License v3.0 (GPL-3.0, see LICENSE).",
+    "Original upstream: Copyright (C) 2026 Hyperionism (github.com/Hyperionism/idrive7-cockpit-plus); via github.com/bmw-apps/cockpit-plus-pl.",
     "Built upon chyiz/idrive7-cluster-plus (GPL-3.0) with Cockpit+ 5AU lane guidance, iOS turn card, ETA pill, and adjustable layout.",
     "",
     "Bundled runtime dependencies retain their upstream licenses:",
     "- kit/*, redline_hud_nav.js, redline_nav.js: MIT License (cauliflowermossgrape/idrive7-apps)",
     "- cluster_render_client.js: MPL-2.0, Copyright (C) 2026 Robert Nisipeanu",
     "- jpeg_decoder.js (jpeg-js 0.4.4): Apache-2.0 / BSD-3-Clause",
-    "- kit/fonts/{bold,gear,label,light,num}.json: Ubuntu Font Licence 1.0 (LICENSE-UbuntuFont.txt)",
+    "- kit/fonts/{bold,gear,label,light,num,studio}.json: Ubuntu Font Licence 1.0 (LICENSE-UbuntuFont.txt)",
     "- latin_auto.pack, kit/fonts/cjk.json & cjk_gothic.pack: Noto Sans & Noto Sans CJK (SC/JP/TC/KR), SIL Open Font License 1.1 (LICENSE-NotoSansCJK.txt)"
   ],
   "repoTitle": "GitHub Repository",
@@ -30,11 +31,15 @@
     "ID7"
   ],
   "requires": {
-    "cluster-render": "2.11.0",
-    "waze-on-cluster": "2.21.1",
-    "cockpit-fullview": "1.1.3"
+    "cluster-render": "2.12.0",
+    "waze-on-cluster": "2.22.0",
+    "cockpit-fullview": "1.2.26"
   },
   "signals": {
+    "de.bmw.infotainment.controlelements.FrontCCU": {
+      "_optional": "Read rotary input only while the graphical STUDIO menu has focus without a renderer controller",
+      "statusRotaryEncoderState": "rs"
+    },
     "de.bmw.infotainment.vehicle.CDS": {
       "statusEngineSpeed2": "rs",
       "statusEngineTemperature": "rs",
@@ -176,6 +181,7 @@
     },
     "de.bmw.infotainment.resetlogic.ResetLogic3": {
       "_optional": "Car Status trip computer period (Since Start / Individual / Refuel / Charge / Long-term) and its averages and distances, for the Efficiency card",
+      "_instances": "1",
       "bcDataAll": "rs"
     },
     "de.bmw.infotainment.resetlogic.ResetLogic2": {
@@ -184,11 +190,13 @@
     },
     "de.bmw.infotainment.resetlogic.ResetLogic": {
       "_optional": "fallback trip computer period and averages (Gen1)",
+      "_instances": "1",
       "bcDataAll": "rs",
       "averageConsumption": "rs"
     },
     "de.bmw.infotainment.ConsumptionHistory3": {
       "_optional": "the Car Status period selected for the Efficiency card",
+      "_instances": "1",
       "resetOption": "rs"
     },
     "com.harman.infotainment.systeminfrastructure.autotime.autotime.AutoTime": {
@@ -279,12 +287,42 @@
   },
   "screens": [
     {
+      "name": "STUDIO",
+      "kind": "canvas",
+      "title": "Cockpit+",
+      "graphic": "STUDIO_GFX",
+      "bar": false,
+      "buttons": [
+        [
+          "ST_PREV",
+          "Previous"
+        ],
+        [
+          "ST_NEXT",
+          "Next"
+        ],
+        [
+          "ST_OK",
+          "Select"
+        ],
+        [
+          "ST_BACK",
+          "Back"
+        ]
+      ]
+    },
+    {
       "name": "MAIN",
       "kind": "menu",
       "title": "Cockpit+",
       "settings": false,
       "repoLink": false,
       "items": [
+        [
+          "button",
+          "BTN_STUDIO",
+          "Graphical menu (Studio)"
+        ],
         [
           "tworow",
           "STATUS_SUMMARY",
@@ -319,6 +357,7 @@
       "repoLink": true,
       "settings": [
         "enabled",
+        "driverProfileOwn",
         "displayTarget",
         "vehicle",
         "uiLanguage",
@@ -428,7 +467,10 @@
         "mediaScrollTitle",
         "rightWidgetTextOutline",
         "widgetTrip",
+        "efficiencyWidgetStyle",
+        "tripArcTheme",
         "widgetTpms",
+        "bcDefaultPage",
         [
           "checkbox",
           "WIDGET_CHARGING",
@@ -455,10 +497,25 @@
       "settings": [
         "mapHostMode",
         "comfortWingsGaugeType",
+        "clusterPauseInSport",
+        "clusterPauseSportPlus",
+        "clusterPauseComfortPlus",
+        "clusterPauseEcoPro",
+        "callsHudOnly",
         "nativeMapZoom",
         "mapBezelFeather",
         "mapBezelFeatherCustomPx",
         "clusterTurnCard",
+        [
+          "tworow",
+          "WOC_CARD_STATUS",
+          "Map turn card"
+        ],
+        [
+          "button",
+          "BTN_WOC_OFF",
+          "Turn off map turn card"
+        ],
         "turnCardTriggerM",
         "turnCardAlign",
         "turnCardScale",
@@ -468,8 +525,6 @@
         "etaPillScale",
         "etaPillPlate",
         "wazeTurnEta",
-        "yanosikAlerts",
-        "hudYanosik",
         "wazeStreetMask",
         "clusterSpeedOverlay",
         "speedDisplayOffset",
@@ -534,8 +589,14 @@
       "title": "HUD",
       "repoLink": false,
       "settings": [
+        "hudMode",
         "hudNavMode",
+        "hudLayoutProfile",
+        "hudPauseInSport",
+        "hudShowRoad",
+        "hudShowTurn",
         "hudHeadway",
+        "hudShowVitals",
         "hudLine1",
         "hudLine2",
         "hudLine3",
@@ -563,6 +624,30 @@
           "Record 30s Brake & HUD Nav Probe"
         ],
         [
+          "button",
+          "BTN_REC_LOGS",
+          "Record Debug Logs (30 min)"
+        ],
+        [
+          "button",
+          "BTN_EXPORT_LOGS",
+          "Export Logs via Phone QR"
+        ],
+        [
+          "button",
+          "BTN_STOP_EXPORT",
+          "Stop Log Download"
+        ],
+        [
+          "tworow",
+          "DIAG_LOG_STATUS",
+          "Diagnostic Log Recording & Export"
+        ],
+        [
+          "graphic",
+          "DIAG_LOG_QR"
+        ],
+        [
           "tworow",
           "DIAG_RENDER",
           "Cluster & HUD Renderer"
@@ -581,11 +666,6 @@
           "tworow",
           "DIAG_WAZE_CAPTURE",
           "Waze extractor: capture & recognition"
-        ],
-        [
-          "tworow",
-          "DIAG_YANOSIK",
-          "Yanosik diagnostics: alert reading"
         ],
         [
           "tworow",
@@ -641,6 +721,12 @@
       "label": "Enable Cockpit+",
       "type": "bool",
       "default": true
+    },
+    {
+      "key": "driverProfileOwn",
+      "label": "Separate settings for this key",
+      "type": "bool",
+      "default": false
     },
     {
       "key": "displayTarget",
@@ -710,6 +796,50 @@
       "default": true
     },
     {
+      "key": "efficiencyWidgetStyle",
+      "label": "Efficiency card style",
+      "type": "choice",
+      "default": "oem",
+      "options": [
+        [
+          "oem",
+          "Gauge with trip data"
+        ],
+        [
+          "simple",
+          "Simple: average + current"
+        ]
+      ]
+    },
+    {
+      "key": "tripArcTheme",
+      "label": "Efficiency gauge color",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        [
+          "auto",
+          "Auto (by vehicle)"
+        ],
+        [
+          "gray",
+          "Graphite"
+        ],
+        [
+          "orange",
+          "Orange"
+        ],
+        [
+          "blue",
+          "Blue"
+        ],
+        [
+          "red",
+          "Red"
+        ]
+      ]
+    },
+    {
       "key": "rightWidgetTextOutline",
       "label": "Subtle black outline on media card text",
       "type": "bool",
@@ -720,6 +850,43 @@
       "label": "Right widget: Vehicle health & tires",
       "type": "bool",
       "default": false
+    },
+    {
+      "key": "bcDefaultPage",
+      "label": "Right widget start page",
+      "type": "choice",
+      "default": "first",
+      "options": [
+        ["first", "First page that is on"],
+        ["last", "Last page used"],
+        ["trip", "Efficiency"],
+        ["media", "Media"],
+        ["tpms", "Vehicle health"]
+      ]
+    },
+    {
+      "key": "hudMode",
+      "label": "HUD content",
+      "type": "choice",
+      "default": "all",
+      "options": [
+        [
+          "all",
+          "Everything"
+        ],
+        [
+          "guidance_only",
+          "Guidance only"
+        ],
+        [
+          "map_only",
+          "Map only"
+        ],
+        [
+          "off",
+          "Off"
+        ]
+      ]
     },
     {
       "key": "hudNavMode",
@@ -745,6 +912,46 @@
           "Hide HUD metrics during entire active route"
         ]
       ]
+    },
+    {
+      "key": "hudLayoutProfile",
+      "label": "HUD height",
+      "type": "choice",
+      "default": "standard",
+      "options": [
+        [
+          "standard",
+          "Standard"
+        ],
+        [
+          "reduced",
+          "Compact (smaller, expands near turns)"
+        ]
+      ]
+    },
+    {
+      "key": "hudPauseInSport",
+      "label": "Pause HUD in Sport mode",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "hudShowRoad",
+      "label": "Road name & exit banner on HUD",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudShowTurn",
+      "label": "Turn arrow & distance on HUD",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudShowVitals",
+      "label": "Readouts on the left of the HUD",
+      "type": "bool",
+      "default": true
     },
     {
       "key": "hudHeadway",
@@ -1376,8 +1583,9 @@
         0,
         10,
         20,
-        30,
-        40
+        40,
+        60,
+        80
       ]
     },
     {
@@ -1446,6 +1654,36 @@
         8,
         12
       ]
+    },
+    {
+      "key": "clusterPauseInSport",
+      "label": "Pause cluster map in Sport mode",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "clusterPauseSportPlus",
+      "label": "Pause cluster map in Sport+ only",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "clusterPauseComfortPlus",
+      "label": "Pause cluster map in Comfort+",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "clusterPauseEcoPro",
+      "label": "Pause cluster map in Eco Pro",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "callsHudOnly",
+      "label": "Calls on HUD only (keep the cluster map)",
+      "type": "bool",
+      "default": false
     },
     {
       "key": "mapHostMode",
@@ -1759,18 +1997,6 @@
       "default": true
     },
     {
-      "key": "yanosikAlerts",
-      "label": "Yanosik alerts (iPhone)",
-      "type": "bool",
-      "default": false
-    },
-    {
-      "key": "hudYanosik",
-      "label": "Yanosik alerts on the HUD",
-      "type": "bool",
-      "default": true
-    },
-    {
       "key": "wazeStreetMask",
       "label": "Cover OEM street name (Waze)",
       "type": "choice",
@@ -1987,68 +2213,6 @@
       ]
     },
     {
-      "key": "yanosikBarNudgeX",
-      "label": "Yanosik alert nudge X",
-      "type": "number",
-      "unit": "px",
-      "default": 0,
-      "steps": [
-        -160,
-        -80,
-        -30,
-        0,
-        30,
-        80,
-        160
-      ]
-    },
-    {
-      "key": "yanosikBarNudgeY",
-      "label": "Yanosik alert nudge Y",
-      "type": "number",
-      "unit": "px",
-      "default": 0,
-      "steps": [
-        0,
-        10,
-        20,
-        40,
-        80,
-        120,
-        200
-      ]
-    },
-    {
-      "key": "hudYanosikNudgeX",
-      "label": "HUD Yanosik nudge X",
-      "type": "number",
-      "unit": "px",
-      "default": 0,
-      "steps": [
-        -16,
-        0,
-        60,
-        140,
-        220,
-        276
-      ]
-    },
-    {
-      "key": "hudYanosikNudgeY",
-      "label": "HUD Yanosik nudge Y",
-      "type": "number",
-      "unit": "px",
-      "default": 0,
-      "steps": [
-        -2,
-        0,
-        40,
-        100,
-        180,
-        244
-      ]
-    },
-    {
       "key": "speedOverlayNudgeX",
       "label": "Speed overlay X offset",
       "type": "number",
@@ -2098,7 +2262,10 @@
         20,
         40,
         80,
-        120
+        120,
+        480,
+        960,
+        1220
       ]
     },
     {
@@ -2115,7 +2282,8 @@
         0,
         10,
         40,
-        100
+        100,
+        230
       ]
     },
     {
@@ -2131,10 +2299,6 @@
         [
           "turn_card_text",
           "Turn card text offset"
-        ],
-        [
-          "yanosik_bar",
-          "Yanosik alert"
         ],
         [
           "eta_pill",
@@ -2159,10 +2323,6 @@
         [
           "hud_headway",
           "Lead-car headway (HUD)"
-        ],
-        [
-          "hud_yanosik",
-          "Yanosik alert (HUD)"
         ]
       ]
     },

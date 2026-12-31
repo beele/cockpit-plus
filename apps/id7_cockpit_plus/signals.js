@@ -17,8 +17,7 @@ const { DidReader } = require('./kit/dids');
 const { decodeCarUnits, resolveUnits } = require('./units');
 const { NavTracker } = require('./nav_tracker');
 const { MediaTracker } = require('./media_tracker');
-const { YanosikTracker } = require('./yanosik_tracker');
-const { reconcileVisionSettings } = require('./vision_settings');
+const { resolveHudModeState } = require('./vision_settings');
 
 const IPC_STALE_MS = 3000;
 const IPC_DIR_DEFAULT = '/dev/shm/cluster-info';
@@ -171,6 +170,24 @@ const GEARS = { G1: 1, G2: 2, G3: 3, G4: 4, G5: 5, G6: 6, G7: 7, G8: 8, G9: 9, G
 const STAGES = { P: 'P', R: 'R', N: 'N', D: 'D', 1: 'P', 2: 'R', 3: 'N', 4: 'D' };
 const PROGRAMS = { S_MINUS_PROGRAMM: 'S', M_MINUS_PROGRAMM: 'M', 1: 'S', 2: 'M' };
 
+function mdriveProgramOf(raw) {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === 'number') {
+        if (!isFinite(raw) || raw < 0 || raw >= 15) return undefined;
+        if (raw === 1) return 'S';
+        if (raw === 2) return 'M';
+        if (raw === 0) return 'D';
+        return undefined;
+    }
+    const s = String(raw).trim();
+    if (!s) return undefined;
+    const u = s.toUpperCase();
+    if (/NOT|INACTIVE|INVALID|SIGNAL|UNKNOWN|OFF|INIT|NO_|UNGUELTIG|UNAVAIL/.test(u)) return undefined;
+    if (PROGRAMS[s]) return PROGRAMS[s];
+    if (u === 'D_PROGRAMM' || u === 'D_MINUS_PROGRAMM' || u === 'D') return 'D';
+    return undefined;
+}
+
 function gearOf(x) {
     if (typeof x === 'number') {
         if (x >= 3 && x <= 12) return x - 2;
@@ -217,17 +234,69 @@ function driveModeOf(raw) {
     let v = raw;
     if (typeof v === 'string' && /^\d+$/.test(v.trim())) v = Number(v.trim());
     if (typeof v === 'number') {
-        if (v >= 1 && v <= 3) return 'sport';
-        if (v >= 7 && v <= 9) return 'eco';
-        if ((v >= 4 && v <= 6) || v === 10) return 'comfort';
+        // Official BMW 12218 FES ActualValueModeDrivingExperience2:
+        //   1..3: SPORT_DYNAMIC / SPORT_EXPERT / SPORT_INDIVIDUAL
+        //   4..6, 10: COMFORT* / ADAPTIVE
+        //   7..9: ECO_PRO*
+        //   11..14, 27: OFFROAD_ICE/SMOOTH/GRIP/ROUGH / TRACTION_ASSIST (non-sport)
+        //   15..16, 23: PHEV_SPORT_STANDARD / PHEV_SPORT_INDIVIDUAL / PHEV_SPORT_PLUS; 28: extended BOOST (outside 12218)
+        //   17, 19..22, 24: PHEV_HYBRID_STANDARD/COMFORT, PHEV_ELECTRIC_*, PHEV_BATTERYCONTROL, EASE_MODUS
+        //   18: PHEV_HYBRID_ECO
+        if ((v >= 1 && v <= 3) || v === 15 || v === 16 || v === 23 || v === 28) return 'sport';
+        if ((v >= 7 && v <= 9) || v === 18) return 'eco';
+        if ((v >= 4 && v <= 6) || v === 10 || v === 17 || (v >= 19 && v <= 22) || v === 24) return 'comfort';
+        if ((v >= 11 && v <= 14) || v === 27) return 'offroad';
         return null;
     }
     if (typeof v !== 'string') return null;
     const u = v.trim().toUpperCase();
-    if (u.indexOf('SPORT') === 0) return 'sport';
-    if (u.indexOf('ECO') === 0) return 'eco';
-    if (u.indexOf('COMFORT') === 0 || u.indexOf('ADAPTIVE') === 0) return 'comfort';
+    if (!u || /^(INITIALISIERUNG|RESERVIERT|SIGNAL_UNBEFUELLT)/.test(u)) return null;
+    if (/^(OFFROAD|TRACTION_ASSIST)/.test(u)) return 'offroad';
+    if (/^(PHEV_SPORT|SPORT|BOOST|M_?SPORT|M_?TRACK|TRACK|M1|M2|MDM)/.test(u)) return 'sport';
+    if (/^(ECO|PHEV_HYBRID_ECO)/.test(u)) return 'eco';
+    if (/^(COMFORT|ADAPTIVE|PHEV_HYBRID|PHEV_ELECTRIC|PHEV_BATTERYCONTROL|EASE_MODUS|ELECTRIC|HYBRID|ROAD)/.test(u)) return 'comfort';
     return null;
+}
+
+function isMSportBracketDriveMode(raw) {
+    let v = raw;
+    if (typeof v === 'string' && /^\d+$/.test(v.trim())) v = Number(v.trim());
+    if (typeof v === 'number') {
+        // Explicit Sport+ / M Track / extended BOOST FES codes (2=SPORT_EXPERT, 23=PHEV_SPORT_PLUS, 28=extended BOOST outside 12218); never OFFROAD 11..14
+        return v === 2 || v === 23 || v === 28;
+    }
+    if (typeof v !== 'string') return false;
+    const u = v.trim().toUpperCase();
+    if (/^OFFROAD/.test(u)) return false;
+    return /^(SPORT_?EXPERT|SPORT_?PLUS|PHEV_SPORT_PLUS|M_?SPORT|M_?TRACK|TRACK|M1|M2|MDM|BOOST)/.test(u);
+}
+
+// Keep the existing coarse driveMode for HUD and powertrain. Only the cluster
+// uses the actual FES detail. A manual gear or MDrive flag is not a mode change.
+function clusterPauseMode(t, s) {
+    if (!t || !s || s.enabled === false || t.huPowerOff || t.carLocked) return '';
+    if (!(s.clusterPauseInSport || s.clusterPauseSportPlus || s.clusterPauseComfortPlus || s.clusterPauseEcoPro)) return '';
+    const raw = String(t.driveModeRaw == null ? '' : t.driveModeRaw).trim().toUpperCase().replace(/[ -]+/g, '_');
+    if (isComfortPlusDriveMode(raw)) return s.clusterPauseComfortPlus ? 'comfort_plus' : '';
+    if (raw === '7' || raw === 'ECO_PRO' || raw === 'ECOPRO') return s.clusterPauseEcoPro ? 'eco_pro' : '';
+    if (/^(2|23|SPORT_EXPERT|(?:PHEV_)?SPORT_?PLUS|SPORT\+)$/.test(raw)) {
+        // 'Pause in Sport' has always covered Sport+ too
+        return (s.clusterPauseInSport || s.clusterPauseSportPlus) ? 'sport_plus' : '';
+    }
+    return t.driveMode === 'sport' && s.clusterPauseInSport ? 'sport' : '';
+}
+
+function isComfortPlusDriveMode(raw) {
+    let v = raw;
+    if (typeof v === 'string' && /^\d+$/.test(v.trim())) v = Number(v.trim());
+    if (typeof v === 'number') {
+        // Official BMW 12218 FES ActualValueModeDrivingExperience2:
+        //   4 = COMFORT, 5 = COMFORT_PLUS (strictly distinct), 6 = COMFORT_INDIVIDUAL, 10 = ADAPTIVE
+        return v === 5;
+    }
+    if (typeof v !== 'string') return false;
+    const u = v.trim().toUpperCase();
+    return u === 'COMFORT_PLUS' || u === 'COMFORT+';
 }
 
 function pad2(n) {
@@ -969,12 +1038,12 @@ function resolveEvUnitKind(unitVal, isResetLogic) {
     if (typeof unitVal === 'string') {
         const u = unitVal.trim().toUpperCase();
         if (!u || /UNGUELTIG|UNBEFUELLT|INVALID|DEFAULT/.test(u)) return null;
-        if (/KWH_?_?(?:PER_?)?100MI/.test(u)) return 'kwh_100mi';
-        if (/WH_?_?(?:S_?_?)?MI/.test(u)) return 'wh_mi';
-        if (/WH_?_?(?:S_?_?)?KM|^WH$/.test(u)) return 'wh_km';
-        if (/MI_?_?(?:S_?_?)?KWH|^MI$/.test(u)) return 'mi_kwh';
-        if (/KM_?_?(?:S_?_?)?KWH|^KM$/.test(u)) return 'km_kwh';
-        if (/KWH_?_?(?:S_?_?)?100KM|^KWH$/.test(u)) return 'kwh_100km';
+        if (/KWH_?_?(?:PER_?)?100M[IL]/.test(u)) return 'kwh_100mi';
+        if (/WH_?_?(?:S_?_?|PER_?)?MI/.test(u)) return 'wh_mi';
+        if (/WH_?_?(?:S_?_?|PER_?)?KM|^WH$/.test(u)) return 'wh_km';
+        if (/MI_?_?(?:S_?_?|PER_?)?KWH|^MI$/.test(u)) return 'mi_kwh';
+        if (/KM_?_?(?:S_?_?|PER_?)?KWH|^KM$/.test(u)) return 'km_kwh';
+        if (/KWH_?_?(?:S_?_?|PER_?)?100KM|^KWH$/.test(u)) return 'kwh_100km';
         return null;
     }
     if (typeof unitVal === 'number' && isFinite(unitVal)) {
@@ -997,10 +1066,18 @@ function resolveEvUnitKind(unitVal, isResetLogic) {
  * Decode BMW onboard-computer electric consumption into canonical km/kWh.
  * Supports KombiIF (with CommaPositionValueBC) and ResetLogic / ResetLogic3 units.
  */
+function isValidU12(v) {
+    return typeof v === 'number' && isFinite(v) && v >= 0 && v < 4090;
+}
+
+function isValidU16(v) {
+    return typeof v === 'number' && isFinite(v) && v >= 0 && v < 65530;
+}
+
 function bcEvToKmPerKwh(rawInt, unitVal, commaPos, isResetLogic, fallbackEvUnit) {
     if (typeof rawInt !== 'number' || !isFinite(rawInt) || rawInt <= 0) return null;
-    if (rawInt === 4095 || rawInt === 65535 || rawInt >= 0xFFFFFFF0) return null;
-    if (rawInt >= 65530 && rawInt <= 65535) return null;
+    if ((rawInt >= 4090 && rawInt <= 4095) || (rawInt >= 65530 && rawInt <= 65535) || rawInt >= 0xFFFFFFF0) return null;
+    if (!isResetLogic && (commaPos === 3 || commaPos === 'SIGNAL_UNBEFUELLT')) return null;
 
     const kind = resolveEvUnitKind(unitVal, Boolean(isResetLogic)) || fallbackEvUnit || 'kwh_100km';
     let div = 10;
@@ -1009,12 +1086,7 @@ function bcEvToKmPerKwh(rawInt, unitVal, commaPos, isResetLogic, fallbackEvUnit)
     else if (commaPos === 2 || commaPos === 'KOMMAPOS_AUF_POS_2') div = 100;
     else if (kind === 'wh_km' || kind === 'wh_mi') div = 1;
 
-    let val = rawInt / div;
-    if (commaPos === undefined || commaPos === null || commaPos === 3 || commaPos === 'SIGNAL_UNBEFUELLT') {
-        if (kind === 'mi_kwh' && val > 15 && val <= 150) val /= 10;
-        else if (kind === 'km_kwh' && val > 24 && val <= 240) val /= 10;
-        else if ((kind === 'kwh_100km' || kind === 'kwh_100mi') && val > 120 && val <= 1200) val /= 10;
-    }
+    const val = rawInt / div;
     if (!(val > 0)) return null;
 
     let kmPerKwh = null;
@@ -1099,8 +1171,10 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
                 ? entry.consumptionCombustionAverageDigit : entry.consumptionAverage;
             const rawEv = entry.consumptionElectricAverageDigit !== undefined
                 ? entry.consumptionElectricAverageDigit : entry.consumptionElectricAverage;
-            const fuelValid = typeof rawFuel === 'number' && isFinite(rawFuel) && rawFuel > 0 && rawFuel !== 4095 && rawFuel < 65530;
-            const avgFuelL100 = fuelValid ? bcToL100(rawFuel * 0.1, fuelUnit) : null;
+            const fuelValid = typeof rawFuel === 'number' && isFinite(rawFuel) && rawFuel > 0 &&
+                !(rawFuel >= 4090 && rawFuel <= 4095) && rawFuel < 65530;
+            const rawL100 = fuelValid ? bcToL100(rawFuel * 0.1, fuelUnit) : null;
+            const avgFuelL100 = (rawL100 !== null && rawL100 <= 99.9) ? rawL100 : null;
             const avgEvKmPerKwh = bcEvToKmPerKwh(rawEv, evUnitRaw, null, true, fbEvKind);
             return { entry, meta, rawFuel, rawEv, avgFuelL100, avgEvKmPerKwh };
         };
@@ -1162,12 +1236,17 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
 
         if (extMeta) {
             picked = findByCode(extMeta.code);
-            labelMeta = (picked && picked.meta) || extMeta;
-            selSrc = 'ch3';
+            if (picked) {
+                labelMeta = picked.meta || extMeta;
+                selSrc = 'ch3';
+            } else {
+                labelMeta = null;
+                selSrc = 'ch3_missing';
+            }
         } else if (rlMeta) {
             const rlCand = findByCode(rlMeta.code);
             const rlErr = rlCand ? bcRelErr(rlCand) : null;
-            if (rlCand && (rlErr === null || rlErr <= 0.07)) {
+            if (rlCand && (entries.length === 1 || rlErr === null || rlErr <= 0.07)) {
                 picked = rlCand;
                 labelMeta = rlCand.meta || rlMeta;
                 selSrc = 'rl';
@@ -1196,37 +1275,46 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
             }
         }
 
-        const entry = picked ? picked.entry : entries[0].entry;
+        const entry = picked ? picked.entry : null;
         const pAvgFuel = picked ? picked.avgFuelL100 : null;
         const pAvgEv = picked ? picked.avgEvKmPerKwh : null;
         const rawFuel = picked ? picked.rawFuel : undefined;
         const rawEv = picked ? picked.rawEv : undefined;
 
         let edriveDistKm = null;
-        if (typeof entry.counterDistanceEDrive === 'number' && isFinite(entry.counterDistanceEDrive) &&
-            entry.counterDistanceEDrive >= 0 && entry.counterDistanceEDrive < 0xFFFFFFF0) {
+        if (labelMeta && entry && typeof entry.counterDistanceEDrive === 'number' && isFinite(entry.counterDistanceEDrive) &&
+            entry.counterDistanceEDrive >= 0 && entry.counterDistanceEDrive < 0xFFFFF0 &&
+            !(entry.counterDistanceEDrive >= 65530 && entry.counterDistanceEDrive <= 65535)) {
             edriveDistKm = scaleDist(entry.counterDistanceEDrive);
         }
         let tripDistKm = null;
-        if (typeof entry.counterDistance === 'number' && isFinite(entry.counterDistance) &&
-            entry.counterDistance >= 0 && entry.counterDistance < 0xFFFFFFF0) {
+        const isFactoryOpt = Boolean(labelMeta && labelMeta.id === 'factory');
+        const distIsU16Sentinel = Boolean(entry && !isFactoryOpt && entry.counterDistance >= 65530 && entry.counterDistance <= 65535);
+        if (labelMeta && entry && typeof entry.counterDistance === 'number' && isFinite(entry.counterDistance) &&
+            entry.counterDistance >= 0 && entry.counterDistance < 0xFFFFF0 && !distIsU16Sentinel) {
             tripDistKm = scaleDist(entry.counterDistance);
         }
+        if (tripDistKm !== null && edriveDistKm !== null && edriveDistKm > tripDistKm + 0.5) {
+            edriveDistKm = null;
+        }
         let coastingDistKm = null;
-        if (typeof entry.counterDistanceCoasting === 'number' && isFinite(entry.counterDistanceCoasting) &&
-            entry.counterDistanceCoasting >= 0 && entry.counterDistanceCoasting < 0xFFFFFFF0) {
+        if (labelMeta && entry && typeof entry.counterDistanceCoasting === 'number' && isFinite(entry.counterDistanceCoasting) &&
+            entry.counterDistanceCoasting >= 0 && entry.counterDistanceCoasting < 0xFFFFF0 &&
+            !(entry.counterDistanceCoasting >= 65530 && entry.counterDistanceCoasting <= 65535)) {
             coastingDistKm = scaleDist(entry.counterDistanceCoasting);
         }
         let avgSpeedKmh = null;
-        if (typeof entry.speedAverage === 'number' && isFinite(entry.speedAverage) &&
-            entry.speedAverage > 0 && entry.speedAverage < 65530) {
-            avgSpeedKmh = scaleDist(entry.speedAverage);
+        if (labelMeta && entry && typeof entry.speedAverage === 'number' && isFinite(entry.speedAverage) &&
+            entry.speedAverage > 0 && !(entry.speedAverage >= 4090 && entry.speedAverage <= 4095) &&
+            entry.speedAverage < 65530) {
+            const spdCand = scaleDist(entry.speedAverage);
+            if (spdCand <= 350) avgSpeedKmh = spdCand;
         }
         let tripMinutes = null;
-        const durObj = (entry.drivingTime && typeof entry.drivingTime === 'object')
+        const durObj = entry && ((entry.drivingTime && typeof entry.drivingTime === 'object')
             ? entry.drivingTime
-            : ((entry.rideDuration && typeof entry.rideDuration === 'object') ? entry.rideDuration : null);
-        if (durObj) {
+            : ((entry.rideDuration && typeof entry.rideDuration === 'object') ? entry.rideDuration : null));
+        if (labelMeta && durObj) {
             const dh = durObj.hour !== undefined ? durObj.hour : durObj.hours;
             const dm = durObj.minute !== undefined ? durObj.minute : durObj.minutes;
             if (typeof dh === 'number' && typeof dm === 'number' && isFinite(dh) && isFinite(dm) && dh < 250 && dm < 60 && (dh > 0 || dm > 0)) {
@@ -1243,8 +1331,8 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
         const longtermDistKm = ltRaw !== null ? scaleDist(ltRaw) : null;
         const longtermDistUnscaledKm = ltRaw !== null ? (ltRaw * (isMiles ? 1.609344 : 1)) : null;
         return {
-            resetOption: labelMeta ? labelMeta.id : null,
-            resetLabel: labelMeta ? labelMeta.label : '',
+            resetOption: labelMeta ? labelMeta.id : (extMeta ? extMeta.id : null),
+            resetLabel: labelMeta ? labelMeta.label : (extMeta ? extMeta.label : ''),
             selectionConfirmed: Boolean(labelMeta),
             selectionSource: selSrc,
             avgFuelL100: labelMeta ? pAvgFuel : null,
@@ -1271,13 +1359,15 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
             ? v.combustionUnit : fbFuelEnum;
         const rawF = v.consumptionCombustionCurrentDigit;
         const rawE = v.consumptionElectricCurrentDigit;
-        const fuelOk = typeof rawF === 'number' && isFinite(rawF) && rawF > 0 && rawF !== 4095 && rawF < 65530;
+        const fuelOk = typeof rawF === 'number' && isFinite(rawF) && rawF > 0 &&
+            !(rawF >= 4090 && rawF <= 4095) && rawF < 65530;
+        const fbL100 = fuelOk ? bcToL100(rawF * 0.1, fUnit) : null;
         return {
             resetOption: null,
             resetLabel: '',
             selectionConfirmed: false,
             selectionSource: 'avg_only',
-            avgFuelL100: fuelOk ? bcToL100(rawF * 0.1, fUnit) : null,
+            avgFuelL100: (fbL100 !== null && fbL100 <= 99.9) ? fbL100 : null,
             avgEvKmPerKwh: bcEvToKmPerKwh(rawE, v.electricUnit, null, true, fbEvKind),
             edriveDistKm: null,
             tripDistKm: null,
@@ -1895,25 +1985,98 @@ class DemoGenerator {
 
 function decodeCallState(v) {
     if (v === undefined || v === null) return null;
+    if (v === false) return 0;
+    if (Array.isArray(v)) {
+        if (v.length === 0) return 0;
+        const prio = { 2: 4, 1: 3, 3: 2, 4: 1 };
+        let best = 0;
+        let sawZero = false;
+        for (let i = 0; i < v.length; i++) {
+            const st = decodeCallState(v[i]);
+            if (st === 0) sawZero = true;
+            else if (st !== null && st > 0 && (!best || (prio[st] || 0) > (prio[best] || 0))) best = st;
+        }
+        return best > 0 ? best : (sawZero ? 0 : null);
+    }
     if (typeof v === 'object') {
         const inner = v.aggregatedCallState !== undefined ? v.aggregatedCallState
             : (v.callState !== undefined ? v.callState
                 : (v.value !== undefined ? v.value : v.state));
         if (inner !== undefined && inner !== v) return decodeCallState(inner);
-        return null;
+        return Object.keys(v).length === 0 ? 0 : null;
     }
     if (typeof v === 'number' && isFinite(v)) {
         const n = Math.round(v);
-        return (n >= 0 && n <= 4) ? n : null;
+        if (n === 0 || n >= 5) return 0;
+        return (n >= 1 && n <= 4) ? n : null;
     }
     const s = String(v).trim().toUpperCase();
     if (!s) return null;
-    if (/^[0-4]$/.test(s)) return Number(s);
-    if (s.indexOf('DISCONNECT') !== -1 || s === 'IDLE' || s === 'NONE' || s === 'NO_CALL') return 0;
+    if (/^\d+$/.test(s)) {
+        const n = Number(s);
+        if (n === 0 || n >= 5) return 0;
+        return (n >= 1 && n <= 4) ? n : null;
+    }
+    // Check idle / ended / negative forms BEFORE 'ACTIVE' or 'CONNECT' so NO_ACTIVE_CALL / INACTIVE / NOT_CONNECTED never stick!
+    if (/(NO_?CALL|NO_?ACTIVE|INACTIVE|NOT_?ACTIVE|NOT_?CONNECT|DISCONNECT|IDLE|NONE|ENDED|TERMINAT|RELEASED|FINISHED|CLEARED|HANGUP|HUNG_?UP|^OFF$|_OFF$|EMPTY|UNKNOWN|INVALID|UNAVAIL)/.test(s)) {
+        return 0;
+    }
     if (s.indexOf('INCOMING') !== -1 || s.indexOf('RING') !== -1 || s.indexOf('ALERT') !== -1) return 1;
-    if (s.indexOf('ACTIVE') !== -1 || s.indexOf('CONNECT') !== -1 || s.indexOf('TALK') !== -1) return 2;
     if (s.indexOf('DIAL') !== -1 || s.indexOf('OUTGOING') !== -1 || s.indexOf('CALLING') !== -1) return 3;
     if (s.indexOf('HELD') !== -1 || s.indexOf('HOLD') !== -1) return 4;
+    if (s.indexOf('ACTIVE') !== -1 || s.indexOf('CONNECT') !== -1 || s.indexOf('TALK') !== -1 || s.indexOf('ESTABLISH') !== -1 || s.indexOf('CONVERSATION') !== -1) return 2;
+    return null;
+}
+
+const HU_POWER_ON_NUMS = [60, 80, 90, 92, 99, 100];
+const HU_POWER_SLEEP_NUMS = [0, 7, 9, 34, 47];
+const HU_POWER_OFF_NUMS = [0, 7, 8, 9, 15, 34, 47, 50, 70];
+
+function decodeHuPowerState(v) {
+    if (v === undefined || v === null) return null;
+    const raw = (typeof v === 'object')
+        ? (v.powerStateDetailed !== undefined ? v.powerStateDetailed : v.value)
+        : v;
+    if (typeof raw === 'number' && isFinite(raw)) {
+        if (raw === 255) return null;
+        if (HU_POWER_ON_NUMS.indexOf(raw) >= 0) return { off: false, sleeping: false };
+        if (HU_POWER_SLEEP_NUMS.indexOf(raw) >= 0) return { off: true, sleeping: true };
+        if (raw === 50) return { off: true, sleeping: false };
+        return null;
+    }
+    const s = String(raw || '').trim().toUpperCase();
+    if (!s) return null;
+    if (/ICONIC_EXPERIENCE|FOND_LOCK|WELCOME_SCREEN|GOODBYE_SCREEN|USER_ON/.test(s)) return { off: false, sleeping: false };
+    if (/COMMUNICATION_MODE_USER_OFF/.test(s)) return { off: true, sleeping: false };
+    if (/USER_OFF|SLEEP_MODE|SLEEPDELAY|POWERDOWN|SHUTDOWN|TEMPSHUTDOWN|FLASH_MODE|RESET_MODE|FETRAWE/.test(s)) return { off: true, sleeping: true };
+    return null;
+}
+
+function decodeHuPowerOff(v) {
+    const st = decodeHuPowerState(v);
+    return st ? st.off : null;
+}
+
+function decodeVehicleLocked(v, prevLocked, rpmNow) {
+    if (!v || typeof v !== 'object') return null;
+    const rawCond = v.statusConditionVehicle;
+    if (typeof rawCond === 'number' && isFinite(rawCond)) {
+        if (rawCond >= 1 && rawCond <= 3) return true;
+        if (rawCond >= 5 && rawCond <= 12) return false;
+        if (rawCond === 15) return Boolean(prevLocked || (typeof rpmNow === 'number' && rpmNow < 250));
+    } else if (typeof rawCond === 'string' && rawCond.trim()) {
+        const u = rawCond.trim().toUpperCase();
+        if (u === 'SIGNAL_UNBEFUELLT') return Boolean(prevLocked || (typeof rpmNow === 'number' && rpmNow < 250));
+        if (/FAHREN|FAHRBEREITSCHAFT|PRUEFEN|PAD_ON|^WOHNEN$/.test(u)) return false;
+        if (/PARK|STANDFUNKTION|KEINE_KOMMUNIKATION|SLEEP|STANDBY|WOHNEN_AUS|PAD_OFF/.test(u)) return true;
+    }
+    const p = v.controlBasePartialNetworks;
+    if (p === 0) return true;
+    if (typeof p === 'string' && p.trim()) {
+        const pu = p.trim().toUpperCase();
+        if (pu === 'KEINE_KOMMUNIKATION' || /^KOM_PARK|^KOM_STANDFUNKTION/.test(pu)) return true;
+        if (/^KOM_FAHREN|^KOM_WOHNEN|^KOM_PRUEFEN/.test(pu)) return false;
+    }
     return null;
 }
 
@@ -2067,13 +2230,6 @@ class SignalHub {
         this.guess = new GearGuess();
         this.fastKw = new FastKw();
         this.navTracker = new NavTracker(this.opts);
-        // Yanosik Alert_State_File sits next to waze-on-cluster's status.json (yanosik_alert.json);
-        // YANOSIK_ALERT_PATH or opts.yanosikAlertPath override it. Language comes from ./kit/i18n.
-        this.yanosikTracker = new YanosikTracker({
-            alertPath: this.opts.yanosikAlertPath,
-            wazeStatusPath: this.navTracker.wazeStatusPath,
-            log: this.log,
-        });
         this.mediaTracker = new MediaTracker();
         this.leadTracker = new LeadVehicleTracker();
         this.regenTracker = new RegenTracker();
@@ -2081,6 +2237,10 @@ class SignalHub {
         this.onCallStateChange = null;
         this.callState = 0;
         this.callStateChangedAt = 0;
+        this._callSub = null;
+        this._callPollTimer = null;
+        this._callPollNulls = 0;
+        this._callPollErrs = 0;
         this.callEndedAt = 0;
         this.live = { tpms: {}, brakeRestVal: null, rawBraking: null };
         this._tripDistanceEstimate = null;
@@ -2154,17 +2314,24 @@ class SignalHub {
                 const val = sc('rpm', v && v.actualValueRPMEngineCrankshaft);
                 if (val !== null) {
                     this.live.rpm = val;
+                    this.live.rpmValid = true;
+                    this.live.engineStateValid = true;
+                    this.live.rpmSource = 'cds';
+                    this.live.rpmUpdatedMs = Date.now();
                     markReal();
                     const g = this.guess.feed(val, this.live.speedKmh);
                     if (g !== null) this.live.guessedGear = g;
                     else if ((this.live.speedKmh || 0) < 3) this.live.guessedGear = undefined;
+                } else {
+                    this.live.rpmValid = false;
+                    this.live.engineStateValid = false;
                 }
             },
             statusEngineTemperature: (v) => {
                 const cool = sc('temp', v && v.temperatureEngineDrive);
                 const oil = sc('temp', v && v.temperatureEngineOilDrive);
                 if (cool !== null) { this.live.coolantTempC = cool; markReal(); }
-                if (oil !== null) { this.live.oilTempC = oil; markReal(); }
+                if (oil !== null) { this.live.oilTempC = oil; this.live.oilTempSource = 'cds'; markReal(); }
             },
             statusBattery2: (v) => {
                 if (v && typeof v === 'object' && typeof v.conditionBatteryChargingCondition === 'number') {
@@ -2173,6 +2340,7 @@ class SignalHub {
                 const s12 = decodeStatusBattery2(v);
                 if (s12 !== null) {
                     this.live.soc12 = s12;
+                    this.live.soc12AtMs = Date.now();
                     markReal();
                 }
             },
@@ -2232,12 +2400,22 @@ class SignalHub {
                 if (!v || typeof v !== 'object') return;
                 if (typeof v.injectionVolumeFuelEngine === 'number' && isFinite(v.injectionVolumeFuelEngine) &&
                     v.injectionVolumeFuelEngine >= 0 && v.injectionVolumeFuelEngine < 65535) {
+                    if (this._lastInjRaw !== undefined && v.injectionVolumeFuelEngine !== this._lastInjRaw) {
+                        const dInj = v.injectionVolumeFuelEngine >= this._lastInjRaw
+                            ? (v.injectionVolumeFuelEngine - this._lastInjRaw)
+                            : ((v.injectionVolumeFuelEngine - this._lastInjRaw + 65536) % 65536);
+                        if (dInj > 0 && dInj < 40000) this.live.injDeltaActive = true;
+                    }
+                    this._lastInjRaw = v.injectionVolumeFuelEngine;
                     this.live.injVolumeRaw = v.injectionVolumeFuelEngine;
                     this.live.injVolumeT = Date.now();
                     markReal();
                 }
                 const oil2 = sc('temp', v.oilTemperature);
-                if (oil2 !== null && this.live.oilTempC === undefined) this.live.oilTempC = oil2;
+                if (oil2 !== null && this.live.oilTempC === undefined) {
+                    this.live.oilTempC = oil2;
+                    this.live.oilTempSource = 'cds_inj';
+                }
             },
         });
 
@@ -2264,8 +2442,9 @@ class SignalHub {
         watch('de.bmw.infotainment.misc.MDrive', {
             dataDisplayGearbox: (v) => {
                 if (!v || typeof v !== 'object') return;
-                const p = PROGRAMS[v.displayProgramGearbox];
-                this.live.mdriveProgram = p || 'D';
+                const p = mdriveProgramOf(v.displayProgramGearbox);
+                if (!p) return;
+                this.live.mdriveProgram = p;
                 this.live.mdriveActive = true;
                 markReal();
             },
@@ -2273,8 +2452,18 @@ class SignalHub {
 
         watch('de.bmw.infotainment.drivingexcitement.FES', {
             statusFESVehicleDynamicSwitchHMI: (v) => {
-                const m = driveModeOf(v && v.actualValueModeDrivingExperience);
-                if (m) { this.live.driveMode = m; markReal(); }
+                const rawMode = v && v.actualValueModeDrivingExperience;
+                const m = driveModeOf(rawMode);
+                if (m) {
+                    const modeChanged = this.live.driveModeRaw !== rawMode;
+                    this.live.driveMode = m;
+                    this.live.driveModeRaw = rawMode;
+                    this.live.mSportBracketActive = isMSportBracketDriveMode(rawMode);
+                    markReal();
+                    if (modeChanged && typeof this.onDriveModeChange === 'function') {
+                        this.onDriveModeChange(this.live);
+                    }
+                }
             },
             statusSwitchDriveDynamicSport2: (v) => {
                 const b = sc('boost', v && v.displayBoostPressure);
@@ -2364,24 +2553,43 @@ class SignalHub {
             },
         });
 
+        const revokePowertrainValidityOnSleep = () => {
+            this.live.rpmValid = false;
+            this.live.engineStateValid = false;
+            this.live.injDeltaActive = false;
+            delete this.live.gear;
+        };
         const onVehicleCondition = (v) => {
-            const rawCond = v && v.statusConditionVehicle;
-            if (typeof rawCond === 'number') {
-                const locked = rawCond <= 3;
-                const wasLocked = Boolean(this.live.carLocked);
-                this.live.carLocked = locked;
-                if (wasLocked && !locked) this.wakeUds();
-            } else if (typeof rawCond === 'string') {
-                const u = rawCond.toUpperCase();
-                const locked = /PARK|SLEEP|STANDBY|WOHNEN_AUS|PAD_OFF/.test(u) && !/FAHREN|DRIV|PAD_ON/.test(u);
-                const wasLocked = Boolean(this.live.carLocked);
-                this.live.carLocked = locked;
-                if (wasLocked && !locked) this.wakeUds();
+            const locked = decodeVehicleLocked(v, this.live.carLocked, this.live.rpm || 0);
+            if (locked === null) return;
+            const wasLocked = Boolean(this.live.carLocked);
+            this.live.carLocked = locked;
+            if (!wasLocked && locked) revokePowertrainValidityOnSleep();
+            if (wasLocked && !locked && !this.live.huPowerOff) {
+                this.wakeUds();
+                if (typeof this._onWakeCallSync === 'function') this._onWakeCallSync();
             }
         };
         watch('de.bmw.infrastructure.VehicleCondition', {
             VehicleCondition: onVehicleCondition,
             vehicleConditionNoCrc: onVehicleCondition,
+        });
+
+        watchInst('de.bmw.infotainment.lifecycle.lifecycle.Lifecycle', 'Front', {
+            powerStateDetailed: (v) => {
+                const st = decodeHuPowerState(v);
+                if (!st) return;
+                // Explicit sleep stops app-layer polling immediately; plain screen-off (50) while driving/ignition active does not.
+                const ignitionActive = (this.live.rpm || 0) >= 250 || (this.live.speedKmh || 0) > 1.5 || (this.live.carLocked === false && !st.sleeping);
+                const off = st.sleeping ? true : (st.off && !ignitionActive);
+                const wasOff = Boolean(this.live.huPowerOff);
+                this.live.huPowerOff = off;
+                if (!wasOff && off) revokePowertrainValidityOnSleep();
+                if (wasOff && !off && !this.live.carLocked) {
+                    this.wakeUds();
+                    if (typeof this._onWakeCallSync === 'function') this._onWakeCallSync();
+                }
+            },
         });
 
         watch('de.bmw.infrastructure.analytics.BasicDataSet', {
@@ -2530,14 +2738,17 @@ class SignalHub {
 
         watch('de.bmw.infotainment.KombiIF', {
             statusRangeTankStatus: (v) => {
-                if (v && typeof v.range === 'number' && v.range < 4095) this.live.frangeKm = v.range;
+                if (v && isValidU12(v.range)) {
+                    this.live.frangeKm = v.range;
+                    this.live.frangeSource = 'combined_or_generic';
+                }
                 if (v && typeof v.mileageKilometre === 'number' && v.mileageKilometre < 16777215) {
                     this.live.odoKm = v.mileageKilometre;
                 }
             },
             displayRangeElectricVehicle: (v) => {
                 const rawEr = v && typeof v === 'object' ? v.displayRangeElectricVehicle : v;
-                if (typeof rawEr === 'number' && isFinite(rawEr) && rawEr >= 0 && rawEr < 4095) {
+                if (isValidU12(rawEr)) {
                     const inMiles = this.resolvedUnits().distUnit === 'mi';
                     this.live.erangeKm = inMiles ? rawEr * 1.609344 : rawEr;
                     markReal();
@@ -2546,20 +2757,26 @@ class SignalHub {
             statusBordcomputerAverage: (v) => {
                 if (!v || typeof v !== 'object') return;
                 this.carUnitsRaw.bc = v;
-                const rawAvg = (typeof v.consumptionAverage1BC1 === 'number' && v.consumptionAverage1BC1 > 0 && v.consumptionAverage1BC1 < 4095)
-                    ? v.consumptionAverage1BC1
-                    : ((typeof v.consumptionAverage2BC2 === 'number' && v.consumptionAverage2BC2 > 0 && v.consumptionAverage2BC2 < 4095)
-                        ? v.consumptionAverage2BC2 : null);
+                const c1 = v.consumptionAverage1BC1;
+                const c2 = v.consumptionAverage2BC2;
+                const rawAvg = (isValidU12(c1) && c1 > 0)
+                    ? c1
+                    : ((isValidU12(c2) && c2 > 0) ? c2 : null);
                 if (rawAvg !== null) {
                     const l100 = bcToL100(rawAvg * 0.1, v.statusUnitOfMeasurementConsumptionBC);
-                    if (l100 !== null) {
+                    if (l100 !== null && l100 <= 99.9) {
                         this.live.bcFuelLPer100km = l100;
                         if (typeof this._reapplyResetLogic === 'function') this._reapplyResetLogic();
                     }
+                } else if ((typeof c1 === 'number' && c1 >= 4090) || (typeof c2 === 'number' && c2 >= 4090)) {
+                    delete this.live.bcFuelLPer100km;
                 }
-                if (typeof v.speedAverage1BC1 === 'number' && v.speedAverage1BC1 < 4095) {
+                if (isValidU12(v.speedAverage1BC1)) {
                     const isMph = /MPH/i.test(String(v.statusUnitOfMeasurementSpeedBC || ''));
-                    this.live.bcAvgSpeedKmh = (v.speedAverage1BC1 * 0.1) * (isMph ? 1.609344 : 1);
+                    const spdKmh = (v.speedAverage1BC1 * 0.1) * (isMph ? 1.609344 : 1);
+                    if (spdKmh <= 350) this.live.bcAvgSpeedKmh = spdKmh;
+                } else if (typeof v.speedAverage1BC1 === 'number' && v.speedAverage1BC1 >= 4090) {
+                    delete this.live.bcAvgSpeedKmh;
                 }
             },
             statusBordcomputerTravelData: (v) => {
@@ -2567,15 +2784,17 @@ class SignalHub {
                 // KombiIF.statusBordcomputerTravelData.wayPassed is always in km (never display miles).
                 // Note: wayPassed is uint16 (max 65535; 65533..65535 are sentinels), so distances
                 // > 65535 km (such as EX FACTORY) wrap mod 65536 and are unwrapped in resolveTripDistKm().
-                if (typeof v.wayPassed === 'number' && isFinite(v.wayPassed) && v.wayPassed >= 0) {
+                if (typeof v.wayPassed === 'number' && isFinite(v.wayPassed) && v.wayPassed >= 0 && v.wayPassed <= 65535) {
                     this.live.kombiWayPassedRaw = v.wayPassed;
                     const wayPassed = v.wayPassed >= 65533 ? 0 : v.wayPassed;
                     this.live.rawWayPassed = wayPassed;
                     this.live.tripDistKm = wayPassed;
                 }
-                if (typeof v.rideDurationHours === 'number' && v.rideDurationHours < 4095 &&
-                    typeof v.rideDurationMinutes === 'number' && v.rideDurationMinutes < 60) {
+                if (isValidU12(v.rideDurationHours) && v.rideDurationHours < 2500 &&
+                    typeof v.rideDurationMinutes === 'number' && v.rideDurationMinutes >= 0 && v.rideDurationMinutes < 60) {
                     this.live.tripMinutes = v.rideDurationHours * 60 + v.rideDurationMinutes;
+                } else if (typeof v.rideDurationHours === 'number' && v.rideDurationHours >= 4090) {
+                    delete this.live.tripMinutes;
                 }
                 if (this.live._lastResetLogicRaw) {
                     const rm = decodeResetLogicTripMode(this.live._lastResetLogicRaw, this.live);
@@ -2584,35 +2803,89 @@ class SignalHub {
             },
             statusBordcomputerElectricData: (v) => {
                 if (!v || typeof v !== 'object') return;
-                if (typeof v.consumptionAverageElectricBC1 === 'number' && v.consumptionAverageElectricBC1 < 4095) {
-                    this.live.bcEvRaw = v.consumptionAverageElectricBC1;
+                const ts = Date.now();
+                const rawEv = v.consumptionAverageElectricBC1;
+                if (isValidU12(rawEv) && rawEv > 0) {
+                    this.live.bcEvRaw = rawEv;
                     const kmKwh = bcEvToKmPerKwh(
-                        v.consumptionAverageElectricBC1,
+                        rawEv,
                         v.statusUnitOfMeasurementConsumptionElectricBC,
                         v.commaPositionValueBC,
                         false,
                         this.resolvedUnits().evEffUnit
                     );
                     if (kmKwh !== null) {
-                        this.live.bcEvKmPerKwh = kmKwh;
-                        if (typeof this._reapplyResetLogic === 'function') this._reapplyResetLogic();
+                        this._bcEvSeq = (this._bcEvSeq || 0) + 1;
+                        this._bcEvSrcA = {
+                            val: kmKwh,
+                            raw: rawEv,
+                            unit: v.statusUnitOfMeasurementConsumptionElectricBC,
+                            comma: v.commaPositionValueBC,
+                            period: this.live.bcResetOption || null,
+                            seq: this._bcEvSeq,
+                            src: 'SrcA',
+                            atMs: ts,
+                        };
+                        this._syncBcEvLive(ts);
+                    } else {
+                        this._bcEvSrcA = {
+                            val: null,
+                            raw: rawEv,
+                            unit: v.statusUnitOfMeasurementConsumptionElectricBC,
+                            comma: v.commaPositionValueBC,
+                            period: this.live.bcResetOption || null,
+                            seq: 0,
+                            src: 'SrcA',
+                            atMs: ts,
+                        };
+                        this._syncBcEvLive(ts);
                     }
+                } else if (typeof rawEv === 'number' && (rawEv >= 4090 || rawEv === 0)) {
+                    this._bcEvSrcA = { val: null, raw: rawEv, period: this.live.bcResetOption || null, seq: 0, src: 'SrcA', atMs: ts };
+                    this._syncBcEvLive(ts);
                 }
             },
             statusConsumptionAverageElectricVehicle: (v) => {
                 if (!v || typeof v !== 'object') return;
-                if (typeof v.consumptionAverageElectricVehicleBC1 === 'number' && v.consumptionAverageElectricVehicleBC1 < 4095) {
+                const ts = Date.now();
+                const rawEv = v.consumptionAverageElectricVehicleBC1;
+                if (isValidU12(rawEv) && rawEv > 0) {
                     const kmKwh = bcEvToKmPerKwh(
-                        v.consumptionAverageElectricVehicleBC1,
+                        rawEv,
                         v.unitOfMeasurementConsumptionElectricVehicleBC,
                         null,
                         false,
                         this.resolvedUnits().evEffUnit
                     );
                     if (kmKwh !== null) {
-                        this.live.bcEvKmPerKwh = kmKwh;
-                        if (typeof this._reapplyResetLogic === 'function') this._reapplyResetLogic();
+                        this._bcEvSeq = (this._bcEvSeq || 0) + 1;
+                        this._bcEvSrcB = {
+                            val: kmKwh,
+                            raw: rawEv,
+                            unit: v.unitOfMeasurementConsumptionElectricVehicleBC,
+                            comma: null,
+                            period: this.live.bcResetOption || null,
+                            seq: this._bcEvSeq,
+                            src: 'SrcB',
+                            atMs: ts,
+                        };
+                        this._syncBcEvLive(ts);
+                    } else {
+                        this._bcEvSrcB = {
+                            val: null,
+                            raw: rawEv,
+                            unit: v.unitOfMeasurementConsumptionElectricVehicleBC,
+                            comma: null,
+                            period: this.live.bcResetOption || null,
+                            seq: 0,
+                            src: 'SrcB',
+                            atMs: ts,
+                        };
+                        this._syncBcEvLive(ts);
                     }
+                } else if (typeof rawEv === 'number' && (rawEv >= 4090 || rawEv === 0)) {
+                    this._bcEvSrcB = { val: null, raw: rawEv, period: this.live.bcResetOption || null, seq: 0, src: 'SrcB', atMs: ts };
+                    this._syncBcEvLive(ts);
                 }
             },
             statusKombiSelection: (v) => {
@@ -2654,25 +2927,118 @@ class SignalHub {
             },
         });
 
-        watch('de.bmw.infotainment.connectivity.telephony.ConnectivityAggregator', {
-            aggregatedCallState: (v) => {
-                const st = decodeCallState(v);
-                if (st === null) return;
-                const prev = this.callState;
-                if (st === prev) return;
-                const now = Date.now();
-                this.callState = st;
-                this.callStateChangedAt = now;
-                if (st === 0 && prev > 0) {
-                    this.callEndedAt = now;
-                } else if (st > 0) {
-                    this.callEndedAt = 0;
+        this._callGen = 0;
+        this._callPollInFlight = false;
+        this._callNeedsWakeSync = false;
+        const applyCallState = (v, fromPoll, reqGen) => {
+            if (this.stopped) return;
+            if (fromPoll && (this.isSleeping() || reqGen !== this._callGen)) return;
+            if (!fromPoll) this._callGen++;
+            this.live.callStateRaw = (v && typeof v === 'object') ? JSON.stringify(v) : String(v);
+            let st = decodeCallState(v);
+            const now = Date.now();
+            if (st === null) {
+                if (fromPoll && this.callState > 0) {
+                    this._callPollNulls++;
+                    if (this._callPollNulls >= 2) st = 0;
+                    else return;
+                } else {
+                    return;
                 }
-                if (typeof this.onCallStateChange === 'function') {
-                    try { this.onCallStateChange(st, prev); } catch (e) { /* ignore listener error */ }
+            } else {
+                this._callPollNulls = 0;
+                this._callPollErrs = 0;
+            }
+            const prev = this.callState;
+            if (st === prev) {
+                if (st === 0) this._stopCallPoll();
+                return;
+            }
+            this.callState = st;
+            this.callStateChangedAt = now;
+            if (st === 0 && prev > 0) {
+                this.callEndedAt = now;
+                this._stopCallPoll();
+            } else if (st > 0) {
+                this.callEndedAt = 0;
+                this._startCallPoll(applyCallState);
+            }
+            if (typeof this.onCallStateChange === 'function') {
+                try { this.onCallStateChange(st, prev); } catch (e) { /* ignore listener error */ }
+            }
+        };
+        this._stopCallPoll = () => {
+            if (this._callPollTimer) {
+                clearInterval(this._callPollTimer);
+                this._callPollTimer = null;
+            }
+            this._callPollNulls = 0;
+            this._callPollErrs = 0;
+            this._callPollInFlight = false;
+            this._callNeedsWakeSync = false;
+        };
+        this._probeCallStateOnce = (cb) => {
+            if (this.stopped || this.callState <= 0 || this.isSleeping() || this._callPollInFlight) return;
+            const px = this._callSub && this._callSub.proxy;
+            if (!px || typeof px.getValue !== 'function') return;
+            const reqGen = this._callGen;
+            this._callPollInFlight = true;
+            Promise.resolve(px.getValue('aggregatedCallState', 2000)).then((val) => {
+                this._callPollInFlight = false;
+                if (!this.stopped && !this.isSleeping() && this.callState > 0 && reqGen === this._callGen) {
+                    cb(val, true, reqGen);
                 }
-            },
-        });
+            }).catch(() => {
+                this._callPollInFlight = false;
+                if (this.stopped || this.isSleeping() || this.callState <= 0 || reqGen !== this._callGen) return;
+                this._callPollErrs++;
+                if (this._callPollErrs >= 3 && (Date.now() - this.callStateChangedAt > 15000)) {
+                    cb(0, true, reqGen);
+                }
+            });
+        };
+        this._onWakeCallSync = () => {
+            if (this._callNeedsWakeSync && !this.stopped && this.callState > 0 && !this.isSleeping()) {
+                this._callNeedsWakeSync = false;
+                this._probeCallStateOnce(applyCallState);
+            }
+        };
+        this._startCallPoll = (cb) => {
+            if (this._callPollTimer || this.stopped) return;
+            this._callPollTimer = setInterval(() => {
+                if (this.stopped || this.callState <= 0) { this._stopCallPoll(); return; }
+                if (this.isSleeping()) { this._callNeedsWakeSync = true; return; }
+                this._probeCallStateOnce(cb);
+            }, 5000);
+            if (this._callPollTimer && typeof this._callPollTimer.unref === 'function') this._callPollTimer.unref();
+        };
+
+        try {
+            if (this.ctx.signals && typeof this.ctx.signals.watch === 'function') {
+                const cSub = this.ctx.signals.watch(
+                    'de.bmw.infotainment.connectivity.telephony.ConnectivityAggregator',
+                    '1',
+                    { aggregatedCallState: (v) => applyCallState(v, false) },
+                    this.log
+                );
+                if (cSub && typeof cSub.then === 'function') {
+                    cSub.then((r) => {
+                        if (!r) return;
+                        if (this.stopped) {
+                            closeSub(r);
+                            return;
+                        }
+                        this._callSub = r;
+                        this.subs.push(r);
+                    }).catch(() => {});
+                } else if (cSub) {
+                    this._callSub = cSub;
+                    this.subs.push(cSub);
+                }
+            }
+        } catch (e) {
+            this.log.warn('watch ConnectivityAggregator: ' + (e.message || e));
+        }
 
         watchInst('de.bmw.infotainment.hmi.hmicontext.HMIContext', 'HMI_CID', {
             currentTimeZone: (v) => {
@@ -2804,9 +3170,10 @@ class SignalHub {
         const ex = this._demandExtra || {};
         const forceAll = Boolean(ex.diagVisible || this.probe.untilMs > Date.now());
 
-        const enabled = s.enabled !== false;
-        const target = s.displayTarget || 'both';
-        const wantHud = enabled && (target === 'both' || target === 'hud');
+        const hudState = resolveHudModeState(s);
+        const enabled = hudState.cockpitEnabled;
+        const target = hudState.targetPref;
+        const wantHud = hudState.hudActive;
         const wantCluster = enabled && (target === 'both' || target === 'cluster');
         // Pure Stock map mode ('native', legacy 'off') releases the panel: the right widget, cabin
         // temperature and HV gauge are not drawn there (overlay_renderer.js nativePanelReleased).
@@ -2819,7 +3186,7 @@ class SignalHub {
         const anyHudHeadway = l1 === 'headway' || l2 === 'headway' || l3 === 'headway';
         const anyHudBrake = l1 === 'brake' || l2 === 'brake' || l3 === 'brake';
 
-        const wantGapAhead = (enabled && wantHud && ((s.hudHeadway || 'full') !== 'off' || anyHudHeadway)) || forceAll;
+        const wantGapAhead = (hudState.allowTelemetryOnHud && ((s.hudHeadway || 'full') !== 'off' || anyHudHeadway)) || forceAll;
         const wantClimate = (enabled && wantPanel && s.cabinTempDisplay !== false) || forceAll;
         // Only the Media card shows what the media players send. The BC button's page cycling comes
         // from KombiIF (feedKombiSelection) whether or not the media tracker runs.
@@ -2831,12 +3198,7 @@ class SignalHub {
             s.clusterEtaPill !== false ||
             (wantPanel && s.wazeTurnEta !== false)
         );
-        const wantNav = (enabled && (wantHud || wantClusterNav)) || forceAll;
-
-        // The Yanosik bar is drawn on the panel and in Pure Stock's map slot, its text on the HUD.
-        const vision = reconcileVisionSettings(s);
-        const wantYanosik = vision.yanosikEnabled &&
-            (wantPanel || (wantCluster && nativeMap) || (wantHud && s.hudYanosik !== false) || forceAll);
+        const wantNav = (enabled && (hudState.allowGuidanceOnHud || wantClusterNav)) || forceAll;
 
         const crMode = s.cornerRightDisplay || 'oil';
         const clMode = s.cornerLeftDisplay || 'cool_only';
@@ -2849,11 +3211,11 @@ class SignalHub {
         // below-speed and HUD lines, and the PHEV engine charge bar (its fuel cut-off check).
         const effLine = (v) => v === 'efficiency' || v === 'efficiency_gear';
         const iceChargeShown = s.iceChargeBar !== false &&
-            ((wantCluster && (s.brakeIndicator || 'bar_num') !== 'off') || (wantHud && anyHudBrake));
+            ((wantCluster && (s.brakeIndicator || 'bar_num') !== 'off') || (hudState.allowTelemetryOnHud && anyHudBrake));
         const wantFuel = (enabled && (
             (wantPanel && s.widgetTrip !== false) ||
             (wantCluster && (s.belowSpeedLine1 || 'off') === 'efficiency') ||
-            (wantHud && (effLine(l1) || effLine(l2) || effLine(l3))) ||
+            (hudState.allowTelemetryOnHud && (effLine(l1) || effLine(l2) || effLine(l3))) ||
             iceChargeShown
         )) || forceAll;
 
@@ -2864,7 +3226,7 @@ class SignalHub {
             nav: wantNav,
             effReason: wantIceReason,
             consumption: wantConsumption,
-            brakeUds: (enabled && ((wantCluster && (s.brakeIndicator || 'bar_num') !== 'off') || (wantHud && anyHudBrake))) || forceAll,
+            brakeUds: (enabled && ((wantCluster && (s.brakeIndicator || 'bar_num') !== 'off') || (hudState.allowTelemetryOnHud && anyHudBrake))) || forceAll,
             hvUds: (enabled && veh !== 'ice') || forceAll,
             // 12V and gearbox: the Vehicle health card, the corner readouts and smart alerts (the
             // Efficiency card shows neither)
@@ -2872,9 +3234,8 @@ class SignalHub {
             gbxUds: (enabled && (smartAlerts || (wantPanel && Boolean(s.widgetTpms)) || (wantCluster && (clMode === 'oil_gbx' || crMode === 'gbx')))) || forceAll,
             iatUds: (enabled && wantCluster && (crMode === 'iat' || crMode === 'auto')) || forceAll,
             fuelUds: wantFuel,
-            // The two centre-screen readers in waze-on-cluster (main.js writes the vision mode from these)
-            waze: wantNav && vision.wazeEnabled,
-            yanosik: wantYanosik,
+            // The centre-screen reader in waze-on-cluster (main.js writes the vision mode from this)
+            waze: wantNav && s.wazeTurnEta !== false,
         };
         // A stale fuel rate must not stand in for a live one once its reads stop.
         if (!wantFuel) this.live.dmeFuelLh = undefined;
@@ -2883,70 +3244,52 @@ class SignalHub {
 
         const markReal = () => { this.lastRealSignalT = Date.now(); };
 
-        // ResetLogic3 > ResetLogic2 > ResetLogic: once a newer generation has answered, older ones are ignored.
-        const rlVer = { rl3: 3, rl2: 2, rl1: 1 };
-        const applyResetLogic = (srcTag, v) => {
+        const receiveResetLogic = (srcTag, v) => {
             if (!v || typeof v !== 'object') return;
-            const ver = rlVer[srcTag] || 1;
-            if (ver < (this.live._resetLogicVer || 0)) return;
-            this.live._resetLogicVer = ver;
+            const nowTs = Date.now();
+            if (!this._rlStore) this._rlStore = { rl3: { full: null, avg: null }, rl2: { full: null, avg: null }, rl1: { full: null, avg: null } };
+            const slot = this._rlStore[srcTag] || (this._rlStore[srcTag] = { full: null, avg: null });
             const hasList = Array.isArray(v.bcData3) || Array.isArray(v.bcData2) || Array.isArray(v.bcData);
-            if (hasList || v.activeResetLogic !== undefined) {
+            // The period comes from the newest generation that has answered; an older one never overrides it
+            const ver = { rl3: 3, rl2: 2, rl1: 1 }[srcTag] || 1;
+            const newest = ver >= (this.live._resetLogicVer || 0);
+            if (newest) this.live._resetLogicVer = ver;
+            if (newest && (hasList || v.activeResetLogic !== undefined)) {
                 // bmw-apps' trip-mode decoder: the period label when the selection below is not confirmed
                 this.live._lastResetLogicRaw = v;
                 const rm = decodeResetLogicTripMode(v, this.live);
-                if (rm && this.live.tripMode && rm !== this.live.tripMode) {
-                    // Another period selected: without its own figures the previous period's must not stay
-                    this.live.bcEdriveKm = undefined;
+                if (!hasList && rm && this.live.tripMode && rm !== this.live.tripMode) {
+                    // Another period selected without its values yet: the stored ones belong to the old period.
                     this.live.bcTripDistKm = undefined;
+                    this.live.bcEdriveKm = undefined;
                     this.live.bcCoastingKm = undefined;
                     this.live.rlAvgSpeedKmh = undefined;
                     this.live.rlTripMinutes = undefined;
+                    Object.keys(this._rlStore).forEach((k) => { this._rlStore[k].full = null; });
                 }
                 if (rm) this.live.tripMode = rm;
             }
-            const dec = decodeResetLogicData(v, this.resolvedUnits(), {
-                preferredResetOption: this.live.ch3ResetOption,
-                kombiFuelL100: this.live.bcFuelLPer100km,
-                kombiEvKmPerKwh: this.live.bcEvKmPerKwh,
-            });
-            if (!dec) {
-                markReal();
-                return;
-            }
             if (hasList) {
-                this.live.lastRlRaw = v;
-                this.live.lastRlTag = srcTag;
+                slot.full = { raw: v, atMs: nowTs };
+            } else {
+                slot.avg = { raw: v, atMs: nowTs, period: this.live.bcResetOption || null };
             }
-            this.live.bcResetOption = dec.resetOption || null;
-            this.live.bcResetLabel = dec.resetLabel || '';
-            this.live.rlAvgFuelL100 = dec.avgFuelL100 !== null ? dec.avgFuelL100 : undefined;
-            this.live.rlAvgEvKmPerKwh = dec.avgEvKmPerKwh !== null ? dec.avgEvKmPerKwh : undefined;
-            if (dec.edriveDistKm !== null) this.live.bcEdriveKm = dec.edriveDistKm;
-            if (dec.tripDistKm !== null) this.live.bcTripDistKm = dec.tripDistKm;
-            if (dec.longtermDistKm !== null) this.live.bcLongtermDistKm = dec.longtermDistKm;
-            if (dec.longtermDistUnscaledKm !== null) this.live.bcLongtermDistUnscaledKm = dec.longtermDistUnscaledKm;
-            if (dec.coastingDistKm !== null) this.live.bcCoastingKm = dec.coastingDistKm;
-            if (dec.avgSpeedKmh !== null) this.live.rlAvgSpeedKmh = dec.avgSpeedKmh;
-            if (dec.tripMinutes !== null) this.live.rlTripMinutes = dec.tripMinutes;
-            this.live.bcRawDiag = srcTag.toUpperCase() + ' ' + dec.rawDiag;
+            this._reconcileResetLogic(nowTs);
             markReal();
         };
-        this._reapplyResetLogic = () => {
-            if (this.live.lastRlRaw && this.live.lastRlTag) {
-                applyResetLogic(this.live.lastRlTag, this.live.lastRlRaw);
-            }
+        this._reapplyResetLogic = (nowMs) => {
+            this._reconcileResetLogic(typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now());
         };
 
         this._setDynSub('resetLogic3', wantConsumption, 'de.bmw.infotainment.resetlogic.ResetLogic3', '1', {
-            bcDataAll: (v) => applyResetLogic('rl3', v),
+            bcDataAll: (v) => receiveResetLogic('rl3', v),
         });
         this._setDynSub('resetLogic2', wantConsumption, 'de.bmw.infotainment.resetlogic.ResetLogic2', '1', {
-            bcDataAll: (v) => applyResetLogic('rl2', v),
+            bcDataAll: (v) => receiveResetLogic('rl2', v),
         });
         this._setDynSub('resetLogic1', wantConsumption, 'de.bmw.infotainment.resetlogic.ResetLogic', '1', {
-            bcDataAll: (v) => applyResetLogic('rl1', v),
-            averageConsumption: (v) => applyResetLogic('rl1', v),
+            bcDataAll: (v) => receiveResetLogic('rl1', v),
+            averageConsumption: (v) => receiveResetLogic('rl1', v),
         });
         this._setDynSub('consumptionHistory3', wantConsumption, 'de.bmw.infotainment.ConsumptionHistory3', '1', {
             resetOption: (v) => {
@@ -2954,12 +3297,26 @@ class SignalHub {
                 const meta = decodeResetOption(raw);
                 if (!meta) return;
                 this.live.ch3ResetOption = meta.code;
-                if (this.live.lastRlRaw && this.live.lastRlTag) {
-                    applyResetLogic(this.live.lastRlTag, this.live.lastRlRaw);
+                const nowTs = Date.now();
+                if (this._rlStore) {
+                    this._reconcileResetLogic(nowTs);
                 } else {
+                    if (meta.id !== this.live.bcResetOption) {
+                        delete this.live.bcEdriveKm;
+                        delete this.live.bcTripDistKm;
+                        delete this.live.bcCoastingKm;
+                        delete this.live.rlAvgSpeedKmh;
+                        delete this.live.rlTripMinutes;
+                        delete this.live.rlAvgFuelL100;
+                        delete this.live.rlAvgEvKmPerKwh;
+                        this._rlEvSrc = null;
+                    }
                     this.live.bcResetOption = meta.id;
                     this.live.bcResetLabel = meta.label;
+                    this.live.rlSelectionConfirmed = false;
+                    this.live.rlPeriod = meta.id;
                     this.live.bcRawDiag = 'CH3 opt=' + meta.code;
+                    this._syncBcEvFieldsOnly(nowTs);
                 }
                 markReal();
             },
@@ -3286,12 +3643,24 @@ class SignalHub {
         this._recomputeTpms();
     }
 
+    isSleeping() {
+        const diagParked = this.diag
+            ? (typeof this.diag.parked === 'function' ? Boolean(this.diag.parked()) : Boolean(this.diag.parked))
+            : false;
+        return Boolean(
+            this.live.carLocked ||
+            this.live.huPowerOff ||
+            diagParked
+        );
+    }
+
     _scanIpc() {
+        if (this.isSleeping()) return;
         const now = Date.now();
         // Cooperatively signal eDrive (/tmp/mgu-edrive-wanted.json) so if eDrive is installed & running,
         // it shares live HV kW & SoC into /dev/shm/cluster-info instead of both apps competing over UDS.
         const enabled = !this.ctx.settings || this.ctx.settings.get('enabled') !== false;
-        if (enabled && !this.live.carLocked && !this.opts.noDiag && now - this._lastWantedWrite >= 1500) {
+        if (enabled && !this.isSleeping() && !this.opts.noDiag && now - this._lastWantedWrite >= 1500) {
             this._lastWantedWrite = now;
             try {
                 fs.writeFileSync(this.edriveWantedPath, JSON.stringify({ t: now, power: true, soc: true }));
@@ -3403,7 +3772,7 @@ class SignalHub {
             const now = Date.now();
             if (!this.uds.smeSilentSince) this.uds.smeSilentSince = now;
             const cooldownMs = this.uds.smeAnswered ? 5000 : 25000;
-            if (!this.live.carLocked && now - this.uds.smeSilentSince >= cooldownMs) {
+            if (!this.isSleeping() && now - this.uds.smeSilentSince >= cooldownMs) {
                 if (typeof link.wake === 'function') link.wake(smeEcu);
                 this.uds.smeSilentSince = 0;
                 return false;
@@ -3542,7 +3911,7 @@ class SignalHub {
             const now = Date.now();
             if (!this.dsc.silentSince) this.dsc.silentSince = now;
             const cooldownMs = this.dsc.pressDid ? 5000 : 25000;
-            if (!this.live.carLocked && now - this.dsc.silentSince >= cooldownMs) {
+            if (!this.isSleeping() && now - this.dsc.silentSince >= cooldownMs) {
                 if (typeof link.wake === 'function') link.wake(DSC_ECU);
                 this.dsc.silentSince = 0;
                 return false;
@@ -3593,7 +3962,7 @@ class SignalHub {
                     this.dsc.probed = false;
                     await probeDscOnce();
                     const v12Val = await this.readers.dme.value('v12', dmeCfg.v12 || []);
-                    if (typeof v12Val === 'number') this.live.v12 = v12Val;
+                    if (typeof v12Val === 'number') { this.live.v12 = v12Val; this.live.v12AtMs = Date.now(); }
                     if (!link.silent(egsCfg.ecu || 24)) {
                         const gbVal = await this.readers.egs.value('gearboxOil', egsCfg.gearboxOil || []);
                         if (typeof gbVal === 'number') {
@@ -3614,7 +3983,7 @@ class SignalHub {
         };
 
         // Prime HV SoC %, HV kW, and DSC brake pressure sensor ID immediately upon startup
-        if (!this.isDemoActive() && !this.live.carLocked) {
+        if (!this.isDemoActive() && !this.isSleeping()) {
             readSmeSocAndTemp().catch(() => {});
             readSmePower().catch(() => {});
             exclusive(() => probeDscOnce(), false).catch(() => {});
@@ -3622,33 +3991,51 @@ class SignalHub {
 
         const isEnabled = () => !this.ctx.settings || this.ctx.settings.get('enabled') !== false;
         let dscBusy = false;
+        let dscStillSince = 0;
+        let dscLastBar = null;
+        let dscLastPollAt = 0;
 
         // Dedicated real-time DSC 0x29 hydraulic caliper pressure loop (260 ms, ~3.8 Hz):
         // Never relies on event-only StabilizationManagement.statusBrakingDriver (which stays false during normal
         // braking on G30!). Polls DSC 0xDBE5/0xDB29 directly whenever not in Park and foot is off throttle (< 4%),
-        // matching the exact responsive caliper pressure seen during the 30s Brake Probe, with zero UDS traffic while on gas!
+        // with adaptive 1 Hz stationary backoff when stopped at red lights (speed < 0.5 km/h & stable pressure >= 2s).
         const dscTimer = setInterval(() => {
-            if (this.stopped || !isEnabled() || !this._demand.brakeUds || this.isDemoActive() || this.live.carLocked) return;
-            if (this.probe.untilMs > Date.now()) return;
+            if (this.stopped || !isEnabled() || !this._demand.brakeUds || this.isDemoActive() || this.isSleeping()) return;
+            const now = Date.now();
+            if (this.probe.untilMs > now) return;
             const stg = this.live.stage || null;
             if (stg === 'P') {
+                dscStillSince = 0;
                 if (this.dsc.caliperBar !== null && this.dsc.caliperBar !== 0) {
                     this.dsc.caliperBar = 0;
-                    this.dsc.t = Date.now();
+                    this.dsc.t = now;
                 }
                 return;
             }
             const ped = this.live.pedalPct;
             const onThrottle = typeof ped === 'number' && ped >= 4.0 && !this.live.absActive;
             if (onThrottle) {
+                dscStillSince = 0;
                 if (this.dsc.caliperBar !== null) {
                     this.dsc.caliperBar = 0;
-                    this.dsc.t = Date.now();
+                    this.dsc.t = now;
                 }
                 return;
             }
+            const spd = typeof this.live.speedKmh === 'number' ? this.live.speedKmh : null;
+            const curBar = this.dsc.caliperBar;
+            if (spd !== null && spd < 0.5 && !this.live.absActive && curBar === dscLastBar) {
+                if (!dscStillSince) dscStillSince = now;
+                if ((now - dscStillSince >= 2000) && (now - dscLastPollAt < 1000)) {
+                    return;
+                }
+            } else {
+                dscStillSince = 0;
+            }
+            dscLastBar = curBar;
             if (!dscBusy && this.dsc.pressDid !== 0) {
                 dscBusy = true;
+                dscLastPollAt = now;
                 readDscPressureFast().catch(() => {}).then(() => { dscBusy = false; });
             }
         }, 260);
@@ -3658,7 +4045,7 @@ class SignalHub {
         let fastTick = 0;
         let lastFastFuelMs = 0;
         const fastTimer = setInterval(async () => {
-            if (this.stopped || !isEnabled() || this.isDemoActive() || this.live.carLocked) return;
+            if (this.stopped || !isEnabled() || this.isDemoActive() || this.isSleeping()) return;
             if (fastBusy) return;
             fastTick++;
             const wantSmeFast = this._demand.hvUds && !(this.ipc.active && typeof this.ipc.kw === 'number') && !checkSmeSilence();
@@ -3690,7 +4077,7 @@ class SignalHub {
         let dmeWasRunning = false;
         let dmeFuelCalibReads = 0;
         const slowTimer = setInterval(async () => {
-            if (this.stopped || slowBusy || !isEnabled() || this.isDemoActive() || this.live.carLocked) return;
+            if (this.stopped || slowBusy || !isEnabled() || this.isDemoActive() || this.isSleeping()) return;
             slowBusy = true;
             slowTick++;
             try {
@@ -3722,7 +4109,10 @@ class SignalHub {
                             }
                             if (this.live.oilTempC === undefined) {
                                 const oilVal = await this.readers.dme.value('oil', dmeCfg.oil || []);
-                                if (typeof oilVal === 'number') this.live.oilTempC = oilVal;
+                                if (typeof oilVal === 'number') {
+                                    this.live.oilTempC = oilVal;
+                                    this.live.oilTempSource = 'dme_uds';
+                                }
                             }
                         }, false);
                     }
@@ -3734,7 +4124,7 @@ class SignalHub {
                     if (!link.silent(dmeCfg.ecu || 18)) {
                         await exclusive(async () => {
                             const v12Val = await this.readers.dme.value('v12', dmeCfg.v12 || []);
-                            if (typeof v12Val === 'number') this.live.v12 = v12Val;
+                            if (typeof v12Val === 'number') { this.live.v12 = v12Val; this.live.v12AtMs = Date.now(); }
                         }, false);
                     }
                 }
@@ -3826,6 +4216,250 @@ class SignalHub {
         return rawKm + estimate.fractionKm;
     }
 
+    _selectFreshBcEv(nowMs, filterPeriod) {
+        const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+        const ok = (s) => Boolean(
+            s && s.val !== null &&
+            (now - (s.atMs || 0)) <= 120000 &&
+            (!filterPeriod || !s.period || s.period === filterPeriod)
+        );
+        if (ok(this._bcEvSrcA)) return this._bcEvSrcA;
+        if (ok(this._bcEvSrcB)) return this._bcEvSrcB;
+        return null;
+    }
+
+    _syncBcEvFieldsOnly(nowMs) {
+        const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+        const curPeriod = this.live.bcResetOption || null;
+        const pickObj = this._selectFreshBcEv(now, curPeriod);
+        if (pickObj) {
+            this.live.bcEvKmPerKwh = pickObj.val;
+            this.live.bcEvMeta = {
+                source: pickObj.src,
+                period: pickObj.period || null,
+                raw: pickObj.raw,
+                unit: pickObj.unit,
+                comma: pickObj.comma,
+                valid: true,
+                updatedMs: pickObj.atMs || now,
+            };
+        } else {
+            delete this.live.bcEvKmPerKwh;
+            this.live.bcEvMeta = {
+                source: null,
+                period: curPeriod,
+                valid: false,
+                updatedMs: now,
+            };
+        }
+    }
+
+    _syncBcEvLive(nowMs) {
+        const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+        this._syncBcEvFieldsOnly(now);
+        if (this._rlStore) this._reconcileResetLogic(now);
+    }
+
+    _reconcileResetLogic(nowMs) {
+        const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+        const store = this._rlStore;
+        if (!store) {
+            this._rlNextExpiryMs = 0;
+            return;
+        }
+        const units = this.resolvedUnits();
+        const ch3Meta = decodeResetOption(this.live.ch3ResetOption);
+        const avgPeriodOk = (item, tgt) => Boolean(item && item.fresh && (!tgt ? !item.period : item.period === tgt));
+        const evalSlot = (tag) => {
+            const slot = store[tag];
+            if (!slot) return { tag, full: null, avg: null };
+            let full = null;
+            if (slot.full && slot.full.raw) {
+                const raw = slot.full.raw;
+                const rlActMeta = decodeResetOption(raw.activeResetLogic);
+                const refPeriod = (ch3Meta && ch3Meta.id) || (rlActMeta && rlActMeta.id) || null;
+                const freshKombi = this._selectFreshBcEv(now, refPeriod);
+                const dec = decodeResetLogicData(raw, units, {
+                    preferredResetOption: this.live.ch3ResetOption,
+                    kombiFuelL100: this.live.bcFuelLPer100km,
+                    kombiEvKmPerKwh: freshKombi ? freshKombi.val : undefined,
+                });
+                const fresh = (now - slot.full.atMs) <= 120000;
+                const hasData = Boolean(
+                    dec && dec.selectionConfirmed && (
+                        dec.tripDistKm !== null || dec.avgFuelL100 !== null ||
+                        dec.avgEvKmPerKwh !== null || dec.edriveDistKm !== null ||
+                        dec.avgSpeedKmh !== null || dec.tripMinutes !== null
+                    )
+                );
+                const multiRows = Boolean((Array.isArray(raw.bcData3) && raw.bcData3.length > 1) || (Array.isArray(raw.bcData) && raw.bcData.length > 1));
+                const refKombiAtMs = (freshKombi && dec && (dec.selectionSource === 'bc_match' || multiRows)) ? (freshKombi.atMs || 0) : 0;
+                if (dec) full = { tag, dec, fresh, hasData, atMs: slot.full.atMs, refKombiAtMs };
+            }
+            let avg = null;
+            if (slot.avg && slot.avg.raw) {
+                const dec = decodeResetLogicData(slot.avg.raw, units, {});
+                const fresh = (now - slot.avg.atMs) <= 120000;
+                if (dec) avg = { tag, dec, fresh, atMs: slot.avg.atMs, period: slot.avg.period || null };
+            }
+            return { tag, full, avg };
+        };
+
+        const r3 = evalSlot('rl3');
+        const r2 = evalSlot('rl2');
+        const r1 = evalSlot('rl1');
+
+        // Cache earliest expiry boundary across all currently-fresh RL payloads & participating Kombi A/B references.
+        let nextExp = 0;
+        const noteExp = (item) => {
+            if (!item || !item.fresh) return;
+            const expAt = item.atMs + 120001;
+            if (nextExp === 0 || expAt < nextExp) nextExp = expAt;
+        };
+        [r3, r2, r1].forEach((r) => {
+            noteExp(r.full); noteExp(r.avg);
+            if (r.full && r.full.fresh && r.full.refKombiAtMs > 0 && (now - r.full.refKombiAtMs) <= 120000) {
+                noteExp({ fresh: true, atMs: r.full.refKombiAtMs });
+            }
+        });
+        this._rlNextExpiryMs = nextExp;
+
+        // Newest generation first; one with data for the selected period before one without
+        const fulls = [r3.full, r2.full, r1.full].filter((x) => x && x.fresh);
+        const chosenFull = fulls.find((x) => x.hasData) || fulls[0] || null;
+
+        if (chosenFull) {
+            const dec = chosenFull.dec;
+            const tag = chosenFull.tag;
+            const atMs = chosenFull.atMs;
+            const targetP = dec.resetOption || null;
+            this.live.bcResetOption = targetP;
+            this.live.bcResetLabel = dec.resetLabel || '';
+            this.live.rlSelectionConfirmed = Boolean(dec.selectionConfirmed);
+            this.live.rlPeriod = targetP;
+            this.live.rlAvgFuelL100 = dec.avgFuelL100 !== null ? dec.avgFuelL100 : undefined;
+            this.live.rlAvgEvKmPerKwh = dec.avgEvKmPerKwh !== null ? dec.avgEvKmPerKwh : undefined;
+            this._rlEvSrc = (dec.avgEvKmPerKwh !== null && dec.selectionConfirmed)
+                ? { val: dec.avgEvKmPerKwh, period: targetP, src: tag, atMs }
+                : null;
+            if (dec.edriveDistKm !== null) this.live.bcEdriveKm = dec.edriveDistKm;
+            else delete this.live.bcEdriveKm;
+            if (dec.tripDistKm !== null) this.live.bcTripDistKm = dec.tripDistKm;
+            else delete this.live.bcTripDistKm;
+            if (dec.longtermDistKm !== null) this.live.bcLongtermDistKm = dec.longtermDistKm;
+            if (dec.longtermDistUnscaledKm !== null) this.live.bcLongtermDistUnscaledKm = dec.longtermDistUnscaledKm;
+            if (dec.coastingDistKm !== null) this.live.bcCoastingKm = dec.coastingDistKm;
+            else delete this.live.bcCoastingKm;
+            if (dec.avgSpeedKmh !== null) this.live.rlAvgSpeedKmh = dec.avgSpeedKmh;
+            else delete this.live.rlAvgSpeedKmh;
+            if (dec.tripMinutes !== null) this.live.rlTripMinutes = dec.tripMinutes;
+            else delete this.live.rlTripMinutes;
+            this.live.bcRawDiag = tag.toUpperCase() + ' ' + dec.rawDiag;
+
+            // A table missing the explicitly selected row cannot confirm distance,
+            // but it must not suppress a fresh mean received for that CH3 period.
+            const explicitMissing = Boolean(ch3Meta && dec.selectionSource === 'ch3_missing' && targetP === ch3Meta.id);
+            const sameAvg = explicitMissing ? r1.avg : (tag === 'rl3' ? r3.avg : (tag === 'rl2' ? r2.avg : r1.avg));
+            if (avgPeriodOk(sameAvg, targetP) &&
+                (explicitMissing || (dec.selectionConfirmed && sameAvg.atMs >= atMs))) {
+                if (!this._rlEvSrc && sameAvg.dec.avgEvKmPerKwh !== null) {
+                    this.live.rlAvgEvKmPerKwh = sameAvg.dec.avgEvKmPerKwh;
+                    this._rlEvSrc = { val: sameAvg.dec.avgEvKmPerKwh, period: targetP, src: sameAvg.tag, atMs: sameAvg.atMs };
+                }
+                if (dec.avgFuelL100 === null && sameAvg.dec.avgFuelL100 !== null) {
+                    this.live.rlAvgFuelL100 = sameAvg.dec.avgFuelL100;
+                }
+            }
+        } else {
+            // No fresh full RL payload exists: if CH3 explicitly switched to a different period, update target period and clear stale fields.
+            if (ch3Meta && ch3Meta.id !== this.live.bcResetOption) {
+                this.live.bcResetOption = ch3Meta.id;
+                this.live.bcResetLabel = ch3Meta.label;
+                this.live.rlSelectionConfirmed = false;
+                this.live.rlPeriod = ch3Meta.id;
+                delete this.live.bcEdriveKm;
+                delete this.live.bcTripDistKm;
+                delete this.live.bcCoastingKm;
+                delete this.live.rlAvgSpeedKmh;
+                delete this.live.rlTripMinutes;
+                delete this.live.rlAvgFuelL100;
+                delete this.live.rlAvgEvKmPerKwh;
+                this._rlEvSrc = null;
+                this.live.bcRawDiag = 'CH3 opt=' + ch3Meta.code;
+            }
+            const curP = this.live.bcResetOption || null;
+            const freshAvg = [r3.avg, r2.avg, r1.avg].find((x) => avgPeriodOk(x, curP)) || null;
+            if (freshAvg) {
+                if (freshAvg.dec.avgFuelL100 !== null) this.live.rlAvgFuelL100 = freshAvg.dec.avgFuelL100;
+                if (freshAvg.dec.avgEvKmPerKwh !== null) {
+                    this.live.rlAvgEvKmPerKwh = freshAvg.dec.avgEvKmPerKwh;
+                    this._rlEvSrc = { val: freshAvg.dec.avgEvKmPerKwh, period: curP, src: freshAvg.tag, atMs: freshAvg.atMs };
+                } else {
+                    this._rlEvSrc = null;
+                    delete this.live.rlAvgEvKmPerKwh;
+                }
+                this.live.bcRawDiag = freshAvg.tag.toUpperCase() + ' ' + freshAvg.dec.rawDiag;
+            } else {
+                this._rlEvSrc = null;
+                delete this.live.rlAvgEvKmPerKwh;
+            }
+        }
+        this._syncBcEvFieldsOnly(now);
+    }
+
+    _resolveAvgEv(nowMs) {
+        const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+        const curPeriod = this.live.bcResetOption || null;
+        const periodOk = (s) => !curPeriod || !s.period || s.period === curPeriod;
+        const rl = this._rlEvSrc;
+        if (rl && rl.val !== null && (now - (rl.atMs || 0)) <= 120000 && periodOk(rl)) {
+            return {
+                val: rl.val,
+                meta: {
+                    source: rl.src || 'rl',
+                    period: rl.period || null,
+                    valid: true,
+                    updatedMs: rl.atMs || now,
+                },
+            };
+        }
+        const bcPick = this._selectFreshBcEv(now, curPeriod);
+        if (bcPick) {
+            return {
+                val: bcPick.val,
+                meta: {
+                    source: bcPick.src,
+                    period: bcPick.period || null,
+                    raw: bcPick.raw,
+                    unit: bcPick.unit,
+                    comma: bcPick.comma,
+                    valid: true,
+                    updatedMs: bcPick.atMs || now,
+                },
+            };
+        }
+        if (!rl && !this._rlStore && this.live.rlAvgEvKmPerKwh !== undefined && (!curPeriod || !this.live.rlPeriod || this.live.rlPeriod === curPeriod)) {
+            return {
+                val: this.live.rlAvgEvKmPerKwh,
+                meta: {
+                    source: 'rl',
+                    period: this.live.rlPeriod || null,
+                    valid: true,
+                    updatedMs: now,
+                },
+            };
+        }
+        return {
+            val: null,
+            meta: {
+                source: null,
+                period: curPeriod,
+                valid: false,
+                updatedMs: now,
+            },
+        };
+    }
+
     snapshot(nowMs) {
         const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
         const demoMode = (this.ctx.settings && this.ctx.settings.get('demo')) || 'auto';
@@ -3872,13 +4506,13 @@ class SignalHub {
             d.callRinging = callRinging;
             d.callEndedAt = callEndedAt;
             d.callHoldActive = callHoldActive;
-            // Demo telemetry has no Yanosik source; the Alert_Bar stays hidden.
-            d.yanosikAlert = null;
-            d.yanosikDiag = this._demandExtra.diagVisible ? this.yanosikTracker.diagnostics(now) : null;
             return d;
         }
 
         const l = this.live;
+        if (this._rlNextExpiryMs > 0 && now >= this._rlNextExpiryMs) {
+            this._reconcileResetLogic(now);
+        }
         const ipcFresh = this.ipc.active;
         const speedKmh = l.speedKmh !== undefined ? l.speedKmh : null;
         const isMovingForFastKw = l.stage !== 'P' && speedKmh !== null && speedKmh >= 1.5 && (l.rpm || 0) < 350;
@@ -3926,9 +4560,6 @@ class SignalHub {
         });
         const navRouteActive = hudNav.routeActive;
         const navHasLanes = hudNav.hasLanes;
-        // Off or shown nowhere (syncDemand): the tracker resets once and skips the file.
-        const yanosikAlert = this.yanosikTracker.snapshot(Date.now(), now, speedKmh, this._demand.yanosik === true);
-        const yanosikDiag = this._demandExtra.diagVisible ? this.yanosikTracker.diagnostics(now) : null;
         const charging = computeChargingState(this.chargingRaw, {
             speedKmh,
             rpm: l.rpm !== undefined ? l.rpm : 0,
@@ -3961,8 +4592,8 @@ class SignalHub {
             tripMinutesVal = l.rlTripMinutes;
         } else if (typeof l.tripMinutes === 'number' && isFinite(l.tripMinutes) && l.tripMinutes > 0) {
             tripMinutesVal = l.tripMinutes;
-        } else if (typeof tripDistVal === 'number' && isFinite(tripDistVal) && tripDistVal > 0.2 &&
-            typeof avgSpdVal === 'number' && isFinite(avgSpdVal) && avgSpdVal > 1) {
+        } else if (typeof tripDistVal === 'number' && isFinite(tripDistVal) && tripDistVal > 0.2 && tripDistVal < 65000 &&
+            typeof avgSpdVal === 'number' && isFinite(avgSpdVal) && avgSpdVal > 1 && avgSpdVal <= 350) {
             tripMinutesVal = Math.max(1, Math.round((tripDistVal / avgSpdVal) * 60));
         } else if (this._sessionDriveSec >= 60) {
             tripMinutesVal = Math.floor(this._sessionDriveSec / 60);
@@ -3970,11 +4601,28 @@ class SignalHub {
             tripMinutesVal = 0;
         }
 
+        const ipcHasFrange = ipcFresh && typeof this.ipc.frange === 'number';
+        const frangeKmVal = ipcHasFrange ? this.ipc.frange : (l.frangeKm !== undefined ? l.frangeKm : null);
+        const frangeSourceVal = ipcHasFrange ? 'fuel_dedicated' : (l.frangeKm !== undefined ? (l.frangeSource || 'combined_or_generic') : null);
+        const measuredGearVal = (typeof l.gear === 'number' && isFinite(l.gear)) ? l.gear : null;
+        const rpmFresh = Boolean(l.rpmValid && (!l.rpmUpdatedMs || (now - l.rpmUpdatedMs) <= 120000));
+        const engineStateFresh = Boolean((l.engineStateValid && (!l.rpmUpdatedMs || (now - l.rpmUpdatedMs) <= 120000)) || rpmFresh);
+        const evResolved = this._resolveAvgEv(now);
+        const tripDistSourceVal = l.bcTripDistKm !== undefined ? 'rl' : (l.tripDistKm !== undefined ? 'kombi' : null);
+
         return {
             speedKmh: l.speedKmh !== undefined ? l.speedKmh : null,
             rpm: l.rpm !== undefined ? l.rpm : 0,
+            rpmValid: rpmFresh,
+            rpmUpdatedMs: l.rpmUpdatedMs || 0,
+            engineStateValid: engineStateFresh,
+            injDeltaActive: Boolean(l.injDeltaActive),
             mdriveActive: Boolean(l.mdriveActive),
+            mSportBracketActive: Boolean(l.mSportBracketActive),
+            comfortPlusActive: isComfortPlusDriveMode(l.driveModeRaw),
+            driveModeRaw: l.driveModeRaw !== undefined ? l.driveModeRaw : null,
             gear: gear !== undefined ? gear : null,
+            measuredGear: measuredGearVal,
             stage: l.stage || null,
             program,
             hvKw,
@@ -3982,23 +4630,29 @@ class SignalHub {
             soc,
             battTempC,
             oilTempC: l.oilTempC !== undefined ? l.oilTempC : null,
+            oilTempSource: l.oilTempSource || null,
             coolantTempC: l.coolantTempC !== undefined ? l.coolantTempC : null,
             boostBar: l.boostBar !== undefined ? l.boostBar : null,
             dmeFuelLh: l.dmeFuelLh !== undefined ? l.dmeFuelLh : null,
             injVolumeRaw: l.injVolumeRaw !== undefined ? l.injVolumeRaw : null,
             bcFuelLPer100km: l.bcFuelLPer100km !== undefined ? l.bcFuelLPer100km : null,
             avgFuelL100: l.rlAvgFuelL100 !== undefined ? l.rlAvgFuelL100 : (l.bcFuelLPer100km !== undefined ? l.bcFuelLPer100km : null),
-            avgEvKmPerKwh: l.rlAvgEvKmPerKwh !== undefined ? l.rlAvgEvKmPerKwh : (l.bcEvKmPerKwh !== undefined ? l.bcEvKmPerKwh : null),
+            avgEvKmPerKwh: evResolved.val,
+            bcEvMeta: evResolved.meta,
             bcResetOption: l.bcResetOption || null,
             bcResetLabel: l.bcResetLabel || (l.tripMode ? tripModeResetLabel(l.tripMode) : ''),
+            rlPeriod: l.rlPeriod || null,
+            rlSelectionConfirmed: Boolean(l.rlSelectionConfirmed),
             bcEdriveKm: l.bcEdriveKm !== undefined ? l.bcEdriveKm : null,
             bcTripDistKm: l.bcTripDistKm !== undefined ? l.bcTripDistKm : null,
+            tripDistSource: tripDistSourceVal,
             bcCoastingKm: l.bcCoastingKm !== undefined ? l.bcCoastingKm : null,
             regenRecoveryPct,
             sailing: l.sailing === true,
             bcRawDiag: l.bcRawDiag || '',
             erangeKm: (ipcFresh && typeof this.ipc.erange === 'number') ? this.ipc.erange : (l.erangeKm !== undefined ? l.erangeKm : null),
-            frangeKm: (ipcFresh && typeof this.ipc.frange === 'number') ? this.ipc.frange : (l.frangeKm !== undefined ? l.frangeKm : null),
+            frangeKm: frangeKmVal,
+            frangeSource: frangeSourceVal,
             gLong,
             gLat: l.gLat !== undefined ? l.gLat : null,
             pedalPct: l.pedalPct !== undefined ? l.pedalPct : null,
@@ -4032,8 +4686,6 @@ class SignalHub {
             hudNav,
             navRouteActive,
             navHasLanes,
-            yanosikAlert,
-            yanosikDiag,
             media: this.mediaTracker.snapshot(now, false),
             charging,
             localClockOffsetMin,
@@ -4057,7 +4709,9 @@ class SignalHub {
                     ? l.gearboxOilBdsC
                     : (l.gearboxOilEgsC !== undefined ? l.gearboxOilEgsC : (l.gearboxOilC !== undefined ? l.gearboxOilC : null))),
             v12: l.v12 !== undefined ? l.v12 : null,
+            v12AtMs: l.v12AtMs || 0,
             soc12: l.soc12 !== undefined ? l.soc12 : null,
+            soc12AtMs: l.soc12AtMs || 0,
             rawSoc12: l.rawSoc12 !== undefined ? l.rawSoc12 : null,
             leadVehicle: this.leadTracker.snapshot(speedKmh, now),
             iatC: l.iatC !== undefined ? l.iatC : null,
@@ -4068,6 +4722,8 @@ class SignalHub {
             callRinging,
             callEndedAt,
             callHoldActive,
+            carLocked: Boolean(l.carLocked),
+            huPowerOff: Boolean(l.huPowerOff),
             smeAnswered: this.uds.smeAnswered,
             ipcActive: ipcFresh,
             demo: false,
@@ -4080,6 +4736,11 @@ class SignalHub {
             clearInterval(this.probe.timer);
             this.probe.timer = null;
         }
+        if (this._callPollTimer) {
+            clearInterval(this._callPollTimer);
+            this._callPollTimer = null;
+        }
+        this._callSub = null;
         this.navTracker.stop();
         this.mediaTracker.stop();
         this._navActive = false;
@@ -4105,11 +4766,12 @@ class SignalHub {
 
 module.exports = {
     SignalHub, GearGuess, FastKw, DemoGenerator, LeadVehicleTracker, RegenTracker,
-    decodeStatusBattery2, decodeCabinTemp, decodeCallState,
-    normalizeResetOption, decodeResetLogicTripMode, tripModeResetLabel, resolveTripDistKm,
+    decodeStatusBattery2, decodeCabinTemp, decodeCallState, decodeHuPowerOff, decodeVehicleLocked,
+    isValidU12, isValidU16,
+    normalizeResetOption, decodeResetLogicTripMode, resolveTripDistKm, tripModeResetLabel,
     createHvacState, feedHvacClimate2, feedHvacClimateMaster, resolveHvacMode,
     calcCarClockOffsetMin, calcFullLocalDateOffsetMin, calcAutoTimeOffsetMin, calcKombiShowTimeOffsetMin, parseHmiTimeZoneOffsetMin,
     computeFrictionBrake, computeChargingState, computeIceBatteryCharge, decodeIceStartReason,
     decodeDscPressure, decodeDscPedal, decodeDscRegen, bcToL100, bcEvToKmPerKwh, decodeResetOption, decodeResetLogicData,
-    flagActive, gearOf, stageOf, selectionOf, programOf, driveModeOf,
+    flagActive, gearOf, stageOf, selectionOf, programOf, mdriveProgramOf, driveModeOf, isMSportBracketDriveMode, isComfortPlusDriveMode, clusterPauseMode, decodeHuPowerState,
 };

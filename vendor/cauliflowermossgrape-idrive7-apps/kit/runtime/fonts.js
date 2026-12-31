@@ -75,6 +75,11 @@ function resolveGlyph(primaryFont, cp) {
     const plainCp = PLAIN[cp];
     if (plainCp && hasGlyph(primaryFont, plainCp)) return { font: primaryFont, g: primaryFont.glyphs[plainCp] };
     if (cp > 0x7e) {
+        const stFam = primaryFont.family !== 'studio' ? family('studio') : null;
+        const stFont = stFam && stFam.length ? inflateFont(stFam[stFam.length - 1]) : null;
+        if (stFont && hasGlyph(stFont, cp)) {
+            return { font: stFont, g: stFont.glyphs[cp] };
+        }
         const cjkFam = family('cjk');
         const cjkFont = cjkFam && cjkFam.length ? inflateFont(cjkFam[cjkFam.length - 1]) : null;
         if (cjkFont && hasGlyph(cjkFont, cp)) {
@@ -107,4 +112,4 @@ function measure(f, s) {
     return measureMixed(f, f.size, s, 0);
 }
 
-module.exports = { get, measure, measureMixed, resolveGlyph };
+module.exports = { get, measure, measureMixed, resolveGlyph, baked: { get, measureMixed, resolveGlyph } };

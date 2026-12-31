@@ -1,5 +1,71 @@
 # Changelog
 
+## v0.11.0
+
+Brings in `bmw-apps/cockpit-plus-pl` v0.10.1, the fixes and general features of Hyperionism v0.10.12, and updates the native components (`cluster-render` 0.11.8, `waze-on-cluster` 0.21.8). **Yanosik alerts are gone**, see below.
+
+### Menu
+
+- **New Studio menu** (from bmw-apps): a drawn menu with a live preview of the cluster and HUD. It is in English and follows **Display language**. The list menu is still there, under **System**.
+- **Separate settings per key:** each BMW driver profile can keep its own Cockpit+ settings (off by default).
+- **Diagnostic log recording and export:** record up to 30 minutes and download the log on a phone with a QR code. The download server runs only while an export is open, at most 15 minutes, on a random address.
+
+### Cluster and HUD
+
+- **Pause per drive mode:** besides Sport, the cluster overlay can pause in Sport+ only, Comfort+ or Eco Pro, so BMW's own dials show. **Pause in Sport mode** also covers Sport+. After leaving the mode, the overlay returns after 0.4 s. BC presses during a pause turn the car's own page, not Cockpit+'s.
+- **HUD content:** everything, guidance only, map only, or off. Road name, turn arrow and readouts can be switched separately, and the HUD can pause in Sport.
+- **Calls on HUD only** keeps the cluster map during a phone call.
+- **Long media titles no longer slow the map.** A title is sent to the cluster once, and the cluster scrolls it. In a desktop measurement, a scrolling title went from about 640 KB/s to 2 KB/s, after about 270 KB once per title. It moves in whole pixels instead of half pixels. If the cluster refuses this, Cockpit+ scrolls the old way.
+
+### Right widget (BC pages)
+
+- The cycle stays Efficiency, Media, Vehicle health, Off.
+- **Right widget start page:** choose which page shows first, or the last page used.
+- **Efficiency card style:** the gauge, or only average and current consumption as text. **Efficiency gauge color** sets the gauge's colour.
+- Electrified cars: the trip average counts recovered energy, regeneration shows as such instead of as missing data, and electric cars and plug-in hybrids are recognised more reliably.
+
+### Fixes
+
+- **Media covers:** a CarPlay cover that arrives more than 5 seconds after the title is still picked up. Live streams whose length keeps growing no longer count as a new track every few seconds.
+- **Sleep:** cover timers and file reads stop once the car is locked or the head unit is off, and the cover is checked again on wake.
+- **Memory:** when the head unit reports low memory, Cockpit+ frees caches it can rebuild.
+
+### Removed: Yanosik alerts
+
+- The Yanosik reader that v0.9.40 added is gone, with its settings, its HUD text and its position targets. Its saved settings are cleared on the first start.
+- **If you used Yanosik:** you had to switch **Waze turn cards & ETA** off for it, and that setting stays off. Switch it back on if you want Waze's cards.
+
+### Native components
+
+- **`cluster-render`** (upstream 0.11.0 to 0.11.8): steadier road and background colours while the map moves; the map appears even when a display reply is missing or late; no extra two-second pause when a scene is replaced; clean shutdown.
+- **`waze-on-cluster`** (upstream 0.21.1 to 0.21.8): asks CarPlay for a fresh picture when the map stays washed out or smeared; clears stale directions when Android Auto restarts; adding a stop to a BMW route keeps BMW's map on the cluster and HUD.
+- **`robertn_waze_cluster`** (upstream 0.11.3 to 0.11.7): goes with the above.
+- **`cockpit-fullview`:** carries the log export, a service that starts only when you open an export.
+
+### Left out
+
+- bmw-apps' automatic day/night colours for the CarPlay map: the map stays dark.
+- bmw-apps' animated consumption bar: it would repaint the card up to 25 times a second and slow the map.
+- Hyperionism's reading of Amap and Baidu lanes and junctions from the screen, its live HUD map with colour filter, and its M cluster adaptation.
+
+### To check in the car
+
+- FullView moves as smoothly as in v0.9.40, and road colours stay steady while it moves.
+- With Waze or Google Maps guiding, only one turn card should show: Cockpit+'s, or the one from Maps on cluster.
+- Long media titles scroll more slowly than before (24 px/s), and evenly. The title sits in its place on the media card, changes cleanly with the song, and goes away with the card.
+- **Waze turn cards & ETA** still appear, and stop after switching the setting off.
+- With **HUD content** on Guidance only, the phone's map stays off the HUD the whole drive.
+- Studio opens from the app list, and every page answers to the iDrive controller.
+- If you use a pause setting: the overlay leaves and returns with the drive mode.
+
+### Package versions in v0.11.0
+
+- `id7_cockpit_plus`: **0.11.0**
+- `cluster-render`: **2.12.0** (upstream 0.11.8)
+- `waze-on-cluster`: **2.22.0** (upstream 0.21.8)
+- `robertn_waze_cluster`: **0.12.0** (upstream 0.11.7)
+- `cockpit-fullview`: **1.2.26**
+
 ## v0.9.40
 
 Brings in `bmw-apps/cockpit-plus-pl` v0.9.33 and v0.9.34, and the latest native components from `robertnisipeanu/idrive-apps`. Hyperionism has no new release.

@@ -57,7 +57,7 @@ function headUnit(stage, o) {
     const softImage = (n, cv) => ui._image(n, cv);
     const ui = hu.ui = live ? liveUi(hu, () => display, softImage) : {
         image: (name, cv) => display.present(name, cv, softImage),
-        _image: (name, cv) => o.image(name, cv),
+        _image: (name, cv) => (typeof o.image === 'function' ? o.image(name, cv) : undefined),
         text: async (n, t) => console.log('text', n, JSON.stringify(t)),
         cells: async (n, r, x) => console.log('cells', n, r, JSON.stringify(x)),
         rows: async (n, c) => console.log('rows', n, c),
@@ -66,7 +66,7 @@ function headUnit(stage, o) {
         open: async (n) => { console.log('open', n); if (loops[n]) shown = n; }, close: async () => {},
         isVisible: (n) => !!process.env.MGU_RENDERD_FILE && n === shown, onVisible: () => {}, comp: () => ({}),
     };
-    if (live) ui._image = (name, cv) => o.image(name, cv);
+    if (live) ui._image = (name, cv) => (typeof o.image === 'function' ? o.image(name, cv) : undefined);
     const themeFn = () => require(path.join(kitDir, 'themes')).theme(settings.get('theme'));
     const { Display } = require(path.join(kitDir, 'display'));
     settings.onChange = settings.onChange || (() => {});

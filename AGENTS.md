@@ -40,18 +40,20 @@ Keep all of these through every merge:
 - **Right widget (BC pages).** Hyperionism's Efficiency card, Vehicle health card and coloured media card replace bmw-apps' Trip, Fuel and Tire pressure pages and their media card look.
   - bmw-apps changes to those pages (`_paintRightFuel`, their `_paintRightTrip`, `tripModeLabelKey`, `odoFontSize`, the fuel card style, the `_paintRightMedia` look) don't apply here. Port only fixes that our cards also need.
   - Their spring-animated gauge bar was rejected for performance: it repaints up to 25 times a second.
-- **Data only on demand.** `SignalHub.syncDemand()` gates far more than bmw-apps does (see [Performance rules](#performance-rules)). For example, ResetLogic3/2/1 are subscribed only while the Efficiency page is on, and one handler (`applyResetLogic`) feeds both decoders.
+- **Data only on demand.** `SignalHub.syncDemand()` gates far more than bmw-apps does (see [Performance rules](#performance-rules)). For example, ResetLogic3/2/1 are subscribed only while the Efficiency page is on, and one handler (`receiveResetLogic`) feeds both decoders.
 - **FullView startup fix.** The `host_anchor` layer in `overlay_renderer.js` and its test, which runs against a fake cluster-render that applies the real host-eligibility rule. bmw-apps has its own anchor; keep ours.
-- **Media cover fix** in `media_tracker.js` (`trackGen`, `_fileCoverIsCurrent()`, `radioCover`, `coverKey`) and test 36b.
+- **Media cover fix** in `media_tracker.js` (`_trackGen`, `_canMpOwnCover()`, `_playerArtMatchesHmi()`, `radioCover`, `coverKey`, `_coverSong`) and test 36b.
 - **Media card scroll long titles** setting. With it off, the title is truncated and the marquee timer never starts.
+- **Long titles scroll on the cluster's GPU** (`_canUseMarqueeGpu()`, as Hyperionism does). bmw-apps returns `false` there, which uploads the title strip at every step.
 - **Native components.**
   - A newer idrive-apps pin.
   - No `mgu-store` or `mgu-render`: drop those parts of a merge.
   - `pan_blocks 1` (bmw-apps uses `0`, which limits a moving map to about 4 updates a second).
   - The Waze OCR runs on the extractor's screen-grab thread.
-  - The extractor runs only the reader named in `/dev/shm/cockpit-vision-mode` (`waze`, `yanosik`, `yanosik_paused` or `off`; missing or older than 10 s means `off`). Cockpit+ writes `off` while nothing shows its readings. The Waze reader also stops for the car's SOME/IP route box, but not for the phone's own guidance.
+  - The extractor runs only while `/dev/shm/cockpit-vision-mode` says `waze` (or `off`; missing or older than 10 s means `off`). Cockpit+ writes `off` while nothing shows its readings. It also stops for the car's SOME/IP route box, but not for the phone's own guidance.
   - `cockpit-fullview` leaves the cluster map's colours alone (Dark by default); bmw-apps sets them to Auto.
-- **Waze by default, Yanosik off.** `wazeTurnEta` is on and `yanosikAlerts` off by default, without a `reset`; bmw-apps has them the other way round. Only one can run (`vision_settings.js`), and Yanosik reads nothing while it is off or shown nowhere.
+- **No Yanosik.** The feature, its settings, its HUD alerts, the native reader and its bench were removed in v0.11.0: drop those parts of a merge. Tests fail if it returns. `wazeTurnEta` stays on by default, without a `reset`; bmw-apps turns it off.
+- **Menu.** Studio (`cockpit_menu.js`) is the first screen, in English; the list menu stays reachable from its System page.
 - **Maps on cluster is optional.** `robertn_waze_cluster` isn't in `requires`.
 - **Versions.** The app and each native package always get a version higher than both upstreams'.
 
@@ -78,8 +80,8 @@ Keep all of these through every merge:
 - **Ticks.** The base tick runs every 250 ms. Each fast path starts only while it is needed: the speed readout (at most 30 Hz, `onSpeedChange` → `renderSpeedFast`), media (`renderMediaFast`), the title marquee (66 ms) and the HUD lane animation (50 ms).
 - **`syncDemand()`** turns the settings into demand flags (`this._demand`). It starts and stops SOME/IP subscriptions (`_setDynSub`), UDS polls, the media and nav trackers, and the Waze extractor. It runs on every settings change and when the diagnostics screen opens or closes.
 - **Native components talk to the app only through files.**
-  - The app reads `/run/cluster-render/status.txt`, `/run/waze-on-cluster/status.json`, `/run/waze-on-cluster/waze_nav.json` and, for Yanosik, `/run/waze-on-cluster/yanosik_alert.json`.
-  - The app writes `/dev/shm/cockpit-native-zoom` and `/dev/shm/cockpit-vision-mode`, or the same names under `/tmp` where there is no `/dev/shm`.
+  - The app reads `/run/cluster-render/status.txt`, `/run/waze-on-cluster/status.json` and `/run/waze-on-cluster/waze_nav.json`.
+  - The app writes `/dev/shm/cockpit-native-zoom`, `/dev/shm/cockpit-vision-mode` and `/dev/shm/cockpit-hud-map` (`off` keeps the phone map off the HUD), or the same names under `/tmp` where there is no `/dev/shm`.
 
 | Path | What |
 | --- | --- |
@@ -87,11 +89,11 @@ Keep all of these through every merge:
 | `shared/visible.js` | The areas of the cluster and HUD that widgets must keep clear of |
 | `vendor/cauliflowermossgrape-idrive7-apps/` | The vendored kit runtime and build tools, with a few local changes (`i18n.js`, `mgu.js`, `locales/pl.json`) |
 | `native/fullview-patch.js` | Build-time edits to idrive-apps, plus `UPSTREAM_PINS` and `COCKPIT_PACKAGE_VERSIONS` |
-| `native/waze_nav/` | The C++ Waze and Yanosik extractor, copied into waze-on-cluster at build time |
+| `native/waze_nav/` | The C++ Waze extractor, copied into waze-on-cluster at build time |
 | `tools/cockpit-fullview/` | The FullView companion tool |
 | `release/`, `mgu-repo.json` | MGU Store catalog and packaging |
 | `bench/` | Desktop simulator and Waze test fixtures |
-| `test/` | `run_tests.js` (the app), `fullview_companion_test.js` (patch, catalog, extractor bench) |
+| `test/` | `run_tests.js` (the app), `fullview_companion_test.js` (patch, catalog, extractor bench), `ported_features_test.js` (Studio and other ported features) |
 
 ## Performance rules
 
@@ -101,7 +103,7 @@ Keep all of these through every merge:
 - **Create a layer only when it is first shown,** with `_ensureLayer()`. Hide it with `_setVisible()`, and don't repaint hidden layers.
 - **Paint only on change.** Build a key from everything a widget's pixels depend on (see `hudNavKey` and the turn-card key) and skip painting while it is unchanged. `_upload()` then sends only the changed rectangle. Don't force whole uploads.
 - **Stay within the upload budget.**
-  - cluster-render paces every write to the cluster under one budget of a few MB/s, which the hosted map shares. One exact picture of the 1632x540 map is about 1.3 MB, and a scrolling media title alone costs about 1 MB/s.
+  - cluster-render paces every write to the cluster under one budget of a few MB/s, which the hosted map shares. One exact picture of the 1632x540 map is about 1.3 MB, and a media title scrolled by uploading its strip costs about 640 KB/s: that is why its shader scrolls it.
   - Avoid continuous animation. If something has to move, keep its area and rate small, and measure `renderer.bytesSent` in the bench or a test.
 - **Keep the hot paths lean.** `render`, `tick`, `computeModel` and the fast paths get:
   - no file reads, synchronous I/O or `JSON.stringify` per frame (file checks are throttled, for example the slot config is re-read at most every 2 s);
@@ -127,14 +129,14 @@ Keep all of these through every merge:
 ## Testing
 
 ```sh
-npm ci                                  # test-only dependency (fast-check)
 npm run build:stub                      # builds the package that REQUIRE_DIST checks
 REQUIRE_DIST=1 node test/run_tests.js   # the app tests, as CI runs them
 node test/fullview_companion_test.js    # native patch, catalog, Waze extractor bench
+node test/ported_features_test.js       # Studio, driver profiles, log export, pauses
 npm run bench                           # desktop preview on http://localhost:8078
 ```
 
-- Every behaviour change or fix gets a test in `test/run_tests.js`. It uses a small `await test(name, fn)` harness with `assert`, and fakes for cluster-render, SOME/IP and the head unit (`kit/tools/hu-stub.js`). Both suites must pass before a commit.
+- Every behaviour change or fix gets a test in `test/run_tests.js`. It uses a small `await test(name, fn)` harness with `assert`, and fakes for cluster-render, SOME/IP and the head unit (`kit/tools/hu-stub.js`). All three suites must pass before a commit.
 - `fullview_companion_test.js` patches small stand-in files, so it can't notice upstream changes. After changing `native/fullview-patch.js` or the pin, run the skill's `check-upstream.sh` and `validate-docker.sh`. Upstream code only ever runs in containers.
 - What only the car can confirm goes under "To check in the car" in `CHANGELOG.md`.
 

@@ -65,9 +65,9 @@ jobs:
         env:
           REQUIRE_DIST: "1"
         run: |
-          npm ci
           node test/run_tests.js
           node test/fullview_companion_test.js
+          node test/ported_features_test.js
 
       - name: Fetch, patch & build open-source native MGU components (cluster-render, waze-on-cluster, robertn_waze_cluster)
         run: |

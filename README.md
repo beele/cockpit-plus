@@ -9,7 +9,7 @@ Cockpit+ is open-source software for FullView navigation and additional cockpit 
 This is an English fork of [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl), which in turn builds on the original [`Hyperionism/idrive7-cockpit-plus`](https://github.com/Hyperionism/idrive7-cockpit-plus).
 
 > [!NOTE]
-> Version `0.9.40` updates `cluster-render`, `waze-on-cluster` and Maps on cluster to Robert Nisipeanu's December 23 releases and merges bmw-apps v0.9.34: optional Yanosik alerts for iPhone (off by default), a choice of gauge style for Comfort Wings, and a corrected trip distance above 65,535 km. The FullView map now always sends small updates, which keeps it smooth and leaves it slightly softer, also when parked. Version `0.9.39` stops the FullView map from pausing every second or two while driving, and makes widget updates take less room from the map. Version `0.9.38` merges bmw-apps v0.9.32: a fourth map mode, Comfort Wings, with a curved mask fitted to the Comfort layout's panels, a coolant-only bottom-right indicator and a wider HUD headway position range. It also updates `cluster-render` and `waze-on-cluster`, whose map now steps aside on the cluster and HUD while BMW's own navigation guides a route. Version `0.9.37` makes the FullView map update faster while it moves, and stops background work for settings that are off. Version `0.9.36` adds a setting to stop long media titles from scrolling. Version `0.9.35` brought Hyperionism's Efficiency and Vehicle health cards, adjustable red warning temperatures, a sleep guard that lets the car's body module sleep, and media fixes, plus bmw-apps' steadier speed readout and better Waze street names. Version `0.9.34` keeps album art on the media widget, which could change to a placeholder a few seconds into an Android Auto track. Version `0.9.33` updated `cluster-render` and `waze-on-cluster`. Version `0.9.32` made FullView start with the car. Since `0.9.31` the whole app is in English, with one **Display language** setting for English or Polish. The Waze turn-by-turn guidance from `0.9.30` only works when Waze is open full-screen on the main CarPlay screen. See [CHANGELOG.md](CHANGELOG.md) for all changes and [upstream-diff.md](upstream-diff.md) for how this fork differs from its upstreams. The CarPlay video, map, gauge and HUD features are designed for BMW iDrive 7 with MGU and KOMBI4. Back up your car's settings before installing or configuring. Do not uninstall `mgu-store` or `mgu-deploy`.
+> Version `0.11.0` opens in a new graphical menu (Studio), adds pauses per drive mode, HUD content modes, settings per key and log export by QR code, updates the native components, and removes the Yanosik alerts of `0.9.40`. Version `0.9.40` updated `cluster-render`, `waze-on-cluster` and Maps on cluster to Robert Nisipeanu's December 23 releases and merged bmw-apps v0.9.34: a choice of gauge style for Comfort Wings, and a corrected trip distance above 65,535 km. The FullView map now always sends small updates, which keeps it smooth and leaves it slightly softer, also when parked. Version `0.9.39` stops the FullView map from pausing every second or two while driving, and makes widget updates take less room from the map. Version `0.9.38` merges bmw-apps v0.9.32: a fourth map mode, Comfort Wings, with a curved mask fitted to the Comfort layout's panels, a coolant-only bottom-right indicator and a wider HUD headway position range. It also updates `cluster-render` and `waze-on-cluster`, whose map now steps aside on the cluster and HUD while BMW's own navigation guides a route. Version `0.9.37` makes the FullView map update faster while it moves, and stops background work for settings that are off. Version `0.9.36` adds a setting to stop long media titles from scrolling. Version `0.9.35` brought Hyperionism's Efficiency and Vehicle health cards, adjustable red warning temperatures, a sleep guard that lets the car's body module sleep, and media fixes, plus bmw-apps' steadier speed readout and better Waze street names. Version `0.9.34` keeps album art on the media widget, which could change to a placeholder a few seconds into an Android Auto track. Version `0.9.33` updated `cluster-render` and `waze-on-cluster`. Version `0.9.32` made FullView start with the car. Since `0.9.31` the whole app is in English, with one **Display language** setting for English or Polish. The Waze turn-by-turn guidance from `0.9.30` only works when Waze is open full-screen on the main CarPlay screen. See [CHANGELOG.md](CHANGELOG.md) for all changes and [upstream-diff.md](upstream-diff.md) for how this fork differs from its upstreams. The CarPlay video, map, gauge and HUD features are designed for BMW iDrive 7 with MGU and KOMBI4. Back up your car's settings before installing or configuring. Do not uninstall `mgu-store` or `mgu-deploy`.
 
 ## Example FullView setup
 
@@ -21,14 +21,17 @@ This is an English fork of [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-a
 
 ## Features
 
+- **Studio menu:** a graphical settings menu with a live preview. The classic list menu is available under **System**.
 - **Four instrument-cluster map modes:** FullView with smooth edge fading, a small map in the stock `0x100` area with Cockpit+ widgets, Comfort Wings with a curved mask fitted to the inner rims of the Comfort layout's panels (the stock digital speed stays visible), and stock mode with the BMW map and BC card.
 - **GPU digital speedometer:** sport or stock typeface, four sizes, and an offset correction relative to the BMW speedometer reading.
 - **Right BC widget:** multi-source media (CarPlay, Android Auto, Bluetooth, USB, FM/DAB radio) with album or station artwork, text, an optional album line, long titles that scroll or are cut off, and a progress bar coloured by powertrain. An Efficiency card with a curved consumption gauge and the trip computer's period, distances and average speed. A Vehicle health card with tire pressures and temperatures on a drawing of the car, 12V, oil and gearbox, and alerts. A plug-in hybrid charge-completion estimate.
 - **Maneuver card and ETA:** adjustable size, background, alignment, display distance and position.
-- **Yanosik alerts (iPhone, off by default):** reads the Yanosik popup from the main CarPlay screen (speed cameras, section control, checks, stopped vehicles and more) and shows it with its distance under the maneuver card and on the HUD. It can't run together with the Waze turn cards, so switch those off first, and it needs a left-hand-drive car.
 - **Element position studio:** move cluster and HUD readouts independently.
 - **HUD:** navigation, vehicle data and distance to the vehicle ahead. Navigation mode can give way to the stock junction map.
 - **Automatic vehicle adaptation:** supports BEV, PHEV and combustion cars, including temperature, gear, battery, braking and regeneration data, with adjustable red warning temperatures for oil, coolant and gearbox.
+- **Pause per drive mode:** hands the cluster back to BMW's dials in Sport, Sport+, Comfort+ or Eco Pro.
+- **Settings per key:** optional separate settings for each BMW driver profile.
+- **Log export:** records diagnostics and offers them to a phone by QR code.
 - **Sleep guard:** stops all diagnostic requests once the car is locked and left or the head unit goes to sleep, so the car can sleep.
 
 ## MGU Store source contents
@@ -37,11 +40,11 @@ This repository builds packages from Robert Nisipeanu's current sources in [`rob
 
 | Component | Type | Version | Purpose |
 | --- | --- | --- | --- |
-| `cluster-render` | Tool | `2.11.0` (upstream `0.11.0`) | Renders the cluster and HUD layers, GPU text and map edge fading |
-| `waze-on-cluster` | Tool | `2.21.1` (upstream `0.21.1`) | FullView `1632x720`, the Waze and Yanosik readers, and projection onto the cluster and HUD |
-| `robertn_waze_cluster` | Optional app | `0.11.4` (upstream `0.11.3`) | "Maps on cluster" control and diagnostics panel |
-| `cockpit-fullview` | Tool | `1.1.3` | FullView mode and map update configuration, and repair of conflicting settings |
-| `id7_cockpit_plus` | App | `0.9.40` | Menu, cluster widgets and HUD |
+| `cluster-render` | Tool | `2.12.0` (upstream `0.11.8`) | Renders the cluster and HUD layers, GPU text and map edge fading |
+| `waze-on-cluster` | Tool | `2.22.0` (upstream `0.21.8`) | FullView `1632x720`, Waze extractor diagnostics, and projection onto the cluster and HUD |
+| `robertn_waze_cluster` | Optional app | `0.12.0` (upstream `0.11.7`) | "Maps on cluster" control and diagnostics panel |
+| `cockpit-fullview` | Tool | `1.2.26` | FullView mode configuration, repair of conflicting settings, and log export by QR code |
+| `id7_cockpit_plus` | App | `0.11.0` | Graphical settings menu, cluster widgets and HUD |
 
 ## Installing from MGU Store
 
@@ -75,9 +78,9 @@ python3 vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py --app-root .
 Run the repository tests and the FullView tool tests:
 
 ```sh
-npm ci   # test-only dependency: fast-check
 REQUIRE_DIST=1 node test/run_tests.js
 node test/fullview_companion_test.js
+node test/ported_features_test.js
 ```
 
 Start the desktop preview with:

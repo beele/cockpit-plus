@@ -7,6 +7,7 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const childProcess = require('child_process');
@@ -81,11 +82,13 @@ function testActivateAndDeactivateWithExistingLocalConf() {
   const featuresOut = fs.readFileSync(path.join(wocDir, 'features.conf'), 'utf8');
   assert.ok(/^\s*hosted_vpp_scale\s*=\s*1\s*$/m.test(featuresOut), 'must enable hosted_vpp_scale in features.conf');
   assert.ok(/^\s*always_packed\s*=\s*1\s*$/m.test(featuresOut), 'must enable always_packed in features.conf');
-  assert.strictEqual(fs.existsSync(path.join(wocDir, 'state', 'carplay-view.json')), false, 'the CarPlay map colours stay the driver\'s choice (Dark by default)');
+  // Cockpit+ leaves the CarPlay map's colours to the user (Maps on cluster, Dark by default)
+  assert.strictEqual(fs.existsSync(path.join(wocDir, 'state', 'carplay-view.json')), false);
 
   // Idempotent second activate must not overwrite .cockpit-bak backup
   fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.local.conf'), updatedLocal + '\nspeed_pod = 0\n', 'utf8');
-  activate({ wocDir, skipSystemctl: true, mockLog });
+  const secondAct = activate({ wocDir, skipSystemctl: true, mockLog });
+  assert.ok(secondAct.status);
   assert.strictEqual(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.local.conf.cockpit-bak'), 'utf8'), origLocal);
 
   const deactRes = deactivate({ wocDir, skipSystemctl: true, mockLog });
@@ -194,10 +197,10 @@ function testActivatePendingRecoveryWhenWazeArrivesLater() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.9.40');
-  assert.strictEqual(appJson.requires['cluster-render'], '2.11.0');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.21.1');
-  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.3');
+  assert.strictEqual(appJson.version, '0.11.0');
+  assert.strictEqual(appJson.requires['cluster-render'], '2.12.0');
+  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.22.0');
+  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.26');
 
   const dryRes = childProcess.execFileSync(
     process.execPath,
@@ -215,19 +218,19 @@ function testAppRequiresAndSchema2Catalog() {
   const appEntry = catalog.components.find((c) => c.id === 'id7_cockpit_plus');
   assert.ok(toolEntry && toolEntry.kind === 'tool' && toolEntry.artifact && toolEntry.artifact.sha256);
   assert.ok(appEntry && appEntry.kind === 'app' && appEntry.artifact && appEntry.artifact.sha256);
-  assert.deepStrictEqual(toolEntry.requires, { 'cluster-render': '2.11.0', 'waze-on-cluster': '2.21.1' });
+  assert.deepStrictEqual(toolEntry.requires, { 'cluster-render': '2.12.0', 'waze-on-cluster': '2.22.0' });
   assert.ok(toolEntry.texts && toolEntry.texts['zh-CN'] && toolEntry.texts['zh-CN'].title, 'tool catalog entry must include zh-CN texts');
   assert.ok(appEntry.texts && appEntry.texts['zh-CN'] && appEntry.texts['zh-CN'].title, 'app catalog entry must include zh-CN texts');
   assert.ok(toolEntry.texts && toolEntry.texts['zh-TW'] && toolEntry.texts['zh-TW'].title, 'tool catalog entry must include zh-TW texts');
   assert.ok(appEntry.texts && appEntry.texts['zh-TW'] && appEntry.texts['zh-TW'].title, 'app catalog entry must include zh-TW texts');
   assert.strictEqual(appEntry.requires['robertn_waze_cluster'], undefined, 'Maps on cluster stays optional');
   assert.strictEqual(appEntry.requires['cockpit-fullview'], toolEntry.version);
-  assert.strictEqual(appEntry.texts.pl, undefined, 'the store texts are English; no Polish block from bmw-apps');
+  assert.strictEqual(appEntry.title, 'Cockpit+');
 
   const sorted = sortComponentsForInstall([
     appEntry,
     toolEntry,
-    { id: 'waze-on-cluster', kind: 'tool', requires: { 'cluster-render': '2.11.0' } },
+    { id: 'waze-on-cluster', kind: 'tool', requires: { 'cluster-render': '2.12.0' } },
     { id: 'cluster-render', kind: 'tool' },
     { id: 'app-privacy', kind: 'tool' },
   ]);
@@ -236,17 +239,19 @@ function testAppRequiresAndSchema2Catalog() {
     ['app-privacy', 'cluster-render', 'waze-on-cluster', 'cockpit-fullview', 'id7_cockpit_plus'],
     'catalog order must place waze-on-cluster & cluster-render before cockpit-fullview'
   );
+  assert.strictEqual(appEntry.texts.pl, undefined, 'the store texts are English; no Polish block from bmw-apps');
 
   const toolTgz = path.join(ROOT, 'dist', toolEntry.artifact.name);
   const verifiedTool = verifyToolPackage(toolTgz);
   assert.strictEqual(verifiedTool.id, 'cockpit-fullview');
-  assert.deepStrictEqual(verifiedTool.requires, { 'cluster-render': '2.11.0', 'waze-on-cluster': '2.21.1' });
+  assert.deepStrictEqual(verifiedTool.requires, { 'cluster-render': '2.12.0', 'waze-on-cluster': '2.22.0' });
   const entries = readTarEntries(toolTgz);
   assert.ok(entries.has('component.json'));
   assert.ok(entries.has('files/cockpit_fullview.js'));
 
   const mguStoreMeta = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'mgu-store.json'), 'utf8'));
   assert.ok(mguStoreMeta.apps && mguStoreMeta.apps.id7_cockpit_plus);
+  assert.strictEqual(mguStoreMeta.apps.id7_cockpit_plus.title, 'Cockpit+');
 }
 
 function testFullviewUpstreamPatcherAndExtraCatalog() {
@@ -360,7 +365,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    h.edge.dim = (uint32_t)ev[3];',
     '    h.edge.blur = (uint32_t)ev[4];'
   ].join('\n'), 'utf8');
-  fs.writeFileSync(path.join(crDir, 'component.json'), JSON.stringify({ id: 'cluster-render', kind: 'tool', version: '0.11.0' }), 'utf8');
+  fs.writeFileSync(path.join(crDir, 'component.json'), JSON.stringify({ id: 'cluster-render', kind: 'tool', version: '0.11.8' }), 'utf8');
   fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'tex_size = 1088x480\nhosted_vpp_scale = 0\nalways_packed = 0\nidle_ms = 60000\nstall_ms = 6000\npan_blocks = 1\ntex_level_bits = 2\ndirty_threshold = 8\ndirty_settle_ms = 1000\ntarget_fps = 30\npicture_fps = 0\n', 'utf8');
   fs.writeFileSync(
     path.join(wocDir, 'patch', 'patchd.js'),
@@ -426,7 +431,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     'utf8'
   );
   fs.mkdirSync(path.join(wocDir, 'test'), { recursive: true });
-  // Makefile and main.cpp lines as in waze-on-cluster 0.16.x (guidance_hook, cluster_nav_view)
+  // Makefile and main.cpp lines as in waze-on-cluster 0.21.x
   fs.writeFileSync(
     path.join(wocDir, 'Makefile'),
     [
@@ -443,6 +448,38 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   fs.writeFileSync(
     path.join(wocDir, 'src', 'keys.cpp'),
     'void define_keys(cld::Config *cfg) {\n    cfg->define("guidance", "1");\n}\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(wocDir, 'src', 'map_feeds.h'),
+    'class MapFeeds {\n    void set_bmw_route(bool on);\n    bool bmw_route_ = false;\n};\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(wocDir, 'src', 'map_feeds.cpp'),
+    [
+      'void MapFeeds::follow() {',
+      '    const bool cluster_on = cluster_on_ && !bmw_route_, hud_on = hud_on_ && !bmw_route_;',
+      '}',
+      'void MapFeeds::set_bmw_route(bool on)',
+      '{',
+      '    if (on == bmw_route_)',
+      '        return;',
+      '    bmw_route_ = on;',
+      '    log_info(on ? "BMW\'s route guides: the map steps aside on the cluster and the HUD"',
+      '                : "BMW\'s route ends: the map back where Show on puts it");',
+      '    follow();',
+      '}'
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(wocDir, 'test', 'map_feed_test.cpp'),
+    [
+      '           !layer_on(0) && shown(2) && feeds.hud_feed()->scaled_frames() == 1 && !hud_px().empty());',
+      '        feeds.set_cluster(true);',
+      '        bpump(1500, &f6);'
+    ].join('\n'),
     'utf8'
   );
   fs.writeFileSync(
@@ -479,10 +516,10 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     ].join('\n'),
     'utf8'
   );
-  fs.writeFileSync(path.join(wocDir, 'component.json'), JSON.stringify({ id: 'waze-on-cluster', kind: 'tool', version: '0.21.1', requires: { 'cluster-render': '0.9.2' } }), 'utf8');
+  fs.writeFileSync(path.join(wocDir, 'component.json'), JSON.stringify({ id: 'waze-on-cluster', kind: 'tool', version: '0.21.8', requires: { 'cluster-render': '0.9.2' } }), 'utf8');
   fs.writeFileSync(path.join(wocAppDir, 'release.json'), JSON.stringify({ requires: { 'waze-on-cluster': '0.18.2' } }), 'utf8');
-  fs.writeFileSync(path.join(wocAppDir, 'package', 'package.json'), JSON.stringify({ name: 'robertn_waze_cluster', version: '0.11.3' }), 'utf8');
-  fs.writeFileSync(path.join(wocAppDir, 'mgu-app.json'), JSON.stringify({ id: 'robertn_waze_cluster', version: '0.11.3' }), 'utf8');
+  fs.writeFileSync(path.join(wocAppDir, 'package', 'package.json'), JSON.stringify({ name: 'robertn_waze_cluster', version: '0.11.7' }), 'utf8');
+  fs.writeFileSync(path.join(wocAppDir, 'mgu-app.json'), JSON.stringify({ id: 'robertn_waze_cluster', version: '0.11.7' }), 'utf8');
   fs.writeFileSync(
     path.join(wocAppDir, 'src', 'waze_cluster_control.js'),
     "const SIZE = '1088x480';\nfunction outdated(ps) { return !!((ps.mode && ps.mode !== 'avb') || (ps.panel && ps.panel !== 'high') || (ps.res && ps.res !== SIZE) || ps.safe || ps.mapurl === 'outdated'); }\n",
@@ -490,9 +527,9 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
 
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.11.0');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.21.1');
-  assert.strictEqual(res.robertnWazeAppVersion, '0.11.4');
+  assert.strictEqual(res.clusterRenderVersion, '2.12.0');
+  assert.strictEqual(res.wazeOnClusterVersion, '2.22.0');
+  assert.strictEqual(res.robertnWazeAppVersion, '0.12.0');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('kMaskAtlasFragmentShader'));
@@ -517,6 +554,11 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(vlCppOut.includes('want_mask != masked_quads_ && (atlas_quad_ || block_quad_)'));
   assert.ok(vlCppOut.includes('!p_.always_packed && atlas_buf_'));
   assert.ok(vlCppOut.includes('(!atlas_quad_ && !block_quad_)'));
+  // Indexed ("dictionary") maps are masked too, with a block shader built for their encoding
+  const vlHOut = fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8');
+  const srvOut = fs.readFileSync(path.join(crDir, 'src', 'server.cpp'), 'utf8');
+  assert.ok(vlHOut.includes('mask_block_shader') || vlCppOut.includes('mask_block_shader'));
+  assert.ok(srvOut.includes('host_mask_wings'), 'hello must report the wings mask revision');
   // A dictionary (indexed blocks) layer has its own masked shader and keeps its u_indexed uniform
   assert.ok(vlCppOut.includes('std::string mask_block_shader(bool indexed)'));
   assert.ok(vlCppOut.includes('const bool masked = edge_.has_mask() && mask_fx_[0] && mask_fx_[1];'));
@@ -531,6 +573,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.h'), 'utf8').includes('mask_effects()'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('Compositor::mask_effects()'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('h.edge.any()'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('if (ed.has_mask() && !mask_effects())'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('mask_fx_[0], mask_fx_[video->dictionary() ? 2 : 1])'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.h'), 'utf8').includes('bool mask_effects();'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'server.cpp'), 'utf8').includes('"host_mask"'));
@@ -539,8 +582,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(srvCpp.includes('32, 4, 160}'), 'server.cpp edge_max must allow mask_mode 4');
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(crDir, 'component.json'), 'utf8')).uninstallable, true);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocDir, 'component.json'), 'utf8')).uninstallable, true);
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.11.4');
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.11.4');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.12.0');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.12.0');
   assert.ok(fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8').includes("ps.res !== '1632x720'"));
   const patchedWazeControl = fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8');
   assert.ok(patchedWazeControl.includes("ps.res !== '1632x720'"));
@@ -567,6 +610,11 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(/^\s*tex_size\s*=\s*1632x720\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*idle_ms\s*=\s*600000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*stall_ms\s*=\s*60000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'keys.cpp'), 'utf8').includes('hud_map_mode_path'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8').includes('hud_map_mode_path = /dev/shm/cockpit-hud-map'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'map_feeds.h'), 'utf8').includes('set_cockpit_hud_off'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'map_feeds.cpp'), 'utf8').includes('!cockpit_hud_off_'));
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'main.cpp'), 'utf8').includes('read_cockpit_hud_map_mode'));
   assert.ok(/^\s*hosted_vpp_scale\s*=\s*0\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*always_packed\s*=\s*0\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   const qualityConfig = fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8');
@@ -588,9 +636,12 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(wocMk.includes('src/guidance_hook.cpp src/guidance_link.cpp src/waze_nav_vision.cpp \\'), 'WOC_SRC must build the Waze extractor');
   assert.ok(wocMk.includes('$(BUILD)/host/route_box_test $(BUILD)/host/waze_nav_vision_test $(BUILD)/host/guidance_hook_test \\'), 'CPP_TESTS must run the Waze extractor test');
   assert.ok(/\$\(eval \$\(call host_test,guidance_hook,[^\n]*\)\)\n\n\$\(BUILD\)\/host\/waze_nav_vision_test: /.test(wocMk), 'waze_nav_vision_test rule must follow guidance_hook\'s, on its own line');
+  assert.ok(fs.readFileSync(path.join(wocDir, 'test', 'map_feed_test.cpp'), 'utf8').includes('feeds.set_cockpit_hud_off(true);'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'keys.cpp'), 'utf8').includes('"waze_nav"'));
   const wocMain = fs.readFileSync(path.join(wocDir, 'src', 'main.cpp'), 'utf8');
   assert.ok(wocMain.includes('WazeNavExtractor'));
+  assert.ok(wocMain.includes('COCKPIT_VISION_MODE') && wocMain.includes('waze_nav.idle(now);'), 'the Waze reader must follow Cockpit+\'s switch');
+  assert.ok(wocMain.includes('bool someip_active() const'));
   assert.ok(wocMain.includes('{"always_packed", 0, 1}, {"waze_nav", 0, 1}, {"waze_nav_fps", 0, 10},     {"map_updates", 0, 1}};'),
     'the Waze extractor\'s config ranges must go in beside 0.16.6\'s map_updates');
   assert.ok(
@@ -600,8 +651,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(/bool someip_active\(\) const \{[^\n]*\}\n\n    void tick\(int64_t now, bool guiding\)/.test(wocMain), 'someip_active() goes in before Server\'s tick');
   assert.ok(/&hud_part\)\) \{\n            if \(!same\) \{[\s\S]*waze_nav\.update_cluster_frame\([^\n]*\n            \}\n            if \(!same && share\.wanted\(\)\)/.test(wocMain),
     'the extractor sees each new frame before it is shared and offered');
-  assert.ok(wocMain.includes('read_cockpit_vision_mode(cfg.str("vision_mode_path")') && wocMain.includes('yanosik.tick(carplay_session, now);'),
-    'Cockpit+\'s vision mode picks the Waze or the Yanosik reader');
+  assert.ok(wocMain.includes('read_cockpit_vision_mode(cfg.str("vision_mode_path")') && !/yanosik/i.test(wocMain),
+    'Cockpit+\'s vision mode switches the Waze reader, the only one');
   assert.ok(/^\s*waze_nav\s*=\s*1\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
 
   // mgu-render is no longer built or published here (v0.9.35): no mgu-store pin, no patch step
@@ -1240,50 +1291,6 @@ async function testBenchWazeVisionExtractorAndFixtures() {
     });
     assert.strictEqual(sJit.snapshot.eta_text, '14:32', '2-frame ETA agreement must commit clock even when Row 2 flickers');
     assert.strictEqual(sJit.snapshot.remain_m, 9400, 'ETA commit preserves previous valid remain_m across noisy frame');
-
-    // Yanosik fixtures (6 real screenshots + 1 synthetic accident + 3 negative controls) + Waze mode isolation
-    const yanFixtures = wazeProbe.listYanosikFixtures();
-    assert.strictEqual(yanFixtures.length, 10, 'Expected 7 positive Yanosik fixtures + 3 negative controls');
-    for (const item of yanFixtures) {
-      const imgPath = path.join(wazeProbe.YANOSIK_FIXTURES_DIR, item.file);
-      assert.ok(fs.existsSync(imgPath), 'Missing Yanosik fixture image: ' + item.file);
-      const yres = await worker.probeYanosikImage(imgPath, { ts_ms: 40000, single_shot: true, live: true, reset: true });
-      assert.strictEqual(yres.raw_popup.valid, Boolean(item.expected.popup_visible), item.id + ' popup_visible');
-      assert.strictEqual(yres.carplay_visible, Boolean(item.expected.carplay_visible), item.id + ' carplay_visible');
-      assert.strictEqual(yres.snapshot.popup_visible, Boolean(item.expected.popup_visible), item.id + ' snap popup_visible');
-      assert.strictEqual(yres.snapshot.carplay_visible, Boolean(item.expected.carplay_visible), item.id + ' snap carplay_visible');
-      assert.strictEqual(yres.snapshot.card_visible, undefined, 'Yanosik snapshot must never emit Waze card fields');
-      if (item.expected.popup_visible) {
-        assert.strictEqual(yres.raw_popup.layout, item.expected.layout, item.id + ' layout');
-        assert.strictEqual(yres.raw_popup.category, item.expected.category, item.id + ' category');
-        assert.strictEqual(yres.raw_popup.dist_m, item.expected.dist_m, item.id + ' dist_m');
-        assert.strictEqual(yres.raw_popup.night, Boolean(item.expected.night), item.id + ' night');
-        assert.strictEqual(yres.snapshot.category, item.expected.category, item.id + ' snap category');
-        assert.strictEqual(yres.snapshot.dist_m, item.expected.dist_m, item.id + ' snap dist_m');
-      } else {
-        assert.strictEqual(yres.snapshot.category, '', item.id + ' negative control clears category');
-        assert.strictEqual(yres.snapshot.dist_m, -1, item.id + ' negative control clears dist_m');
-      }
-    }
-
-    // 2-frame debounce in Yanosik stream mode (single_shot: false)
-    const yanIns = path.join(wazeProbe.YANOSIK_FIXTURES_DIR, 'inspekcja.JPG');
-    const y1 = await worker.probeYanosikImage(yanIns, { ts_ms: 50000, single_shot: false, reset: true });
-    assert.strictEqual(y1.raw_popup.valid, true);
-    assert.strictEqual(y1.snapshot.category, '', '1st Yanosik stream frame waits for 2-frame agree');
-    const y2 = await worker.probeYanosikImage(yanIns, { ts_ms: 50250, single_shot: false, reset: false });
-    assert.strictEqual(y2.snapshot.category, 'inspection', '2nd Yanosik stream frame commits category');
-    assert.strictEqual(y2.snapshot.dist_m, 300, '2nd Yanosik stream frame commits dist_m');
-
-    // Also test a synthetic non-CarPlay frame (BMW menu) -> carplay_visible=false, popup_visible=false
-    const darkYan = Buffer.alloc(1264 * 160 * 3, 18);
-    const darkDock = Buffer.alloc(160 * 720 * 3, 18);
-    const yMenu = await worker.probeYanosikFrame({
-      ts_ms: 51000, yw: 1264, yh: 160, dw: 160, dh: 720,
-      yanRgb: darkYan, dockRgb: darkDock, single_shot: true, live: true, reset: true,
-    });
-    assert.strictEqual(yMenu.carplay_visible, false, 'uniform non-CarPlay dock must report carplay_visible=false');
-    assert.strictEqual(yMenu.raw_popup.valid, false, 'dark menu frame must report popup_visible=false');
   } finally {
     worker.close();
   }
@@ -1425,16 +1432,11 @@ async function testBenchRunAppWazeSync() {
     assert.strictEqual(latestSettingsValues.mapBezelFeather, 'custom', 'reset=6 must force mapBezelFeather to custom');
     assert.strictEqual(latestSettingsValues.mapBezelFeatherCustomPx, 160, 'reset=6 must force mapBezelFeatherCustomPx to 160');
     assert.strictEqual(latestSettingsValues.wazeTurnEta, true, 'an update keeps the Waze turn cards on');
-    assert.strictEqual(latestSettingsValues.yanosikAlerts, false, 'Yanosik alerts stay off until switched on');
     const savedSettings = JSON.parse(fs.readFileSync(legacySettingsPath, 'utf8'));
     assert.strictEqual(savedSettings.mapBezelFeather, 'custom');
     assert.strictEqual(savedSettings.mapBezelFeatherCustomPx, 160);
     assert.strictEqual(savedSettings._reset_mapBezelFeather, 6);
     assert.strictEqual(savedSettings._reset_mapBezelFeatherCustomPx, 6);
-    worker.send({ t: 'vision_mode', mode: 'yanosik' });
-    await waitFor(() => latestSettingsValues && latestSettingsValues.wazeTurnEta === false && latestSettingsValues.yanosikAlerts === true, 3000, 'Switching bench worker to yanosik vision mode failed');
-    worker.send({ t: 'vision_mode', mode: 'waze' });
-    await waitFor(() => latestSettingsValues && latestSettingsValues.wazeTurnEta === true && latestSettingsValues.yanosikAlerts === false, 3000, 'Switching bench worker to waze vision mode failed');
     await new Promise((r) => setTimeout(r, 500));
     worker.send({ t: 'signals', mode: 'manual', values: { speed: 62, rpm: 1850, gear: 5, stage: 'D', program: 'D', navActive: true, navSource: 'someip' } });
     await new Promise((r) => setTimeout(r, 300));
@@ -1463,324 +1465,6 @@ async function testBenchRunAppWazeSync() {
   }
 }
 
-async function testBenchRunAppYanosikSync() {
-  const uiHtml = fs.readFileSync(path.join(ROOT, 'bench', 'ui.html'), 'utf8');
-  const scriptMatch = uiHtml.match(/<script>([\s\S]*?)<\/script>/);
-  assert.ok(scriptMatch, 'Expected <script> block in bench/ui.html');
-  new vm.Script(scriptMatch[1], { filename: 'bench/ui.html' });
-  ['yanosikFileInput', 'yanosikFixtureBtns', '/yanosik/fixture', '/yanosik/frame', '/vision-mode'].forEach((tok) => {
-    assert.ok(uiHtml.includes(tok), 'Expected Yanosik UI token in bench/ui.html: ' + tok);
-  });
-
-  const wazeProbe = require(path.join(ROOT, 'bench', 'waze_probe_host'));
-  const builtDir = path.join(ROOT, 'dist', 'id7_cockpit_plus');
-  assert.ok(fs.existsSync(path.join(builtDir, 'source', 'javascript', 'app.js')), 'Expected built dist/id7_cockpit_plus bundle');
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-yanosik-sim-'));
-  const dataDir = path.join(tmpDir, 'data');
-  const ipcSock = path.join(tmpDir, 'bench-ipc.sock');
-  fs.mkdirSync(dataDir, { recursive: true });
-
-  const srv = childProcess.spawn(process.execPath, [path.join(ROOT, 'bench', 'server.js')], {
-    cwd: ROOT,
-    env: Object.assign({}, process.env, {
-      PORT: '0',
-      BENCH_SKIP_BUILD: '1',
-      BENCH_STAGE_DIR: builtDir,
-      BENCH_DATA_DIR: dataDir,
-      BENCH_SOCK: ipcSock,
-    }),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  let listenPort = 0;
-  let outBuf = '';
-  let stderrText = '';
-  let lastYanosikDiag = null;
-  let exited = false;
-  const scanLine = (line) => {
-    const pm = line.match(/bench listening at http:\/\/127\.0\.0\.1:(\d+)/);
-    if (pm) listenPort = Number(pm[1]);
-    const ym = line.match(/yanosik_diag:\s*(\{.*\})/);
-    if (ym) { try { lastYanosikDiag = JSON.parse(ym[1]); } catch (e) {} }
-  };
-  srv.stdout.on('data', (chunk) => {
-    outBuf += chunk.toString('utf8');
-    let nl;
-    while ((nl = outBuf.indexOf('\n')) >= 0) {
-      scanLine(outBuf.slice(0, nl));
-      outBuf = outBuf.slice(nl + 1);
-    }
-  });
-  srv.stderr.on('data', (chunk) => { stderrText += chunk.toString('utf8'); });
-  srv.on('exit', () => { exited = true; });
-
-  const reqHttp = (method, reqPath, body, headers) => new Promise((resolve, reject) => {
-    const r = http.request({
-      host: '127.0.0.1',
-      port: listenPort,
-      path: reqPath,
-      method,
-      headers: headers || {},
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (d) => chunks.push(d));
-      res.on('end', () => resolve({
-        status: res.statusCode,
-        headers: res.headers,
-        body: Buffer.concat(chunks),
-      }));
-    });
-    r.on('error', reject);
-    if (body) r.write(body);
-    r.end();
-  });
-
-  const waitFor = async (pred, timeoutMs, msg) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (exited) throw new Error('bench/server.js exited prematurely: ' + stderrText);
-      if (await pred()) return;
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    throw new Error(msg + ' (port=' + listenPort + ', diag=' + JSON.stringify(lastYanosikDiag) + ', stderr=' + stderrText + ')');
-  };
-
-  try {
-    await waitFor(async () => {
-      if (listenPort <= 0) return false;
-      try {
-        const stRes = await reqHttp('GET', '/state');
-        if (stRes.status !== 200) return false;
-        const st = JSON.parse(stRes.body.toString('utf8'));
-        return st.running === true && st.layerCount > 0;
-      } catch (e) {
-        return false;
-      }
-    }, 10000, 'Expected bench/server.js startup and running Cockpit+ worker');
-
-    // 1. Fixture list + image serving (JPEG + sibling PNG negative control + traversal guard)
-    const fxRes = await reqHttp('GET', '/yanosik/fixtures');
-    assert.strictEqual(fxRes.status, 200);
-    const fxJson = JSON.parse(fxRes.body.toString('utf8'));
-    assert.strictEqual(fxJson.fixtures.length, 10);
-
-    const jpgRes = await reqHttp('GET', '/yanosik/fixture-img/yanosik_inspekcja_300m');
-    assert.strictEqual(jpgRes.status, 200);
-    assert.strictEqual(jpgRes.headers['content-type'], 'image/jpeg');
-    assert.strictEqual(jpgRes.body[0], 0xff);
-    assert.strictEqual(jpgRes.body[1], 0xd8);
-
-    const pngNegRes = await reqHttp('GET', '/yanosik/fixture-img/neg_gmaps_green_eta');
-    assert.strictEqual(pngNegRes.status, 200);
-    assert.strictEqual(pngNegRes.headers['content-type'], 'image/png');
-    assert.strictEqual(pngNegRes.body.slice(0, 4).toString('hex'), '89504e47');
-
-    const badRes = await reqHttp('GET', '/yanosik/fixture-img/' + encodeURIComponent('../package.json'));
-    assert.strictEqual(badRes.status, 404);
-
-    // 2. Switch out of demo telemetry into manual signals and enable Yanosik vision mode
-    const sigRes = await reqHttp(
-      'POST',
-      '/signals',
-      JSON.stringify({
-        mode: 'manual',
-        values: { speed: 62, rpm: 1850, gear: 5, stage: 'D', program: 'D', navActive: true, navSource: 'someip' },
-      }),
-      { 'content-type': 'application/json' }
-    );
-    assert.strictEqual(sigRes.status, 204);
-    const vmRes = await reqHttp('POST', '/vision-mode', JSON.stringify({ mode: 'yanosik' }), { 'content-type': 'application/json' });
-    assert.strictEqual(vmRes.status, 204);
-    const visionModeFile = path.join(dataDir, 'ipc', 'cockpit-vision-mode');
-    await waitFor(
-      () => fs.existsSync(visionModeFile) && fs.readFileSync(visionModeFile, 'utf8').trim() === 'yanosik' && lastYanosikDiag !== null,
-      5000,
-      'Expected vision mode file to switch to yanosik and YanosikTracker diag to emit'
-    );
-
-    // 3. Submit Yanosik CarPlay PNG fixture through C++ probe -> yanosik_alert.json -> rendered panel bar layer
-    const fotoradarRes = await reqHttp('POST', '/yanosik/fixture', JSON.stringify({ id: 'yanosik_fotoradar_na_swiatlach_650m_night' }), { 'content-type': 'application/json' });
-    assert.strictEqual(fotoradarRes.status, 200);
-    const fotoJson = JSON.parse(fotoradarRes.body.toString('utf8'));
-    assert.strictEqual(fotoJson.raw_popup.category, 'speed_camera');
-    assert.strictEqual(fotoJson.raw_popup.dist_m, 650);
-    assert.strictEqual(fotoJson.carplay_visible, true);
-
-    await waitFor(async () => {
-      if (!lastYanosikDiag || !lastYanosikDiag.active || lastYanosikDiag.category !== 'speed_camera') return false;
-      const stRes = await reqHttp('GET', '/state');
-      const st = JSON.parse(stRes.body.toString('utf8'));
-      return Array.isArray(st.layers) &&
-        st.layers.some((l) => l.target === 'panel' && l.z === 16 && l.visible) &&
-        st.layers.some((l) => l.target === 'hud' && l.z === 15 && l.visible);
-    }, 5000, 'Expected Yanosik fixture to trigger active panel Alert_Bar (z=16) and HUD text layer (z=15)');
-
-    // 4. Upload raw JPEG screenshots via POST /yanosik/frame (inspection 300 m + unmarked_police 2.9 km)
-    const insBytes = fs.readFileSync(path.join(wazeProbe.YANOSIK_FIXTURES_DIR, 'inspekcja.JPG'));
-    const upRes = await reqHttp('POST', '/yanosik/frame?single_shot=1&live=1&reset=1&label=test_upload', insBytes, { 'content-type': 'image/jpeg' });
-    assert.strictEqual(upRes.status, 200);
-    const upJson = JSON.parse(upRes.body.toString('utf8'));
-    assert.strictEqual(upJson.raw_popup.category, 'inspection');
-    assert.strictEqual(upJson.raw_popup.dist_m, 300);
-    await waitFor(() => lastYanosikDiag && lastYanosikDiag.category === 'inspection', 3000, 'Expected custom JPEG upload to update YanosikTracker category');
-
-    const nieRes = await reqHttp('POST', '/yanosik/fixture', JSON.stringify({ id: 'yanosik_nieoznakowani_2_9km' }), { 'content-type': 'application/json' });
-    assert.strictEqual(nieRes.status, 200);
-    const nieJson = JSON.parse(nieRes.body.toString('utf8'));
-    assert.strictEqual(nieJson.raw_popup.category, 'unmarked_police');
-    assert.strictEqual(nieJson.raw_popup.dist_m, 2900);
-    assert.strictEqual(nieJson.raw_popup.icon_color, 6);
-    await waitFor(() => lastYanosikDiag && lastYanosikDiag.category === 'unmarked_police' && lastYanosikDiag.distM === 2900, 3000, 'Expected nieoznakowani.JPG to update YanosikTracker to unmarked_police 2900 m');
-
-    const accRes = await reqHttp('POST', '/yanosik/fixture', JSON.stringify({ id: 'yanosik_wypadek_450m_sim' }), { 'content-type': 'application/json' });
-    assert.strictEqual(accRes.status, 200);
-    const accJson = JSON.parse(accRes.body.toString('utf8'));
-    assert.strictEqual(accJson.raw_popup.category, 'accident');
-    assert.strictEqual(accJson.raw_popup.dist_m, 450);
-    assert.strictEqual(accJson.raw_popup.icon_color, 5);
-    await waitFor(() => lastYanosikDiag && lastYanosikDiag.category === 'accident' && lastYanosikDiag.distM === 450, 3000, 'Expected wypadek_sim.png to update YanosikTracker to accident 450 m');
-
-    // 5. Submit binary RGBA crop via POST /yanosik/frame (matching browser video/canvas upload path)
-    const darkRgba = Buffer.alloc((1264 * 160 + 160 * 720) * 4, 18);
-    const binRes = await reqHttp('POST', '/yanosik/frame?yw=1264&yh=160&dw=160&dh=720&fmt=rgba&single_shot=1&live=1&reset=1', darkRgba, { 'content-type': 'application/octet-stream' });
-    assert.strictEqual(binRes.status, 200);
-    const binJson = JSON.parse(binRes.body.toString('utf8'));
-    assert.strictEqual(binJson.carplay_visible, false);
-    assert.strictEqual(binJson.raw_popup.valid, false);
-
-    // 6. Clear Yanosik -> drops active alert and hides z=16 panel bar
-    const clrRes = await reqHttp('POST', '/yanosik/clear');
-    assert.strictEqual(clrRes.status, 200);
-    await waitFor(async () => {
-      if (!lastYanosikDiag || lastYanosikDiag.active || lastYanosikDiag.reason !== 'carplay_disconnected') return false;
-      const stRes = await reqHttp('GET', '/state');
-      const st = JSON.parse(stRes.body.toString('utf8'));
-      return !st.layers.some((l) => l.target === 'panel' && l.z === 16 && l.visible) &&
-        !st.layers.some((l) => l.target === 'hud' && l.z === 15 && l.visible);
-    }, 3000, 'Expected /yanosik/clear to withdraw alert and hide z=16 panel and z=15 HUD layers');
-  } finally {
-    if (!exited) {
-      try { srv.kill('SIGTERM'); } catch (e) {}
-      await new Promise((r) => setTimeout(r, 200));
-      if (!exited) {
-        try { srv.kill('SIGKILL'); } catch (e) {}
-      }
-    }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-}
-
-function testYanosikSpeedometerCountdown() {
-  const { YanosikTracker, STALE_FILE_MS } = require(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'yanosik_tracker'));
-  const { formatYanosikDistance } = require(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'yanosik_format'));
-  const trk = new YanosikTracker({ pollIntervalMs: 100000, getLanguage: () => 'pl' });
-  let wall = 1700000200000;
-  let m = 1000;
-
-  // 1. KONTROLA 1.4 km: stays active while stopped > 60 s and after CarPlay popup dismisses;
-  //    updates every 100 m (1,4 -> 1,3 -> 1,2 -> 1,1 -> 1,0 -> 900 m -> ... -> 100 m) and drops at 0 m.
-  trk.feedRaw({
-    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-    popup_visible: true, category: 'police_check', dist_m: 1400
-  }, m);
-  let snap = trk.snapshot(wall, m, 72, true);
-  assert.strictEqual(snap.distM, 1400);
-  assert.strictEqual(formatYanosikDistance(snap.distM, 'pl'), '1,4 km');
-
-  for (let i = 0; i < 15; i++) {
-    wall += 5000;
-    m += 5000;
-    trk.feedRaw({
-      v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-      popup_visible: false, category: '', dist_m: -1
-    }, m);
-    snap = trk.snapshot(wall, m, 0, true);
-    assert.strictEqual(snap && snap.distM, 1400, 'stationary 75s past 60s must retain 1.4 km alert');
-  }
-
-  for (const [wantM, wantTxt] of [
-    [1300, '1,3 km'], [1200, '1,2 km'], [1100, '1,1 km'], [1000, '1,0 km'],
-    [900, '900 m'], [800, '800 m'], [700, '700 m'], [600, '600 m'],
-    [500, '500 m'], [400, '400 m'], [300, '300 m'], [200, '200 m'], [100, '100 m']
-  ]) {
-    wall += 5000;
-    m += 5000;
-    trk.feedRaw({
-      v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-      popup_visible: false, category: '', dist_m: -1
-    }, m);
-    snap = trk.snapshot(wall, m, 72, true);
-    assert.strictEqual(snap && snap.distM, wantM);
-    assert.strictEqual(formatYanosikDistance(snap.distM, 'pl'), wantTxt);
-  }
-  wall += 4950; m += 4950;
-  trk.feedRaw({
-    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-    popup_visible: false, category: '', dist_m: -1
-  }, m);
-  assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 100);
-  wall += 100; m += 100;
-  trk.feedRaw({
-    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-    popup_visible: false, category: '', dist_m: -1
-  }, m);
-  assert.strictEqual(trk.snapshot(wall, m, 72, true), null, '1.4 km must disappear once 1400 m is driven');
-
-  // 2. FOTORADAR 650 m with static CarPlay popup staying open: 650 -> 550 -> ... -> 50 -> null after 50 m
-  wall += 500; m += 500;
-  trk.feedRaw({
-    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-    popup_visible: true, category: 'speed_camera', dist_m: 650
-  }, m);
-  assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 650);
-
-  for (const want650 of [550, 450, 350, 250, 150, 50]) {
-    wall += 5000; m += 5000;
-    trk.feedRaw({
-      v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-      popup_visible: true, category: 'speed_camera', dist_m: 650
-    }, m);
-    assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, want650);
-  }
-  wall += 2450; m += 2450; // 49 m of final 50 m
-  trk.feedRaw({
-    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-    popup_visible: true, category: 'speed_camera', dist_m: 650
-  }, m);
-  assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 50);
-
-  wall += 100; m += 100; // >= 50 m driven
-  trk.feedRaw({
-    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-    popup_visible: true, category: 'speed_camera', dist_m: 650
-  }, m);
-  assert.strictEqual(trk.snapshot(wall, m, 72, true), null, '650 m must hide once final 50 m is driven');
-
-  // Same lingering static popup must not re-arm; once withdrawn, a fresh 650 m popup can arm again
-  wall += 200; m += 200;
-  trk.feedRaw({
-    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-    popup_visible: true, category: 'speed_camera', dist_m: 650
-  }, m);
-  assert.strictEqual(trk.snapshot(wall, m, 72, true), null);
-
-  wall += 200; m += 200;
-  trk.feedRaw({
-    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-    popup_visible: false, category: '', dist_m: -1
-  }, m);
-  assert.strictEqual(trk.snapshot(wall, m, 72, true), null);
-
-  wall += 200; m += 200;
-  trk.feedRaw({
-    v: 1, ts_ms: wall, mode: 'yanosik', carplay_visible: true, carplay_session: true,
-    popup_visible: true, category: 'speed_camera', dist_m: 650
-  }, m);
-  assert.strictEqual(trk.snapshot(wall, m, 72, true).distM, 650);
-  assert.strictEqual(trk.snapshot(wall + STALE_FILE_MS + 100, m + 500, 72, true), null);
-}
-
 async function main() {
   const tests = [
     testBuildCockpitProfileDisablesPodsOnly,
@@ -1795,10 +1479,8 @@ async function main() {
     testAppRequiresAndSchema2Catalog,
     testFullviewUpstreamPatcherAndExtraCatalog,
     testSimplifiedChineseLocaleAndPackage,
-    testYanosikSpeedometerCountdown,
     testBenchWazeVisionExtractorAndFixtures,
-    testBenchRunAppWazeSync,
-    testBenchRunAppYanosikSync
+    testBenchRunAppWazeSync
   ];
   for (const fn of tests) {
     await fn();

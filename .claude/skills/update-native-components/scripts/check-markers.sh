@@ -33,16 +33,19 @@ $WOC/waze-on-cluster.conf	^${S}tex_size${S}=${S}1632x720	conf: 1632x720 texture
 $WOC/waze-on-cluster.conf	^${S}waze_nav${S}=${S}1	conf: Waze extractor on
 $WOC/src/keys.cpp	"waze_nav"	waze_nav config keys defined
 $WOC/src/main.cpp	WazeNavExtractor	Waze extractor wired into main.cpp
+$WOC/src/main.cpp	COCKPIT_VISION_MODE	Cockpit+ switches the Waze reader (vision_mode_path)
+$WOC/src/main.cpp	feed\.set_cockpit_hud_off\(	Cockpit+ switches the HUD map (hud_map_mode_path)
+$WOC/src/map_feeds.cpp	!bmw_route_ && !cockpit_hud_off_	the HUD map obeys that switch
+$WOC/test/map_feed_test.cpp	set_cockpit_hud_off	upstream test extended for that switch
 $WOC/src/main.cpp	const bool someip_guided = 	extractor priority (someip_guided)
 $WOC/src/main.cpp	read_cockpit_vision_mode\(	Cockpit+'s vision mode picks the reader
-$WOC/src/main.cpp	yanosik\.tick\(	Yanosik reader wired into main.cpp
 $WOC/src/map_feed.cpp	COCKPIT_NATIVE_MAP_ZOOM	native map zoom
 $WOC/Makefile	src/waze_nav_vision\.cpp	extractor in WOC_SRC
-$WOC/Makefile	host/waze_nav_vision_test:	extractor test rule
+$WOC/Makefile	^[$][(]BUILD[)]/host/waze_nav_vision_test: 	extractor test rule
 $WOC/src/waze_nav_vision.cpp	WazeNavExtractor	extractor source copied in
 $WOC/test/waze_nav_vision_test.cpp	.	extractor test copied in
 $WOC/patch/patchd.js	COCKPIT_FULLVIEW_RES	patchd: FullView --res/--safe
-$WOC/patch/patchd.js	cockpitEnsureFullviewFeatures\(\);	patchd: features.conf bootstrap called
+$WOC/patch/patchd.js	^${S}cockpitEnsureFullviewFeatures\(\);	patchd: runs cockpit-fullview when it was installed first
 $WOC/patch/carplay_patch.js	COCKPIT_PROPORTIONAL_MM	CarPlay screen size in mm
 $WOC/patch/carplay_locate.js	COCKPIT_MAP_ONLY_SHOWUI|var SHOWUI_URL = MAP_URL;	map-only ShowUI (ours, or upstream's own)
 $WOC/component.json	"uninstallable": true	waze-on-cluster uninstallable
