@@ -1081,7 +1081,7 @@ function bcEvToKmPerKwh(rawInt, unitVal, commaPos, isResetLogic, fallbackEvUnit)
 
     const kind = resolveEvUnitKind(unitVal, Boolean(isResetLogic)) || fallbackEvUnit || 'kwh_100km';
     let div = 10;
-    if (commaPos === 0 || commaPos === 'KEIN_KOMMA') div = 1;
+    if (commaPos === 0 || commaPos === 'KEIN_KOMMA' || commaPos === 'KOMMAPOS_KEIN_KOMMA') div = 1;
     else if (commaPos === 1 || commaPos === 'KOMMAPOS_AUF_POS_1') div = 10;
     else if (commaPos === 2 || commaPos === 'KOMMAPOS_AUF_POS_2') div = 100;
     else if (kind === 'wh_km' || kind === 'wh_mi') div = 1;
@@ -1326,7 +1326,7 @@ function decodeResetLogicData(v, fallbackUnits, opts) {
             typeof ltEntryObj.entry.counterDistance === 'number' &&
             isFinite(ltEntryObj.entry.counterDistance) &&
             ltEntryObj.entry.counterDistance >= 0 &&
-            ltEntryObj.entry.counterDistance < 0xFFFFFFF0)
+            ltEntryObj.entry.counterDistance < 0xFFFFF0)
             ? ltEntryObj.entry.counterDistance : null;
         const longtermDistKm = ltRaw !== null ? scaleDist(ltRaw) : null;
         const longtermDistUnscaledKm = ltRaw !== null ? (ltRaw * (isMiles ? 1.609344 : 1)) : null;
@@ -3275,7 +3275,7 @@ class SignalHub {
             }
             if (hasList) {
                 slot.full = { raw: v, atMs: nowTs };
-            } else {
+            } else if (v.consumptionCombustionCurrentDigit !== undefined || v.consumptionElectricCurrentDigit !== undefined) {
                 slot.avg = { raw: v, atMs: nowTs, period: this.live.bcResetOption || null };
             }
             this._reconcileResetLogic(nowTs);
@@ -4306,7 +4306,11 @@ class SignalHub {
                         dec.avgSpeedKmh !== null || dec.tripMinutes !== null
                     )
                 );
-                const multiRows = Boolean((Array.isArray(raw.bcData3) && raw.bcData3.length > 1) || (Array.isArray(raw.bcData) && raw.bcData.length > 1));
+                const multiRows = Boolean(
+                    (Array.isArray(raw.bcData3) && raw.bcData3.length > 1) ||
+                    (Array.isArray(raw.bcData2) && raw.bcData2.length > 1) ||
+                    (Array.isArray(raw.bcData) && raw.bcData.length > 1)
+                );
                 const refKombiAtMs = (freshKombi && dec && (dec.selectionSource === 'bc_match' || multiRows)) ? (freshKombi.atMs || 0) : 0;
                 if (dec) full = { tag, dec, fresh, hasData, atMs: slot.full.atMs, refKombiAtMs };
             }
@@ -4373,7 +4377,8 @@ class SignalHub {
             // A table missing the explicitly selected row cannot confirm distance,
             // but it must not suppress a fresh mean received for that CH3 period.
             const explicitMissing = Boolean(ch3Meta && dec.selectionSource === 'ch3_missing' && targetP === ch3Meta.id);
-            const sameAvg = explicitMissing ? r1.avg : (tag === 'rl3' ? r3.avg : (tag === 'rl2' ? r2.avg : r1.avg));
+            const fallbackAvg = (r2.avg && avgPeriodOk(r2.avg, targetP)) ? r2.avg : r1.avg;
+            const sameAvg = explicitMissing ? fallbackAvg : (tag === 'rl3' ? r3.avg : (tag === 'rl2' ? r2.avg : r1.avg));
             if (avgPeriodOk(sameAvg, targetP) &&
                 (explicitMissing || (dec.selectionConfirmed && sameAvg.atMs >= atMs))) {
                 if (!this._rlEvSrc && sameAvg.dec.avgEvKmPerKwh !== null) {

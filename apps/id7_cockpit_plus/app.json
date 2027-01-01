@@ -1274,6 +1274,10 @@
         [
           "off",
           "Off"
+        ],
+        [
+          "next_to_d_m",
+          "Next to D (bottom bar), M Style gauges"
         ]
       ]
     },

@@ -5,23 +5,23 @@ This repository (`beele/cockpit-plus`, v0.11.0) is a fork of a fork:
 ```text
 Hyperionism/idrive7-cockpit-plus   v0.9.24 (366ab0f) ──► v0.9.29 (8459ae5) ──► … ──► v0.10.12 (458e5d0)
                                         │                    ┆ ported by hand             ┆ ported in part
-bmw-apps/cockpit-plus-pl                └─► v0.9.25 … v0.9.31 ─► v0.9.32 ─► v0.9.34 (d2f34e2) ─► v0.10.1 (93124ab)
-                                                         │ merged     │ merged    │ merged             │ merged
-beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.37 ─► v0.9.39 ─► v0.9.40 ─► v0.11.0
+bmw-apps/cockpit-plus-pl                └─► v0.9.25 … v0.9.31 ─► v0.9.32 ─► v0.9.34 (d2f34e2) ─► v0.10.1 (93124ab) ─► v0.10.2 (c481e78)
+                                                         │ merged     │ merged    │ merged             │ merged             │ merged
+beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.37 ─► v0.9.39 ─► v0.9.40 ─► v0.11.0 ─► unreleased
 ```
 
 | Repository | Role | Compared at |
 | --- | --- | --- |
 | [`Hyperionism/idrive7-cockpit-plus`](https://github.com/Hyperionism/idrive7-cockpit-plus) | The original project, in English and Chinese | `458e5d0`, v0.10.12 (2026-12-31) |
-| [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl) | Polish fork, the direct parent (git remote `upstream`) | `93124ab`, v0.10.1 |
+| [`bmw-apps/cockpit-plus-pl`](https://github.com/bmw-apps/cockpit-plus-pl) | Polish fork, the direct parent (git remote `upstream`) | `c481e78`, v0.10.2 (2027-01-01) |
 | [`robertnisipeanu/idrive-apps`](https://github.com/robertnisipeanu/idrive-apps) | Source of the native components `cluster-render`, `waze-on-cluster` and `robertn_waze_cluster`, built during each release (see [Native components](#native-components)) | `2439f15`, pinned, the latest release (2026-12-30) |
 | [`robertnisipeanu/mgu-store`](https://github.com/robertnisipeanu/mgu-store) | Source of `mgu-render`, which this fork published until v0.9.34. No longer built or published here (see [Hyperionism v0.9.29 here](#hyperionism-v0929-here)) | not pinned since v0.9.35 |
 
-Comparison made on 2026-12-31 for v0.11.0. The commands at the end show how to redo it.
+Comparison made on 2026-12-31 for v0.11.0, and for bmw-apps v0.10.2 on 2027-01-01. The commands at the end show how to redo it.
 
 ## Compared with bmw-apps/cockpit-plus-pl (forked from Hyperionism/idrive7-cockpit-plus)
 
-bmw-apps v0.10.1 is merged (see [the decisions for it](#decisions-for-bmw-apps-v0101), [v0.9.33 and v0.9.34](#bmw-apps-v0933-and-v0934-here) and [v0.9.32](#bmw-apps-v0932-here)). Beyond it, this fork has:
+bmw-apps v0.10.2 is merged (see [v0.10.2](#bmw-apps-v0102-here), [the decisions for v0.10.1](#decisions-for-bmw-apps-v0101), [v0.9.33 and v0.9.34](#bmw-apps-v0933-and-v0934-here) and [v0.9.32](#bmw-apps-v0932-here)). Beyond it, this fork has:
 
 - the [FullView startup fix](#fullview-startup-fix) (bmw-apps v0.9.32 has its own) and the [media cover fix](#media-cover-fix);
 - the [Hyperionism v0.9.29 port](#hyperionism-v0929-here), which replaces bmw-apps' Trip, Fuel and Tire pressure pages with Hyperionism's Efficiency and Vehicle health cards, and bmw-apps' stock-look media card with Hyperionism's coloured one;
@@ -30,6 +30,23 @@ bmw-apps v0.10.1 is merged (see [the decisions for it](#decisions-for-bmw-apps-v
 - **long titles scroll on the cluster's GPU** (v0.11.0, from Hyperionism). The title goes out once as a texture and a shader moves it. bmw-apps ships the same code with `_canUseMarqueeGpu()` returning `false`, to keep half-pixel steps. Measured on the client's socket over 58 s: 641.6 KB/s their way, 2.3 KB/s ours, after one upload of about 270 KB per title. Ours also asks for `highp` in the shader, because `mediump` can be too coarse for a 2048 px texture, and draws the title as the uploaded strip does (same colour and outline or shadow). It falls back to the strip when cluster-render refuses the shader;
 - [widget uploads in bands](#widget-uploads-in-bands);
 - language and release changes.
+
+### bmw-apps v0.10.2 here
+
+Merged on 2027-01-01. Most of it is bmw-apps' port of Hyperionism v0.10.12's energy code, which v0.11.0 already had: `efficiency.js`, `units.js` and `vehicle_profile.js` are identical in both.
+
+| bmw-apps change | Status here |
+| --- | --- |
+| **`next_to_d_m`**, a fourth option of `gearDisplay` for M Style gauges: `GEAR_D_M_BASE`, kept out of x 1210-1605 below y 644 (`M_SAFE_BOTTOM`); the ETA pill and cabin temperature make room | Included as is. English label "Next to D (bottom bar), M Style gauges" |
+| **Electric distance of a plug-in hybrid** on both consumption cards, with an estimate (`estEdriveDistKm`) when the car gives none | Included, fitted to our Efficiency card (your choice, 2027-01-01). The gauge already has the distance in its bottom row, so that value falls back to the estimate (**EV EST**); bmw-apps' extra line at y 445 would lie over that row. The Simple style gets bmw-apps' line. The card's paint key holds an estimate only while it is shown |
+| **Average electric consumption** falls back to this trip's own, marked **TRIP EST** on the gauge | Included; the label is fitted to our gauge's narrower margin. The Simple style has the same fallback without the mark, as in bmw-apps |
+| **Gauge scales** for kWh/100mi, Wh/km and km/kWh | Included |
+| Simple card labels per drive (AVG. EV, INSTANT EV, EV REGEN) | Not taken: our Simple style says AVERAGE and CURRENT, and the unit tells them apart |
+| **ResetLogic** store and reconciliation (`_reconcileResetLogic`) | Already here, demand-driven. Taken from theirs: several `bcData2` rows count as a table to match, a ResetLogic2 average stands in when the table lacks the selected period, and a message without averages is not stored as one |
+| `sleepingEarly` in `main.js` | Already here as `sleeping`. It reads `carLocked` and `huPowerOff`, so `_setHuPowerOff()` also ends it when a stuck state is cleared (tested) |
+| Polish status texts of the Efficiency card | Theirs replace ours (native speaker) |
+| Yanosik: unmarked-police alerts end after 15 s | Dropped with Yanosik |
+| Version numbers, `texts.pl` store blocks, `package-lock.json` | Not taken, as before. The native pins didn't change |
 
 ### Decisions for bmw-apps v0.10.1
 
@@ -140,7 +157,7 @@ Merged in v0.9.38 (2026-12-18). bmw-apps v0.9.32 also ported Hyperionism v0.9.29
 
 ### Release and other changes
 
-- Version 0.9.31 and up (now 0.11.0) in `app.json`, `package.json` and `mgu-repo.json`. MGU Store sees an update over bmw-apps 0.10.1 and Hyperionism 0.10.12.
+- Version 0.9.31 and up (now 0.11.0) in `app.json`, `package.json` and `mgu-repo.json`. MGU Store sees an update over bmw-apps 0.10.2 and Hyperionism 0.10.12.
 - The repository link (`repoLink` in `app.json`, the default repo in `release/build_catalog.js`, the README install source) points to `beele/cockpit-plus`.
 - The turn card distance setting marks its real default ("Always show while routing") instead of "350 m before turn". bmw-apps has the same wrong marker.
 - **Tests:**
@@ -150,9 +167,9 @@ Merged in v0.9.38 (2026-12-18). bmw-apps v0.9.32 also ported Hyperionism v0.9.29
 
 ### Native component update
 
-bmw-apps v0.10.1 builds from an older upstream commit. This fork is on the latest one (details in [Last port](#last-port-2026-12-31)):
+bmw-apps v0.10.2 builds from an older upstream commit. This fork is on the latest one (details in [Last port](#last-port-2026-12-31)):
 
-| | bmw-apps v0.10.1 | Hyperionism v0.10.12 | Here |
+| | bmw-apps v0.10.2 | Hyperionism v0.10.12 | Here |
 | --- | --- | --- | --- |
 | `idrive-apps` pin | `f475a8e` | `2cafdd6` | `2439f15` |
 | `mgu-store` pin | `d995200` | (dropped) | (dropped in v0.9.35) |

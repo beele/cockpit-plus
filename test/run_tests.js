@@ -6750,6 +6750,334 @@ function inBox(x, y, box) {
         }
     });
 
+    await test('PHEV/EV consumption units, regeneration, electric distance and trip estimates on the Efficiency card', async () => {
+        const { decodeResetLogicData, bcEvToKmPerKwh } = require(path.join(APP_DIR, 'signals'));
+        const { setLanguage, getLanguage, t: trFn } = require(path.join(KIT_RT, 'i18n'));
+        const prevLang = getLanguage();
+        const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+
+        try {
+            // 1. All 6 BMW EV units + explicit regen formatting without 4.0 / 12.0 clamps
+            const evCases = [
+                { ec: 1, expected: 'kwh_100km', regenVal: '0.0', regenUnit: 'kWh/100km' },
+                { ec: 2, expected: 'mi_kwh', regenVal: '99+', regenUnit: 'mi/kWh' },
+                { ec: 3, expected: 'km_kwh', regenVal: '99+', regenUnit: 'km/kWh' },
+                { ec: 4, expected: 'wh_km', regenVal: '0', regenUnit: 'Wh/km' },
+                { ec: 5, expected: 'wh_mi', regenVal: '0', regenUnit: 'Wh/mi' },
+                { ec: 6, expected: 'kwh_100mi', regenVal: '0.0', regenUnit: 'kWh/100mi' },
+            ];
+            for (let i = 0; i < evCases.length; i++) {
+                const c = evCases[i];
+                const u = unitsMod.decodeCarUnits({ unitOfMeasurementConsumptionElectric: c.ec });
+                assert.strictEqual(u.evEffUnit, c.expected, 'ec=' + c.ec + ' -> ' + c.expected);
+                const reg = unitsMod.formatEvEff(null, { evEffUnit: c.expected }, { isRegen: true });
+                assert.strictEqual(reg.value, c.regenVal);
+                assert.strictEqual(reg.unit, c.regenUnit);
+            }
+            assert.strictEqual(unitsMod.formatEvEff(50.0, unitsMod.METRIC_PRESET).value, '2.0', 'sub-4.0 kWh/100km must not clamp to 4.0');
+            assert.strictEqual(unitsMod.formatEvEff(40.0, unitsMod.US_PRESET).value, '24.9', 'values >12 mi/kWh must not clamp to 12.0');
+
+            // 2. EfficiencyTracker: evIsRegen, signed net_regen, observed-only PHEV estEdriveDistKm, sleep/RPM outage guards
+            const etPhev = new EfficiencyTracker();
+            const rReg = etPhev.update({ speedKmh: 72, rpm: 0, rpmValid: true, engineStateValid: true, engineOn: false, hvKw: 0.0, tripDistKm: 10.0, vehicleType: 'phev' }, 1000);
+            assert.strictEqual(rReg.evIsRegen, true, 'moving coasting EV with hvKw=0.0 must set evIsRegen=true');
+            assert.strictEqual(rReg.evKmPerKwh, null);
+            assert.strictEqual(rReg.estEdriveDistKm, 0, 'pre-existing tripDistKm=10.0 must not backfill estEdriveDistKm');
+            etPhev.update({ speedKmh: 72, rpm: 0, rpmValid: true, engineStateValid: true, engineOn: false, hvKw: 12.0, tripDistKm: 10.1, vehicleType: 'phev' }, 6000);
+            const rDrive = etPhev.update({ speedKmh: 72, rpm: 0, rpmValid: true, engineStateValid: true, engineOn: false, hvKw: 12.0, tripDistKm: 10.2, vehicleType: 'phev' }, 11000);
+            assert(Math.abs(rDrive.estEdriveDistKm - 0.2) < 0.005, 'observed 2x5s at 72 km/h must add 0.2 km without backfilling 10.0 km, got ' + rDrive.estEdriveDistKm);
+            etPhev.update({ speedKmh: 72, rpm: 0, rpmValid: false, engineStateValid: false, engineOn: false, hvKw: 12.0, tripDistKm: 12.0, vehicleType: 'phev' }, 12000);
+            assert(Math.abs(etPhev.estEdriveDistKm - 0.2) < 0.005, 'invalid RPM outage must freeze estEdriveDistKm');
+            const rSleep = etPhev.update({ speedKmh: 0, rpm: 0, sleeping: true, vehicleType: 'phev' }, 13000);
+            assert.strictEqual(rSleep.estEdriveDistKm, 0, 'sleep must reset estEdriveDistKm');
+
+            const etBev = new EfficiencyTracker();
+            etBev.update({ speedKmh: 60, rpm: 0, rpmValid: false, engineStateValid: false, engineOn: false, hvKw: -15, isConfirmedBev: true, tripDistKm: 2.0, vehicleType: 'bev' }, 1000);
+            const rBevNet = etBev.update({ speedKmh: 60, rpm: 0, rpmValid: false, engineStateValid: false, engineOn: false, hvKw: -15, isConfirmedBev: true, tripDistKm: 2.5, vehicleType: 'bev' }, 5000);
+            assert.strictEqual(rBevNet.tripAvgEvState, 'net_regen', 'net regeneration over >=50 m must report net_regen');
+
+            // 3. VehicleProfile strong ICE proof + SignalHub KombiIF/ResetLogic/sleep guards
+            const watches = {};
+            const hub = new SignalHub({
+                log: { info: () => {}, warn: () => {}, error: () => {} },
+                spec: appSpec,
+                settings: { get: (k) => (k === 'demo' ? 'off' : undefined) },
+                signals: { watch: (iface, _inst, handlers) => { watches[iface] = handlers; return Promise.resolve({ shutdown() {} }); } },
+            }, { enableUds: false });
+            hub.start();
+            watches['de.bmw.infotainment.vehicle.CDS'].statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 0 });
+            watches['de.bmw.infotainment.vehicle.CDS'].statusEngineTemperature({ temperatureEngineDrive: 74, temperatureEngineOilDrive: 48 }); // coolant=26, oil=0 (cds)
+            watches['de.bmw.infotainment.KombiIF'].statusRangeTankStatus({ range: 234 });
+            watches['de.bmw.infotainment.KombiIF'].displayRangeElectricVehicle({ displayRangeElectricVehicle: 261 });
+            watches['de.bmw.infotainment.vehicle.Vehicle2'].highVoltageStorageInfoToExternal({
+                electricRange: 261, energyDischargeHighVoltageStoragePresentDynamic: 7349, energyDischargeHighVoltageStorageMaximalDynamic: 10000,
+            });
+            hub.live.gear = 1;
+            const vpBev = new VehicleProfile();
+            const pBev = vpBev.evaluate(hub.snapshot(Date.now()), { vehicle: 'auto' }, unitsMod.METRIC_PRESET, 10000);
+            assert.strictEqual(pBev.confirmedIce, false, 'generic oil=0 + combined frange must not latch confirmedIce');
+            assert.strictEqual(pBev.vehicleType, 'bev');
+
+            assert.strictEqual(bcEvToKmPerKwh(1213, 1, 3, false, 'kwh_100km'), null, 'commaPos=3 SIGNAL_UNBEFUELLT must return null');
+            watches['de.bmw.infotainment.KombiIF'].statusBordcomputerElectricData({
+                consumptionAverageElectricBC1: 185, statusUnitOfMeasurementConsumptionElectricBC: 1, commaPositionValueBC: 1,
+            });
+            watches['de.bmw.infotainment.KombiIF'].statusConsumptionAverageElectricVehicle({
+                consumptionAverageElectricVehicleBC1: 240, unitOfMeasurementConsumptionElectricVehicleBC: 1,
+            });
+            assert.strictEqual(hub.snapshot(Date.now()).bcEvMeta.source, 'SrcA', 'SrcA must beat SrcB');
+            watches['de.bmw.infotainment.KombiIF'].statusBordcomputerElectricData({
+                consumptionAverageElectricBC1: 185, statusUnitOfMeasurementConsumptionElectricBC: 1, commaPositionValueBC: 3,
+            });
+            assert.strictEqual(hub.snapshot(Date.now()).bcEvMeta.source, 'SrcB', 'commaPos=3 on SrcA must yield to fresh SrcB');
+
+            const decBad = decodeResetLogicData({
+                activeResetLogic: 4,
+                bcUnits: { averageConsumptionElectric: 1, tachoDigital: 1 },
+                bcData3: [{ resetOption: 4, counterDistance: 100, counterDistanceEDrive: 120, counterDistanceCoasting: 0xFFFFF5 }],
+            }, unitsMod.METRIC_PRESET, {});
+            assert.strictEqual(decBad.edriveDistKm, null, 'edrive > trip + 0.5 must be rejected');
+            assert.strictEqual(decBad.coastingDistKm, null, '0xFFFFF5 24-bit sentinel must be rejected');
+
+            watches['de.bmw.infrastructure.VehicleCondition'].VehicleCondition({ statusConditionVehicle: 'PARKEN_BN_IO' });
+            assert.strictEqual(hub.snapshot(Date.now()).rpmValid, false, 'sleep/lock must revoke rpmValid');
+            hub.stop();
+
+            // 4. The Efficiency card, both styles: the car's electric distance, else Cockpit+'s estimate, marked as one
+            setLanguage('pl');
+            assert.strictEqual(trFn('EV DISTANCE'), 'DYSTANS EV');
+            assert.strictEqual(trFn('EV EST'), 'EV SZAC.');
+            assert.strictEqual(trFn('TRIP EST'), 'TRASA SZAC.');
+            setLanguage('en');
+
+            const renderer = new OverlayRenderer({ allowPanel: true });
+            const capture = (paint) => {
+                const cv = new Canvas(536, 520);
+                const texts = [];
+                const origText = cv.text.bind(cv);
+                cv.text = (str, x, y, size, color, opts) => {
+                    texts.push({ str, x, y, size, color });
+                    return origText(str, x, y, size, color, opts);
+                };
+                paint(cv);
+                return texts;
+            };
+            const simple = (tel, effObj, profObj) => capture((cv) => renderer._paintRightEffSimple(cv, tel, unitsMod.METRIC_PRESET, effObj, true, profObj));
+            const gauge = (tel, effObj, profObj) => capture((cv) => renderer._paintRightTrip(cv, tel, null, profObj, unitsMod.METRIC_PRESET, effObj, 'blue'));
+            const has = (texts, str) => texts.some((x) => x.str === str);
+            const phevEv = { vehicleType: 'phev', isEv: true, mode: 'ev_drive' };
+            const phevRegen = { vehicleType: 'phev', isEv: true, mode: 'ev_regen' };
+            const ice = { vehicleType: 'ice', isEv: false, mode: 'gas_warm' };
+
+            const sNative = simple({ avgEvKmPerKwh: 5.0, bcEdriveKm: 12.4, hvKw: 14.0, speedKmh: 50 },
+                { evKmPerKwh: 4.0, estEdriveDistKm: 3.2 }, phevEv);
+            assert(has(sNative, '20.0 kWh/100km') && has(sNative, '25.0 kWh/100km'));
+            assert(has(sNative, 'EV DISTANCE') && has(sNative, '12.4 km') && !has(sNative, 'EV EST'));
+
+            const sEst = simple({ hvKw: -9.5, speedKmh: 65 },
+                { evKmPerKwh: null, evIsRegen: true, tripAvgEvKmPerKwh: 6.25, tripAvgEvState: 'ok', estEdriveDistKm: 3.2 }, phevRegen);
+            assert(has(sEst, '16.0 kWh/100km'), "without the car's average, Simple shows this trip's own");
+            assert(has(sEst, '0.0 kWh/100km'), 'regeneration reads 0.0');
+            assert(has(sEst, 'EV EST') && has(sEst, '3.2 km') && !has(sEst, 'EV DISTANCE'));
+
+            const sNone = simple({ hvKw: 5, speedKmh: 30 }, { evKmPerKwh: 6 }, phevEv);
+            assert(has(sNone, 'EV DISTANCE') && has(sNone, '--'), 'no distance known reads --, not 0');
+            const sIce = simple({ bcFuelLPer100km: 7.5, hvKw: null }, { fuelLPer100km: 8.2, estEdriveDistKm: 3 }, ice);
+            assert(!has(sIce, 'EV DISTANCE') && !has(sIce, 'EV EST'), 'a petrol car shows no electric distance');
+
+            const gNative = gauge({ avgEvKmPerKwh: 5.5, bcEdriveKm: 12.4, hvKw: -6.0, speedKmh: 55 },
+                { evKmPerKwh: null, evIsRegen: true, estEdriveDistKm: 4.7 }, phevRegen);
+            assert(has(gNative, 'eDRIVE') && has(gNative, '12.4 km') && !has(gNative, 'EV EST') && !has(gNative, 'TRIP EST'));
+            const gEst = gauge({ hvKw: 12.0, speedKmh: 55 },
+                { evKmPerKwh: 5.0, tripAvgEvKmPerKwh: 6.25, estEdriveDistKm: 4.7 }, phevEv);
+            assert(has(gEst, 'EV EST') && has(gEst, '4.7 km') && !has(gEst, 'eDRIVE'));
+            assert(has(gEst, 'TRIP EST') && has(gEst, '16.0'), "the gauge marks this trip's own average as an estimate");
+            const tripLblY = gEst.find((x) => x.str === 'TRIP').y;
+            assert(gEst.filter((x) => x.str === '4.7 km').every((x) => Math.abs(x.y - tripLblY - 25) <= 4),
+                'the electric distance stays in the bottom row, with no second line over it');
+
+            // The gauge has a scale for each of the six electric units
+            [['kwh_100mi', 'kWh/100mi'], ['wh_km', 'Wh/km'], ['km_kwh', 'km/kWh']].forEach(([evEffUnit, label]) => {
+                const u = Object.assign({}, unitsMod.METRIC_PRESET, { evEffUnit });
+                const texts = capture((cv) => renderer._paintRightTrip(cv, { hvKw: 12, speedKmh: 55 }, null, phevEv, u, { evKmPerKwh: 5 }, 'blue'));
+                assert(has(texts, label), evEffUnit + ' must label the gauge ' + label);
+            });
+
+            // 5. Each card repaints for what it shows, and not for an estimate the car's own figure hides
+            ['simple', 'oem'].forEach((efficiencyWidgetStyle, n) => {
+                const t0 = 1000 + n * 20000;
+                const st = { enabled: true, widgetMedia: false, widgetTrip: true, efficiencyWidgetStyle };
+                const model = {
+                    units: unitsMod.METRIC_PRESET,
+                    profile: { vehicleType: 'phev', isEv: true, mode: 'ev_drive', engineOn: false },
+                    efficiency: { evKmPerKwh: 5.0, evIsRegen: false, estEdriveDistKm: 1.0, tripAvgEvKmPerKwh: 6.0 },
+                    telemetry: { speedKmh: 50, rpm: 0, hvKw: 10.0, bcEdriveKm: 5.0, avgEvKmPerKwh: 5.5, media: { active: false, bcStep: 0 }, hudNav: { routeActive: false } },
+                };
+                const key = (i) => { renderer.render(model, st, t0 + i * 1000); return renderer.lastRightWidgetKey; };
+                const k0 = key(0);
+                model.efficiency.estEdriveDistKm = 1.2;
+                model.efficiency.tripAvgEvKmPerKwh = 7.0;
+                assert.strictEqual(key(1), k0, efficiencyWidgetStyle + ': hidden estimates must not repaint the card');
+                model.telemetry.bcEdriveKm = 5.2;
+                const k2 = key(2);
+                assert.notStrictEqual(k2, k0, efficiencyWidgetStyle + ': the electric distance must repaint the card');
+                model.telemetry.bcEdriveKm = null;
+                const k3 = key(3);
+                model.efficiency.estEdriveDistKm = 1.4;
+                const k4 = key(4);
+                assert.notStrictEqual(k4, k3, efficiencyWidgetStyle + ': a shown estimate must repaint the card');
+                model.telemetry.avgEvKmPerKwh = null;
+                const k5 = key(5);
+                model.efficiency.tripAvgEvKmPerKwh = 7.5;
+                assert.notStrictEqual(key(6), k5, efficiencyWidgetStyle + ': a shown trip average must repaint the card');
+                model.profile = { vehicleType: 'phev', isEv: false, mode: 'gas_warm', engineOn: true };
+                assert.notStrictEqual(key(7), k5, efficiencyWidgetStyle + ': switching to the engine must repaint the card');
+            });
+
+            renderer.close();
+        } finally {
+            setLanguage(prevLang);
+        }
+    });
+
+    await test('ResetLogic2 averages fill in for a missing period, and a message without averages does not clear them', () => {
+        const watches = {};
+        const values = { demo: 'off', enabled: true, widgetTrip: true };
+        const hub = new SignalHub({
+            log: { info() {}, warn() {}, error() {} },
+            spec: JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')),
+            settings: { values, get: (k) => values[k] },
+            signals: { watch: (iface, inst, handlers) => { watches[iface] = Object.assign(watches[iface] || {}, handlers); return Promise.resolve({ stop() {} }); } },
+        }, { enableUds: false });
+        try {
+            hub.start();
+            hub.syncDemand();
+            const rl = (n) => watches['de.bmw.infotainment.resetlogic.ResetLogic' + n];
+            assert(rl(3) && rl(2), 'the Efficiency page subscribes ResetLogic3 and ResetLogic2');
+            const avgEv = () => hub.snapshot(Date.now()).avgEvKmPerKwh;
+
+            watches['de.bmw.infotainment.ConsumptionHistory3'].resetOption({ resetOption: 4 });
+            rl(3).bcDataAll({ bcUnits: { averageConsumptionElectric: 1, tachoDigital: 1 }, bcData3: [{ resetOption: 1, counterDistance: 100 }] });
+            assert.strictEqual(avgEv(), null, 'the table lacks the selected period');
+            rl(2).bcDataAll({ consumptionElectricCurrentDigit: 20, consumptionElectricCurrentDecimalPlace: 0, unitConsumptionElectric: 1 });
+            const v = avgEv();
+            assert(v > 0, 'ResetLogic2 gives the average, got ' + v);
+            rl(2).bcDataAll({ activeResetLogic: 4 });
+            assert.strictEqual(avgEv(), v, 'a message without averages keeps the last ones');
+        } finally {
+            hub.stop();
+        }
+    });
+
+    await test('A sleep state ends the measured trip, and measuring resumes after a stuck one ends while driving', () => {
+        const watches = {};
+        const hub = new SignalHub({
+            log: { info() {}, warn() {}, error() {} },
+            spec: JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')),
+            settings: { values: { demo: 'off' }, get: (k) => (k === 'demo' ? 'off' : undefined) },
+            signals: { watch: (iface, inst, handlers) => { watches[iface] = Object.assign(watches[iface] || {}, handlers); return Promise.resolve({ stop() {} }); } },
+        }, { enableUds: false });
+        const tracker = new EfficiencyTracker();
+        const origNow = Date.now;
+        let now = origNow();
+        try {
+            hub.start();
+            Date.now = () => now;
+            const speed = (kmh) => watches['de.bmw.infotainment.vehicle.Vehicle2'].statusCarSpeed2({ speedVehicleCentreOfGravity: Math.round(kmh / 0.015625) });
+            const rpm0 = () => watches['de.bmw.infotainment.vehicle.CDS'].statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 0 });
+            // As computeModel() in main.js feeds it
+            const step = () => {
+                now += 1000;
+                const t = hub.snapshot(now);
+                return tracker.update({
+                    speedKmh: t.speedKmh, rpm: t.rpm, rpmValid: t.rpmValid, engineStateValid: t.engineStateValid, engineOn: false,
+                    hvKw: 10, sleeping: Boolean(t.carLocked || t.huPowerOff), vehicleType: 'phev',
+                }, now).estEdriveDistKm;
+            };
+            rpm0(); speed(72); step(); step();
+            assert(step() > 0.03, 'electric driving counts');
+            speed(0);
+            watches['de.bmw.infotainment.lifecycle.lifecycle.Lifecycle'].powerStateDetailed(0);
+            assert.strictEqual(hub.live.huPowerOff, true);
+            assert.strictEqual(step(), 0, 'sleep ends the trip');
+            speed(72);
+            assert.strictEqual(hub.live.huPowerOff, false, 'driving ends the stuck state');
+            rpm0(); step(); step();
+            assert(step() > 0.03, 'and the distance counts again');
+        } finally {
+            Date.now = origNow;
+            hub.stop();
+        }
+    });
+
+    await test('M Style bottom-bar gear (next_to_d_m): clears KOMBI4 M keep-out, avoids cabin_temp/eta_pill & keeps standard next_to_d unchanged', () => {
+        const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const gdSetting = appSpec.settings.find((x) => x.key === 'gearDisplay');
+        assert(gdSetting && Array.isArray(gdSetting.options));
+        assert.strictEqual(gdSetting.default, 'off', 'the M Style option is opt-in');
+        assert.deepStrictEqual(gdSetting.options[0][0], 'below_speed');
+        assert.deepStrictEqual(gdSetting.options[1][0], 'next_to_d');
+        assert.deepStrictEqual(gdSetting.options[2][0], 'off');
+        assert.deepStrictEqual(gdSetting.options[3], ['next_to_d_m', 'Next to D (bottom bar), M Style gauges']);
+
+        const r = new OverlayRenderer({ allowPanel: true });
+        const mkModel = (vType, unitsObj, extraTel) => ({
+            units: unitsObj,
+            profile: { vehicleType: vType, engineOn: vType === 'ice', mode: vType === 'ice' ? 'gas_warm' : 'ev_drive', isEv: vType !== 'ice', isCold: false, coldCeilingRpm: null, alert: null },
+            efficiency: { evKmPerKwh: 5.5, fuelLPer100km: 7.4, isDfco: false },
+            telemetry: Object.assign({
+                speedKmh: 72, rpm: vType === 'ice' ? 1800 : 0, hvKw: 12, soc: 65, soc12: 88,
+                cabinTempC: 21.5, oilTempC: 90, coolantTempC: 88, stage: 'D', program: 'D', gear: 5,
+                hudNav: { routeActive: true, eta: { text: '14:20', remainSec: 600, remainMeters: 5400 } },
+            }, extraTel || {}),
+        });
+
+        // 1. Standard next_to_d remains 100% unchanged (1461, 650, 26x56)
+        r.render(mkModel('ice', unitsMod.METRIC_PRESET), { enabled: true, gearDisplay: 'next_to_d', clusterEtaPill: true, cabinTempDisplay: true }, 1000);
+        assert.strictEqual(r.layers.gear_d.visible, true);
+        assert.deepStrictEqual(r.layers.gear_d.rect, { x: 1461, y: 650, w: 26, h: 56 });
+        assert.strictEqual(r.layers.cabin_temp.rect.x, 1712);
+
+        // 2. next_to_d_m on ICE: clears 1210..1605 keep-out, avoids eta_pill, leaves cabin_temp untouched at 1712
+        r.render(mkModel('ice', unitsMod.METRIC_PRESET), { enabled: true, gearDisplay: 'next_to_d_m', clusterEtaPill: true, cabinTempDisplay: true }, 1100);
+        assert.strictEqual(r.layers.gear_d.visible, true);
+        assert.deepStrictEqual(r.layers.gear_d.rect, { x: 1144, y: 654, w: 54, h: 50 });
+        assert(r.layers.gear_d.rect.x + r.layers.gear_d.rect.w <= 1210, 'next_to_d_m default must stay strictly left of 1210');
+        assert(r.layers.eta_pill.rect.x + r.layers.eta_pill.rect.w <= r.layers.gear_d.rect.x - 8, 'eta_pill must clear next_to_d_m');
+        assert.strictEqual(r.layers.cabin_temp.rect.x, 1712, 'ICE cabin_temp must stay untouched');
+        assert.strictEqual(r.lastSummary.showGearDigit, true);
+
+        // 2b. Even at clusterNudgeX=+12, default next_to_d_m must NOT jump above y=644
+        r.render(mkModel('ice', unitsMod.METRIC_PRESET), { enabled: true, gearDisplay: 'next_to_d_m', clusterNudgeX: 12 }, 1150);
+        assert.strictEqual(r.layers.gear_d.rect.x, 1156);
+        assert.strictEqual(r.layers.gear_d.rect.y, 654);
+
+        // 3. next_to_d_m on metric PHEV: shifts 6px left of cabin_temp (1170) to x=1110, avoids eta_pill
+        r.render(mkModel('phev', unitsMod.METRIC_PRESET), { enabled: true, gearDisplay: 'next_to_d_m', clusterEtaPill: true, cabinTempDisplay: true }, 1200);
+        assert.strictEqual(r.layers.gear_d.visible, true);
+        assert.deepStrictEqual(r.layers.gear_d.rect, { x: 1110, y: 654, w: 54, h: 50 });
+        assert.strictEqual(r.layers.cabin_temp.rect.x, 1170);
+        assert(r.layers.gear_d.rect.x + r.layers.gear_d.rect.w <= r.layers.cabin_temp.rect.x - 6);
+        assert(r.layers.eta_pill.rect.x + r.layers.eta_pill.rect.w <= r.layers.gear_d.rect.x - 8);
+
+        // 4. Nudging next_to_d_m into KOMBI4 M-style protected strip (1210..1605) lifts it to y+h <= 644
+        r.render(mkModel('ice', unitsMod.METRIC_PRESET), { enabled: true, gearDisplay: 'next_to_d_m', gearNudgeX: 250 }, 1300);
+        assert(r.layers.gear_d.rect.x === 1394 && r.layers.gear_d.rect.y + r.layers.gear_d.rect.h <= 644,
+            'next_to_d_m nudged inside 1210..1605 must clamp to M_SAFE_BOTTOM=644, got ' + JSON.stringify(r.layers.gear_d.rect));
+
+        // 5. Nudging next_to_d_m right past 1605 allows bottom-bar placement (y=654)
+        r.render(mkModel('ice', unitsMod.METRIC_PRESET), { enabled: true, gearDisplay: 'next_to_d_m', gearNudgeX: 520 }, 1400);
+        assert.strictEqual(r.layers.gear_d.rect.x, 1664);
+        assert.strictEqual(r.layers.gear_d.rect.y, 654);
+
+        // 6. Hides in S/M and on BEV
+        r.render(mkModel('ice', unitsMod.METRIC_PRESET, { program: 'S' }), { enabled: true, gearDisplay: 'next_to_d_m' }, 1500);
+        assert.strictEqual(r.layers.gear_d.visible, false);
+        r.render(mkModel('bev', unitsMod.METRIC_PRESET, { frangeKm: 0, erangeKm: 300 }), { enabled: true, gearDisplay: 'next_to_d_m' }, 1600);
+        assert.strictEqual(r.layers.gear_d.visible, false);
+        r.close();
+    });
+
     console.log('\nAll ' + passed + ' tests passed.');
     process.exit(0);
 })().catch((err) => {

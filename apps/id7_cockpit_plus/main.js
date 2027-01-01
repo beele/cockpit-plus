@@ -1336,7 +1336,8 @@ mgu.run({
                     ' | IAT: ' + fmtTempAscii(t.iatC, units)
             );
 
-            const gdActive = sum.showGearDigit ? 'bottom next to D'
+            const gdActive = sum.showGearDigit
+                ? (sum.gearDisplay === 'next_to_d_m' ? 'bottom M safe' : 'bottom next to D')
                 : (sum.gearDisplay === 'below_speed' && sum.inNormalD ? 'below speed'
                     : (sum.gearDisplay === 'off' ? 'off' : 'hidden'));
             const gearDesc = sum.inNormalD

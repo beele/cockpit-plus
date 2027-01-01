@@ -2,7 +2,22 @@
 
 ## Unreleased
 
+Brings in `bmw-apps/cockpit-plus-pl` v0.10.2, and reports why nothing is drawn.
+
+### Cluster
+
+- **Current gear next to D for M Style gauges** (from bmw-apps): a fourth option of **Current gear (1-8 in D)**. It shows `D1` to `D8` left of the drive mode in the bottom bar, clear of the strip where M Style gauges black out part of the screen. The existing **Next to D (bottom bar)** is unchanged.
+
+### Right widget (Efficiency card)
+
+- **Electric distance on plug-in hybrids:** when the car gives none for the selected period, the card shows Cockpit+'s own estimate for this drive, marked **EV EST**. The **Simple** style now has the electric distance too.
+- **Average electric consumption:** when the car gives none, the card shows this drive's own average. The gauge marks it **TRIP EST**.
+- **Electric consumption units:** the gauge has its own scale and label for kWh/100mi, Wh/km and km/kWh, instead of showing mi/kWh.
+- In Polish, the status line uses bmw-apps' shorter wording.
+
 ### Fixes
+
+- **Efficiency averages** on cars that report them through the second-generation trip computer (`ResetLogic2`): they are used when the newest table lacks the selected period, and a message without averages no longer clears them.
 
 - **Cockpit+ says why nothing is drawn.** When the cluster and HUD stay empty, Studio, the main status row and the diagnostics page show the reason and what to do, and the log records when it started and ended:
   - `cluster-render` blocked Cockpit+, because the cluster display dropped out twice while it drew;
@@ -15,6 +30,8 @@ These do not prevent the cluster from dropping its connection to the head unit, 
 
 ### To check in the car
 
+- With M Style gauges and **Next to D (bottom bar), M Style gauges**: the gear shows, nothing around it turns black, and it doesn't cover the ETA pill or cabin temperature.
+- On a plug-in hybrid: the electric distance on the Efficiency card matches the car's own, and **EV EST** appears only when the car shows none.
 - No message appears in Studio during a normal start and drive.
 - If the cluster and HUD go empty: note the message, and use **Save logs** in Maps on cluster before restarting the head unit.
 - After locking the car, the widgets go off as before.
