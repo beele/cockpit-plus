@@ -283,6 +283,8 @@ const COMFORT_WINGS_FEATHER_PX = 75;
 // the audio source list), the map stays in its own slot 0x100 for at least this long before it is
 // hosted into the panel again, so a short stock pop-up is not covered again right away.
 const WIDE_MAP_REHOST_GUARD_MS = 5000;
+// A start or a short reconnect is not reported as a reason why nothing is drawn.
+const DRAW_BLOCK_GRACE_MS = 3000;
 function isWideMapMode(mode) {
     return mode === 'fullview_dials' || mode === 'comfort_wings';
 }
@@ -1405,6 +1407,9 @@ class OverlayRenderer {
         this.crHostMask = false;
         this.crHostMaskWings = 0;
         this.panelTargetState = '';
+        this.drawBlock = null; // why nothing can be drawn now: { code, reason, sinceMs }, see _syncDrawBlock()
+        this._drawBlockNext = null;
+        this._targetsDown = {};
         this._wideMapLostPending = false;
         this._wideMapGuardUntil = -1;
         this.crRenderState = false;
@@ -2142,6 +2147,10 @@ class OverlayRenderer {
             }
         });
         cr.on('target', (target, state, holder, reason) => {
+            if (target === 'panel' || target === 'hud') {
+                if (state === 'unavailable') this._targetsDown[target] = String(reason || state);
+                else delete this._targetsDown[target];
+            }
             if (target === 'panel') {
                 // A KOMBI slot lock keeps the panel's scene and the map's host 'live', so the
                 // panel leaving the screen is the only sign of a short stock pop-up.
@@ -2181,6 +2190,7 @@ class OverlayRenderer {
             this.crHostMask = false;
             this.crHostMaskWings = 0;
             this.panelTargetState = '';
+            this._targetsDown = {};
             this._wideMapLostPending = false;
             this.crRenderState = false;
             this.crTexts = false;
@@ -2211,12 +2221,49 @@ class OverlayRenderer {
     }
 
     /**
+     * Why cluster-render draws nothing for Cockpit+, kept in this.drawBlock and logged when it changes:
+     *   blocked      its loss guard keeps Cockpit+ off the display until the next ignition cycle
+     *   waiting      connected, but no hello yet: the loss guard lets the apps back one at a time
+     *   offline      cluster-render is not running
+     *   unavailable  the cluster's display service does not answer cluster-render
+     */
+    _syncDrawBlock(now) {
+        const cr = this.cr;
+        if (!cr) return;
+        let code = '';
+        let reason = '';
+        if (cr.quarantine) {
+            code = 'blocked';
+            reason = String(cr.quarantine);
+        } else if (!this.ready) {
+            code = cr.connected ? 'waiting' : 'offline';
+        } else {
+            reason = this._targetsDown.panel || this._targetsDown.hud || '';
+            if (reason) code = 'unavailable';
+        }
+        const prev = this.drawBlock;
+        if (code === (prev ? prev.code : '')) {
+            this._drawBlockNext = null;
+            return;
+        }
+        if (code && code !== 'blocked') {
+            if (!this._drawBlockNext || this._drawBlockNext.code !== code) this._drawBlockNext = { code, sinceMs: now };
+            if (Math.abs(now - this._drawBlockNext.sinceMs) < DRAW_BLOCK_GRACE_MS) return;
+        }
+        this._drawBlockNext = null;
+        this.drawBlock = code ? { code, reason, sinceMs: now } : null;
+        if (code) this.log.warn('nothing is drawn: ' + code + (reason ? ' (' + reason + ')' : ''));
+        else this.log.info('drawing again after ' + Math.round(Math.abs(now - prev.sinceMs) / 1000) + ' s (' + prev.code + ')');
+    }
+
+    /**
      * Draw all enabled zones offscreen into Canvases and upload changed regions to cluster-render.
      * Safe to invoke headlessly in unit tests (when connect() hasn't been called).
      */
     render(model, settingsObj, nowMs) {
         const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
         const s = settingsObj || {};
+        this._syncDrawBlock(now);
         // Two config files read and parsed: at most every SLOT_CONFIG_RECHECK_MS, not on every frame.
         if (this._slotStatusAt === null || now < this._slotStatusAt || now - this._slotStatusAt >= SLOT_CONFIG_RECHECK_MS) {
             this.slotStatus = inspectClusterSlotConfig(this.confDir);
@@ -2681,6 +2728,7 @@ class OverlayRenderer {
             crHostMask: this.crHostMask,
             crHostMaskWings: this.crHostMaskWings,
             panelTargetState: this.panelTargetState,
+            drawBlock: this.drawBlock,
             crRenderState: this.crRenderState,
             bezelMaskMode: this.bezelMaskMode,
             clusterProfile: rawClusterProfile,
@@ -5685,6 +5733,9 @@ class OverlayRenderer {
         this.crHostMask = false;
         this.crHostMaskWings = 0;
         this.panelTargetState = '';
+        this.drawBlock = null;
+        this._drawBlockNext = null;
+        this._targetsDown = {};
         this._wideMapLostPending = false;
         this._wideMapGuardUntil = -1;
         this.crRenderState = false;

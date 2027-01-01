@@ -495,6 +495,7 @@ function makeFakeStudioCtx(settings, overrides) {
         const settings = makeFakeSettings(path.join(tmp, 'settings.json'));
         let recToggled = 0;
         let classicOpened = 0;
+        let block = null;
         const ctx = makeFakeStudioCtx(settings);
         const menu = createMenu(ctx, {
             targets: {
@@ -512,6 +513,7 @@ function makeFakeStudioCtx(settings, overrides) {
                 };
             },
             record() { recToggled++; },
+            drawBlock: () => block,
             diagActive() {},
             sensors() { return { 'Silnik': [['Obroty', '850 RPM']] }; },
             classicMenu() { classicOpened++; ctx.ui.open('MAIN'); },
@@ -578,6 +580,25 @@ function makeFakeStudioCtx(settings, overrides) {
         i18n.setLanguage('pl');
         menu.update({ telemetry: { speedKmh: 0, demo: false } });
         await flushTick();
+
+        // Why nothing is drawn: painted over the right pane's title, gone once it draws again
+        const bannerPixel = () => {
+            const f = ctx.frames[ctx.frames.length - 1];
+            return Array.from(f.d.slice((20 * 1600 + 1590) * 4, (20 * 1600 + 1590) * 4 + 3));
+        };
+        const plainPixel = bannerPixel();
+        block = { code: 'blocked', title: i18n.t('Nothing shown: cluster-render blocked Cockpit+'), hint: 'x' };
+        menu.update({ telemetry: { speedKmh: 0, demo: false } });
+        await flushTick();
+        assert.deepStrictEqual(bannerPixel(), [0x3a, 0x12, 0x14], 'the banner is painted');
+        const withBanner = ctx.frames.length;
+        menu.update({ telemetry: { speedKmh: 0, demo: false } });
+        await flushTick();
+        assert.strictEqual(ctx.frames.length, withBanner, 'an unchanged reason is not painted again');
+        block = null;
+        menu.update({ telemetry: { speedKmh: 0, demo: false } });
+        await flushTick();
+        assert.deepStrictEqual(bannerPixel(), plainPixel, 'the banner goes');
         assert.strictEqual(classicOpened, 1);
         menu.visible(false);
         fs.rmSync(tmp, { recursive: true, force: true });

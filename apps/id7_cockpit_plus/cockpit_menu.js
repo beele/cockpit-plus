@@ -179,6 +179,7 @@ function createMenu(ctx, actions) {
         : (ctx.display && typeof ctx.display.hideButton === 'function' ? (id) => ctx.display.hideButton(id) : null);
     if (hideBarBtn) ['ST_PREV', 'ST_NEXT', 'ST_OK', 'ST_BACK'].forEach(hideBarBtn);
     let shown = false, focus = true, covered = false, asleep = false, stopped = false, editing = false, diagOn = false;
+    let blockCode = '';
     let page = 'home', index = 0, scene = 0, surface = null, dirty = true, pending = false, visEpoch = 0;
     let language, generation = 0, nextSample = 0, telemetry, reading = false;
     let lastSnapshot = '', choice = null, axis = '', qr = null, bridge = null;
@@ -503,8 +504,11 @@ function createMenu(ctx, actions) {
             nextSample = Date.now() + 1000;
             refresh();
         }
-        if (!backChanged && asleep === sleep && stopped === stationary && language === getLanguage()) return;
-        if (asleep !== sleep) lastSnapshot = '';
+        const block = typeof actions.drawBlock === 'function' ? actions.drawBlock() : null;
+        const code = block ? block.code : '';
+        if (!backChanged && asleep === sleep && stopped === stationary && language === getLanguage() && blockCode === code) return;
+        if (asleep !== sleep || blockCode !== code) lastSnapshot = '';
+        blockCode = code;
         asleep = sleep; stopped = stationary; language = getLanguage();
         sync(sleep); refresh();
     }
@@ -679,6 +683,7 @@ function createMenu(ctx, actions) {
             };
         });
         draw(cv, settings.values, data, page, view, rows, index, list.length, scene, stopped, target(), focusedKey, getPixmapAsset, hit, go, move, jumpPage, targetKey());
+        drawBlockBanner(cv, typeof actions.drawBlock === 'function' ? actions.drawBlock() : null);
         if (page === 'diagnostics' && data.url) {
             if (!qr || qr.url !== data.url) qr = { url: data.url, m: require('./qr_gen').makeMatrix(data.url) };
             if (qr.m) {
@@ -751,6 +756,20 @@ function drawCode(out, m, extra) {
 }
 
 const ink = '#f5f9ff', muted = '#9eb5ce', aqua = '#66e5fa', red = '#ff5545', green = '#38d996', amber = '#ffeeb8';
+
+/** Over the title of the right pane, on every page: why the cluster and HUD show nothing. */
+function drawBlockBanner(cv, block) {
+    if (!block) return;
+    const line = (str, y, size, color) => {
+        const opt = { literal: true, align: 'left', font: 'studio' };
+        while (size > 13 && cv.textWidth(str, size, opt) > 690) size--;
+        cv.text(str, 566, y, size, color, opt);
+    };
+    cv.fillRect(542, 0, W - 542, 58, '#3a1214');
+    cv.fillRect(542, 56, W - 542, 2, red);
+    line(block.title, 25, 21, ink);
+    line(block.hint, 48, 17, amber);
+}
 
 function formatDur(sec) {
     const s = Math.max(0, Math.round(Number(sec) || 0));

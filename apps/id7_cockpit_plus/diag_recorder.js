@@ -1087,7 +1087,7 @@ class DiagRecorder {
         const navSig = [
             hud.hudMode, hud.hudMapControl, hud.hudLayoutProfile, hud.hudYieldReason,
             hud.showHudMain, hud.showOwnHudNav, hud.showHudRoad,
-            hud.hostingState, hud.wazeStatus && hud.wazeStatus.state,
+            hud.hostingState, hud.wazeStatus && hud.wazeStatus.state, hud.drawBlock && hud.drawBlock.code,
             hud.sportPaused, hud.phoneCallYield, hud.hudCallYield,
             wd.reason || '-', hn.routeActive ? 1 : 0, hn.guide || '', hn.hasLanes ? 1 : 0,
             hudSlots, hud.rightWidgetPage || '-',
@@ -1116,6 +1116,7 @@ class DiagRecorder {
                 hudRoad: Boolean(hud.showHudRoad),
                 wazeReason: wd.reason || null,
                 hostReason: hud.hostingReason,
+                drawBlock: hud.drawBlock || null,
                 mapReason: hud.wazeStatus && hud.wazeStatus.reason,
                 sportPaused: Boolean(hud.sportPaused),
                 callYield: Boolean(hud.phoneCallYield),

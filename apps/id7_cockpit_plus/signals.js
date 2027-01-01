@@ -2028,6 +2028,9 @@ function decodeCallState(v) {
     return null;
 }
 
+// Above this speed a "head unit off" state is stale: a car on the move is in use.
+const HU_OFF_STALE_KMH = 5;
+const HU_OFF_SPEED_FRESH_MS = 3000;
 const HU_POWER_ON_NUMS = [60, 80, 90, 92, 99, 100];
 const HU_POWER_SLEEP_NUMS = [0, 7, 9, 34, 47];
 const HU_POWER_OFF_NUMS = [0, 7, 8, 9, 15, 34, 47, 50, 70];
@@ -2357,6 +2360,9 @@ class SignalHub {
                     const g = this.guess.feed(this.live.rpm, val);
                     if (g !== null) this.live.guessedGear = g;
                     else if (val < 3) this.live.guessedGear = undefined;
+                    if (this.live.huPowerOff && !this.live.carLocked && val > HU_OFF_STALE_KMH) {
+                        this._setHuPowerOff(false, 'the car drives at ' + Math.round(val) + ' km/h');
+                    }
                     if (typeof this.onSpeedChange === 'function' && prevSpd !== val) {
                         try { this.onSpeedChange(val, Date.now()); } catch (e) { /* ignore speed listener errors */ }
                     }
@@ -2581,14 +2587,12 @@ class SignalHub {
                 if (!st) return;
                 // Explicit sleep stops app-layer polling immediately; plain screen-off (50) while driving/ignition active does not.
                 const ignitionActive = (this.live.rpm || 0) >= 250 || (this.live.speedKmh || 0) > 1.5 || (this.live.carLocked === false && !st.sleeping);
-                const off = st.sleeping ? true : (st.off && !ignitionActive);
+                const moving = !this.live.carLocked && (this.live.speedKmh || 0) > HU_OFF_STALE_KMH &&
+                    Date.now() - (this.live.speedKmhUpdatedAt || 0) < HU_OFF_SPEED_FRESH_MS;
+                const off = st.sleeping ? !moving : (st.off && !ignitionActive);
                 const wasOff = Boolean(this.live.huPowerOff);
-                this.live.huPowerOff = off;
+                this._setHuPowerOff(off, 'power state ' + JSON.stringify(v));
                 if (!wasOff && off) revokePowertrainValidityOnSleep();
-                if (wasOff && !off && !this.live.carLocked) {
-                    this.wakeUds();
-                    if (typeof this._onWakeCallSync === 'function') this._onWakeCallSync();
-                }
             },
         });
 
@@ -3434,6 +3438,16 @@ class SignalHub {
             brakeUds: Boolean(this._demand.brakeUds),
             hvUds: Boolean(this._demand.hvUds),
         };
+    }
+
+    /** The head unit is off or going to sleep: nothing is drawn or polled until it is in use again. */
+    _setHuPowerOff(off, why) {
+        if (off === Boolean(this.live.huPowerOff)) return;
+        this.live.huPowerOff = off;
+        this.log.info('head unit ' + (off ? 'off, drawing stops' : 'in use, drawing resumes') + ': ' + why);
+        if (off || this.live.carLocked) return;
+        this.wakeUds();
+        if (typeof this._onWakeCallSync === 'function') this._onWakeCallSync();
     }
 
     wakeUds() {

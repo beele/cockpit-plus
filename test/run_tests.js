@@ -1109,6 +1109,13 @@ function inBox(x, y, box) {
             // The 500 ms file poll and the 250 ms tick are out of step, so wait for the value itself
             for (let i = 0; i < 60 && cellsUpdated.DIAG_BATTERY.Text2ndRow.indexOf('74.0%') < 0; i++) await wait(50);
             assert(cellsUpdated.DIAG_BATTERY.Text2ndRow.indexOf('74.0%') >= 0, 'DIAG_BATTERY must show live 74.0% SoC');
+
+            // Nothing listens on the socket: the diagnostics row and the main status say so
+            for (let i = 0; i < 80 && cellsUpdated.DIAG_RENDER.Text2ndRow.indexOf('NOT DRAWN: offline') !== 0; i++) await wait(50);
+            assert.strictEqual(cellsUpdated.DIAG_RENDER.Text2ndRow.indexOf('NOT DRAWN: offline'), 0, cellsUpdated.DIAG_RENDER.Text2ndRow);
+            hu.ui.comp('SET_HUDLINE3').emit('action', { row: 0 });
+            await wait(20);
+            assert.strictEqual(cellsUpdated.STATUS_SUMMARY.Text1stRow, 'Nothing shown: cluster-render is not running');
             assert.strictEqual(errors.length, 0, 'runtime interactions must produce zero errors: ' + errors.join('; '));
         } finally {
             if (hu.ctx && typeof hu.ctx.stop === 'function') hu.ctx.stop();
@@ -6567,6 +6574,180 @@ function inBox(x, y, box) {
         r._upload('probe');
         assert.strictEqual(ops[2].rects, null, 'most of the layer changed: the whole image');
         r.close();
+    });
+
+    /* Why nothing is drawn: shown and logged, against a server that answers as cluster-render does */
+    await test('Cockpit+ reports why cluster-render draws nothing for it: blocked, waiting, offline, unavailable', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-block-'));
+        const sockPath = path.join(dir, 's.sock');
+        const packet = (o) => {
+            const body = Buffer.from(JSON.stringify(o));
+            const m = Buffer.alloc(5 + body.length);
+            m.writeUInt32LE(body.length + 1, 0);
+            m[4] = 0x4a;
+            body.copy(m, 5);
+            return m;
+        };
+        const until = async (what, fn) => {
+            for (let i = 0; i < 300 && !fn(); i++) await new Promise((r) => setTimeout(r, 10));
+            assert(fn(), what);
+        };
+        const hello = { ev: 'hello', backend: 'id7', targets: 'map:1632x720,panel:1920x720,hud:800x480' };
+        let answer = null;
+        let conn = null;
+        let received = 0;
+        const server = net.createServer((s) => {
+            conn = s;
+            received = 0;
+            s.on('error', () => {});
+            s.on('data', (d) => { received += d.length; });
+            if (answer) s.write(packet(answer));
+        });
+        await new Promise((r) => server.listen(sockPath, r));
+
+        const logs = [];
+        const log = { info: (m) => logs.push('I ' + m), warn: (m) => logs.push('W ' + m), error() {} };
+        const r = new OverlayRenderer({ allowPanel: true, socketPath: sockPath, log, wazeStatusPath: path.join(dir, 'w.json'), nativeZoomPath: path.join(dir, 'z') });
+        const model = {
+            units: unitsMod.METRIC_PRESET, telemetry: { speedKmh: 90, rpm: 2000, stage: 'D', gear: 5 }, efficiency: {},
+            profile: { vehicleType: 'ice', engineOn: true, mode: 'gas_warm', isEv: false, isCold: false, coldCeilingRpm: null, alert: null },
+        };
+        let now = 1000000;
+        const at = (ms) => {
+            now += ms;
+            r.render(model, { enabled: true }, now);
+            return r.drawBlock && r.drawBlock.code;
+        };
+        const notes = () => logs.splice(0).filter((l) => /nothing is drawn|drawing again/.test(l));
+        try {
+            assert.strictEqual(at(0), null, 'not connected yet: no reason, nothing logged');
+            answer = hello;
+            r.connect();
+            await until('ready', () => r.ready);
+            assert.strictEqual(at(250), null);
+            assert.deepStrictEqual(notes(), [], 'a normal start reports nothing');
+
+            // The display service goes: reported once it lasts, and ended as soon as it is back
+            conn.write(packet({ ev: 'target', target: 'panel', state: 'unavailable', holder: 'none', reason: 'display service not available' }));
+            await until('target event', () => r.panelTargetState === 'unavailable');
+            assert.strictEqual(at(250), null, 'a short dropout is not reported');
+            assert.strictEqual(at(3000), 'unavailable');
+            at(250);
+            assert.deepStrictEqual(notes(), ['W nothing is drawn: unavailable (display service not available)'], 'logged once');
+            assert.strictEqual(r.lastSummary.drawBlock.code, 'unavailable');
+            conn.write(packet({ ev: 'target', target: 'panel', state: 'shown', holder: 'us', reason: '' }));
+            await until('target back', () => r.panelTargetState === 'shown');
+            assert.strictEqual(at(10000), null);
+            assert.deepStrictEqual(notes(), ['I drawing again after 10 s (unavailable)']);
+
+            // The loss guard: first no answer, then blocked. Nothing more is sent while blocked
+            answer = null;
+            conn.destroy();
+            await until('connected, not answered', () => !r.ready && r.cr.connected);
+            at(250);
+            assert.strictEqual(at(3000), 'waiting');
+            answer = { ev: 'quarantine', reason: 'the display service went away 2950 ms after the mapping of panel' };
+            conn.destroy();
+            await until('quarantined', () => r.cr.quarantine);
+            assert.strictEqual(at(250), 'blocked', 'the service said so itself: no delay');
+            await new Promise((z) => setTimeout(z, 30));
+            received = 0;
+            r.cr.image({ target: 'panel', x: 0, y: 0, w: 8, h: 8 });
+            at(250);
+            await new Promise((z) => setTimeout(z, 30));
+            assert.strictEqual(received, 0, 'nothing is sent while blocked');
+            assert.deepStrictEqual(notes(), ['W nothing is drawn: waiting',
+                'W nothing is drawn: blocked (the display service went away 2950 ms after the mapping of panel)']);
+
+            // The ignition cycle: the service closes the connection and answers the next one
+            answer = hello;
+            conn.destroy();
+            await until('ready again', () => r.ready);
+            assert.strictEqual(r.cr.quarantine, '');
+            assert.strictEqual(at(60000), null);
+            assert.deepStrictEqual(notes(), ['I drawing again after 60 s (blocked)']);
+
+            // cluster-render stopped
+            server.close();
+            conn.destroy();
+            await until('disconnected', () => !r.ready && !r.cr.connected);
+            at(250);
+            assert.strictEqual(at(3000), 'offline');
+            assert.deepStrictEqual(notes(), ['W nothing is drawn: offline']);
+        } finally {
+            r.close();
+            if (conn) conn.destroy();
+            server.close();
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+        assert.strictEqual(r.drawBlock, null);
+
+        const pl = JSON.parse(fs.readFileSync(path.join(KIT_RT, 'locales', 'pl.json'), 'utf8'));
+        const table = /const DRAW_BLOCK_TEXT = (\{[\s\S]*?\n\});/.exec(fs.readFileSync(path.join(APP_DIR, 'main.js'), 'utf8'));
+        const texts = vm.runInNewContext('(' + table[1] + ')');
+        assert.deepStrictEqual(Object.keys(texts).sort(), ['blocked', 'offline', 'unavailable', 'waiting']);
+        Object.keys(texts).forEach((k) => Array.from(texts[k]).forEach((t) => assert(pl[t], 'pl.json missing key: ' + t)));
+    });
+
+    await test('A stuck head-unit-off state ends once the car drives, and a parked or locked car stays off', () => {
+        const watches = {};
+        const logs = [];
+        const values = { demo: 'off' };
+        const hub = new SignalHub({
+            log: { info: (m) => logs.push(m), warn() {}, error() {} },
+            spec: JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')),
+            settings: { values, get: (k) => values[k] },
+            signals: { watch: (iface, inst, handlers) => { watches[iface] = Object.assign(watches[iface] || {}, handlers); return Promise.resolve({ stop() {} }); } },
+        }, { diagLink: { available: false, stats: {}, cancel() {} }, ipcDir: path.join(os.tmpdir(), 'no-ipc-' + process.pid) });
+        const origNow = Date.now;
+        let fakeNow = origNow();
+        try {
+            hub.start();
+            Date.now = () => fakeNow;
+            let wakes = 0;
+            hub.wakeUds = () => { wakes++; };
+            const power = (v) => watches['de.bmw.infotainment.lifecycle.lifecycle.Lifecycle'].powerStateDetailed(v);
+            const speed = (kmh) => watches['de.bmw.infotainment.vehicle.Vehicle2'].statusCarSpeed2({ speedVehicleCentreOfGravity: Math.round(kmh / 0.015625) });
+            const condition = (n) => watches['de.bmw.infrastructure.VehicleCondition'].VehicleCondition({ statusConditionVehicle: n });
+            const off = () => hub.snapshot(fakeNow).huPowerOff;
+
+            // Off (50) before the car's state is known, and every sleep state: cleared by driving, not by creeping
+            [50, 0, 7, 9, 34, 47, 'SLEEPDELAY_MODE_USER_OFF'].forEach((v) => {
+                hub.live.carLocked = undefined;
+                hub.live.speedKmh = 0;
+                fakeNow += 10000;
+                power(v);
+                assert.strictEqual(off(), true, v + ' at standstill: off');
+                condition(10);
+                speed(3);
+                assert.strictEqual(off(), true, v + ': 3 km/h is not clearly driving');
+                wakes = 0;
+                logs.length = 0;
+                speed(20);
+                assert.strictEqual(off(), false, v + ': driving ends it');
+                assert.strictEqual(hub.isSleeping(), false);
+                assert.strictEqual(wakes, 1);
+                assert.deepStrictEqual(logs.filter((l) => /^head unit/.test(l)), ['head unit in use, drawing resumes: the car drives at 20 km/h']);
+            });
+
+            // A sleep state while driving changes nothing; an old speed does not keep the car awake
+            speed(90);
+            power(9);
+            assert.strictEqual(off(), false, 'a car at 90 km/h is not asleep');
+            fakeNow += 5000;
+            power(0);
+            assert.strictEqual(off(), true, 'no fresh speed: asleep');
+
+            // Locked: speed never wakes it
+            condition(2);
+            speed(30);
+            assert.strictEqual(off(), true, 'a locked car stays off');
+            power(99);
+            assert.strictEqual(off(), false);
+        } finally {
+            Date.now = origNow;
+            hub.stop();
+        }
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

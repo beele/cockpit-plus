@@ -249,6 +249,10 @@ Taken over:
 - Pauses per drive mode. Unlike Hyperionism, **Pause in Sport mode** always covers Sport+, so no setting needs migrating.
 - The start page of the right widget. The default is the first page of the cycle; Hyperionism's is the last page used.
 
+Changed since:
+
+- `signals.js`: the head-unit-off state (`huPowerOff`) also ends when a speed above 5 km/h arrives and the car is not locked, and a sleep state is ignored while a fresh speed says the car drives (`_setHuPowerOff()`). Hyperionism re-evaluates it only at the next power event, so a state that arrived at the wrong moment left the cluster and HUD empty.
+
 Left out:
 
 - reading Amap and Baidu lanes and junctions from the screen (`cockpit-cid-vision`), lane injection and the native cover decoder that belongs to it;
@@ -367,7 +371,7 @@ The Claude Code skill `update-native-components` (`.claude/skills/update-native-
    - The expected versions in `test/run_tests.js` and `test/fullview_companion_test.js`.
    - The component tables in `README.md` and `docs/GITHUB_SETUP_ZH.md`, and the package versions in `CHANGELOG.md`.
 5. **Test against the real upstream tree.** `test/fullview_companion_test.js` patches small made-up files, so it does not notice upstream changes. Run `make test` in `native/cluster-render` and `native/waze-on-cluster` of the patched tree, as the release workflow does. This builds and runs upstream code, so on your own machine run it in a container: `validate-docker.sh` runs these tests and then upstream's release build.
-6. **Update `cluster_render_client.js` if you need newer client features.** The copy in `vendor/cauliflowermossgrape-idrive7-apps/apps/redline/` is older than upstream's `native/cluster-render/js/cluster_render_client.js`. 95 lines differ, even at the pinned commit.
+6. **Update `cluster_render_client.js` if you need newer client features.** The copy in `vendor/cauliflowermossgrape-idrive7-apps/apps/redline/` is older than upstream's `native/cluster-render/js/cluster_render_client.js`. 95 lines differ, even at the pinned commit. One piece of upstream's is ported: the `quarantine` event of cluster-render's loss guard, which `_syncDrawBlock()` in `overlay_renderer.js` needs to tell why nothing is drawn. Neither bmw-apps nor Hyperionism handles it.
 
 Changes that bmw-apps makes to these components arrive with a normal merge of `upstream/main`, as edits to `native/fullview-patch.js`, `native/waze_nav/` and the version numbers. Hyperionism is not in this repository's history, so port its changes to those paths by hand.
 

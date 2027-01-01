@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **Cockpit+ says why nothing is drawn.** When the cluster and HUD stay empty, Studio, the main status row and the diagnostics page show the reason and what to do, and the log records when it started and ended:
+  - `cluster-render` blocked Cockpit+, because the cluster display dropped out twice while it drew;
+  - `cluster-render` has not answered yet, as when it lets apps back one at a time after a dropout;
+  - `cluster-render` is not running;
+  - the cluster display does not answer.
+- **A stuck "head unit off" state ends once the car drives.** If that state arrived at the wrong moment, the cluster and HUD stayed empty for the whole drive. Above 5 km/h Cockpit+ now ignores it. A locked car stays off.
+
+These do not prevent the cluster from dropping its connection to the head unit, which has an open report upstream (`robertnisipeanu/idrive-apps` issue 395).
+
+### To check in the car
+
+- No message appears in Studio during a normal start and drive.
+- If the cluster and HUD go empty: note the message, and use **Save logs** in Maps on cluster before restarting the head unit.
+- After locking the car, the widgets go off as before.
+
 ## v0.11.0
 
 Brings in `bmw-apps/cockpit-plus-pl` v0.10.1, the fixes and general features of Hyperionism v0.10.12, and updates the native components (`cluster-render` 0.11.8, `waze-on-cluster` 0.21.8). **Yanosik alerts are gone**, see below.

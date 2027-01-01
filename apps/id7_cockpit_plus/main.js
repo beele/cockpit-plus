@@ -34,6 +34,18 @@ function requestedUiLanguage(value) {
     return language === 'pl' ? 'pl' : 'en';
 }
 
+// Why nothing is drawn (renderer.drawBlock): what it is, and what to do about it.
+const DRAW_BLOCK_TEXT = {
+    blocked: ['Nothing shown: cluster-render blocked Cockpit+',
+        'The cluster display dropped out twice while Cockpit+ drew. Switch the car off for 3 minutes'],
+    waiting: ['Nothing shown: cluster-render has not answered yet',
+        'After a dropout, apps come back one at a time. This takes about a minute'],
+    offline: ['Nothing shown: cluster-render is not running',
+        'It should restart by itself. If not, save the logs in Maps on cluster'],
+    unavailable: ['Nothing shown: the cluster display does not answer',
+        'If this stays, save the logs in Maps on cluster before restarting'],
+};
+
 function yieldReasonName(value) {
     const names = {
         phone_call: tm('phone call'), waze_hud: tm('Waze HUD'), route: tm('route'),
@@ -948,6 +960,11 @@ mgu.run({
             }
         }
 
+        function drawBlockText() {
+            const text = renderer.drawBlock && DRAW_BLOCK_TEXT[renderer.drawBlock.code];
+            return text ? { code: renderer.drawBlock.code, title: tm(text[0]), hint: tm(text[1]) } : null;
+        }
+
         function updateMainSummary(model) {
             const t = model.telemetry;
             const units = model.units;
@@ -974,6 +991,12 @@ mgu.run({
                     tm('Action Needed: FullView map acceleration off'),
                     tm('Missing waze-on-cluster features.conf (always_packed=1); reinstall cockpit-fullview')
                 );
+                return;
+            }
+
+            const block = enabled ? drawBlockText() : null;
+            if (block) {
+                setTwoRow('STATUS_SUMMARY', block.title, block.hint);
                 return;
             }
 
@@ -1095,6 +1118,9 @@ mgu.run({
             const diagStats = (hub.uds && hub.uds.stats) || {};
 
             const connState = renderer.ready ? tm('Connected') : (renderer.connected ? tm('Handshake') : tm('Disconnected'));
+            const blockNote = renderer.drawBlock
+                ? ('NOT DRAWN: ' + renderer.drawBlock.code + (renderer.drawBlock.reason ? ' (' + renderer.drawBlock.reason + ')' : '') + ' | ')
+                : '';
             const clusterModeNote = renderer.slotStatus.conflictSlot
                 ? (renderer.slotStatus.panelSlot + ' (BLOCKS POWER GAUGE - revert local.conf!)')
                 : (renderer.slotStatus.conflictScene
@@ -1130,7 +1156,7 @@ mgu.run({
             setTwoRow(
                 'DIAG_RENDER',
                 'Cluster & HUD Renderer (' + connState + ' - Font: ' + fontTag + ')',
-                clusterModeNote + ' | ' + hostTag + (sum.mapHostedInto ? '->' + sum.mapHostedInto : '') + maskTag + guardTag + ' | ' + wocTag + ' | ' + hudModeDiag + ' ' + hudNote + ' | Layers: ' + renderer.layerCount() + '/64 (' +
+                blockNote + clusterModeNote + ' | ' + hostTag + (sum.mapHostedInto ? '->' + sum.mapHostedInto : '') + maskTag + guardTag + ' | ' + wocTag + ' | ' + hudModeDiag + ' ' + hudNote + ' | Layers: ' + renderer.layerCount() + '/64 (' +
                     (renderer.pixelBytesTotal() / 1048576).toFixed(2) + ' MiB)' + refusedNote
             );
 
@@ -1566,6 +1592,7 @@ mgu.run({
             details: openDiagnostics,
             alerts: openAlerts,
             classicMenu() { ui.open('MAIN'); },
+            drawBlock: () => (settings.get('enabled') !== false ? drawBlockText() : null),
             diagActive(on) {
                 runtime.studioDiagVisible = Boolean(on);
                 runtime.syncDiagDemand();
