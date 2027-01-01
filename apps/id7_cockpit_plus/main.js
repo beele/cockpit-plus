@@ -422,6 +422,7 @@ function createBackgroundRuntime(bg) {
         lastModel: null,
         syncDiagDemand() {
             hub.syncDemand(settings.values, { diagVisible: Boolean(state.diagVisible || state.studioDiagVisible) });
+            if (typeof rescheduleTick === 'function') rescheduleTick();
         },
         writeControlFiles() {
             visionModeWriter.write(currentVisionMode());
@@ -530,7 +531,10 @@ function createBackgroundRuntime(bg) {
             return model;
         },
         cleanup() {
-            clearInterval(timer);
+            if (tickTimer) {
+                clearTimeout(tickTimer);
+                tickTimer = null;
+            }
             clearTimeout(cjkWarmupTimer);
             // best effort: stop the Waze reader now instead of waiting for the 10 s lease,
             // and let Maps on cluster draw its own HUD map again when Cockpit+ exits.
@@ -742,6 +746,46 @@ function createBackgroundRuntime(bg) {
     };
     syncCjkWarmup();
 
+    const tickIntervalMs = () => {
+        if (settings.get('enabled') === false) return 1000;
+        const d = hub.demand() || {};
+        const fastDemand = Boolean(d.nav || d.media || d.consumption || d.gapAhead || d.brakeUds || d.hvPowerUds || d.fuelUds);
+        if (fastDemand || state.diagVisible || state.studioDiagVisible || state.layoutPosVisible ||
+            state.studioEditing || state.alertPreviewKey || visiblePages.STUDIO ||
+            (diagRecorder && diagRecorder.active)) {
+            return 250;
+        }
+        const lm = state.lastModel;
+        if (lm && lm.telemetry && (lm.telemetry.demo || (lm.telemetry.charging && lm.telemetry.charging.active))) {
+            return 250;
+        }
+        if (renderer.lastSummary && renderer.lastSummary.showClusterSpeed) return 250;
+        if ((settings.get('gearDisplay') || 'off') !== 'off' && settings.get('vehicle') !== 'bev') return 250;
+        return 1000;
+    };
+    let tickTimer = null;
+    let tickIntervalCur = 250;
+    const scheduleNextTick = () => {
+        if (runtimeStopped) return;
+        const ms = tickIntervalMs();
+        tickIntervalCur = ms;
+        tickTimer = setTimeout(() => {
+            tickTimer = null;
+            if (runtimeStopped) return;
+            try { state.tick(Date.now(), false); } catch (e) { log.warn('tick: ' + (e.message || e)); }
+            scheduleNextTick();
+        }, ms);
+    };
+    function rescheduleTick() {
+        if (runtimeStopped || !tickTimer) return;
+        const wantMs = tickIntervalMs();
+        if (wantMs < tickIntervalCur) {
+            clearTimeout(tickTimer);
+            tickTimer = null;
+            scheduleNextTick();
+        }
+    }
+
     settings.onChange(() => {
         setLanguage(requestedUiLanguage(settings.get('uiLanguage')));
         state.syncDiagDemand();
@@ -756,12 +800,12 @@ function createBackgroundRuntime(bg) {
         }
         prevEnabled = nowEnabled;
         state.tick(Date.now(), true);
+        rescheduleTick();
     });
 
-    const timer = setInterval(() => {
-        try { state.tick(Date.now(), false); } catch (e) { log.warn('tick: ' + (e.message || e)); }
-    }, 250);
+    state.tickIntervalMs = tickIntervalMs;
     state.tick(Date.now(), false);
+    scheduleNextTick();
 
     state.maybeTrimMemory = maybeTrimMemory;
     return state;

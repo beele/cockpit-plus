@@ -3496,10 +3496,10 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.11.1');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.12.0');
-        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.22.0');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.2.26');
+        assert.strictEqual(appSpec.version, '0.11.2');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.12.1');
+        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.22.1');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.2.27');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
         const langSetting = appSpec.settings.find((x) => x.key === 'uiLanguage');
         assert(langSetting && langSetting.default === 'en', 'English must be the default display language');
@@ -7076,6 +7076,127 @@ function inBox(x, y, box) {
         r.render(mkModel('bev', unitsMod.METRIC_PRESET, { frangeKm: 0, erangeKm: 300 }), { enabled: true, gearDisplay: 'next_to_d_m' }, 1600);
         assert.strictEqual(r.layers.gear_d.visible, false);
         r.close();
+    });
+
+    await test('Option 1 CPU optimizations: widget _renderedKey caches skip unchanged repaints/uploads & BEV minimal config gates high-rate SOME/IP + DME/EGS UDS', async () => {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-opt1-'));
+        // 1. Renderer skips repainting & _upload scanning unchanged badges (corner_right, hv_soc_gauge, cabin_temp, corner_left, hud_main)
+        const r = new OverlayRenderer({ allowPanel: true, wazeStatusPath: path.join(tmp, 'w.json'), nativeZoomPath: path.join(tmp, 'z') });
+        let paintCr = 0, paintHv = 0, paintCl = 0, paintCt = 0, paintHud = 0, uploads = 0;
+        const origCr = r._paintCornerRight;
+        const origHv = r._paintHvSocGauge;
+        const origCl = r._paintCornerLeft;
+        const origCt = r._paintCabinTemp;
+        const origHud = r._paintHud;
+        const origUp = r._upload;
+        r._paintCornerRight = function () { paintCr++; return origCr.apply(this, arguments); };
+        r._paintHvSocGauge = function () { paintHv++; return origHv.apply(this, arguments); };
+        r._paintCornerLeft = function () { paintCl++; return origCl.apply(this, arguments); };
+        r._paintCabinTemp = function () { paintCt++; return origCt.apply(this, arguments); };
+        r._paintHud = function () { paintHud++; return origHud.apply(this, arguments); };
+        r._upload = function () { uploads++; return origUp.apply(this, arguments); };
+
+        const mkModel = (soc, battTempC, cabinTempC) => ({
+            units: unitsMod.METRIC_PRESET,
+            profile: { vehicleType: 'bev', engineOn: false, mode: 'ev_drive', isEv: true, isCold: false, coldCeilingRpm: null, alert: null },
+            efficiency: { evKmPerKwh: 5.8, fuelLPer100km: null, isDfco: false },
+            telemetry: {
+                speedKmh: 0, rpm: 0, hvKw: 0, soc, hvSocPct: soc, battTempC, cabinTempC, cabinHvacMode: 'fan',
+                stage: 'P', program: 'D', gear: null,
+            },
+        });
+        const cfg = {
+            enabled: true, vehicle: 'bev', displayTarget: 'both', mapHostMode: 'fullview_dials',
+            hvSocGauge: true, cornerRightDisplay: 'batt', cornerLeftDisplay: 'cool_only', cabinTempDisplay: true,
+            widgetMedia: false, widgetTrip: false, widgetTpms: false, brakeIndicator: 'off',
+            belowSpeedLine1: 'off', belowSpeedLine2: 'off', gearDisplay: 'off',
+            clusterSpeedOverlay: 'off', clusterTurnCard: false, clusterEtaPill: false, wazeTurnEta: false,
+            hudMode: 'all', hudLine1: 'soc', hudLine2: 'off', hudLine3: 'off', hudHeadway: 'off',
+        };
+        r.render(mkModel(72, 18, 21), cfg, 1000);
+        assert.strictEqual(paintCr, 1);
+        assert.strictEqual(paintHv, 1);
+        assert.strictEqual(paintCl, 1);
+        assert.strictEqual(paintCt, 1);
+        assert.strictEqual(paintHud, 1);
+        const uploadsAfterFirst = uploads;
+        assert(uploadsAfterFirst >= 5);
+
+        // Repeat renders with identical values must do ZERO repaints and ZERO _upload scans
+        r.render(mkModel(72, 18, 21), cfg, 1250);
+        r.render(mkModel(72, 18, 21), cfg, 1500);
+        assert.strictEqual(paintCr, 1, 'corner_right must not repaint when value unchanged');
+        assert.strictEqual(paintHv, 1, 'hv_soc_gauge must not repaint when SoC unchanged');
+        assert.strictEqual(paintCl, 1, 'corner_left must not repaint when value unchanged');
+        assert.strictEqual(paintCt, 1, 'cabin_temp must not repaint when value unchanged');
+        assert.strictEqual(paintHud, 1, 'hud_main must not repaint when value unchanged');
+        assert.strictEqual(uploads, uploadsAfterFirst, 'unchanged widgets must not call _upload');
+
+        // Changing battTempC repaints ONLY corner_right and corner_left (BEV BAT+SOC), leaving hv_soc_gauge/cabin_temp/hud_main untouched
+        r.render(mkModel(72, 19, 21), cfg, 1750);
+        assert.strictEqual(paintCr, 2, 'corner_right repaints on battTempC change');
+        assert.strictEqual(paintCl, 2, 'BEV corner_left repaints on battTempC change');
+        assert.strictEqual(paintHv, 1, 'hv_soc_gauge stays cached');
+        assert.strictEqual(paintCt, 1, 'cabin_temp stays cached');
+        assert.strictEqual(paintHud, 1, 'hud_main stays cached');
+        r.close();
+
+        // 2. SignalHub BEV minimal config (hvSocGauge + cornerRightDisplay='batt' + smartAlerts, all else off)
+        const watchedFields = {};
+        const fakeSignals = {
+            watch(iface, inst, handlers) {
+                watchedFields[iface] = Object.keys(handlers || {});
+                return Promise.resolve({ iface, available: true, shutdown() { return Promise.resolve(); } });
+            },
+        };
+        const bevSettings = {
+            enabled: true, demo: 'off', vehicle: 'bev', displayTarget: 'cluster', mapHostMode: 'fullview_dials',
+            hudMode: 'off', hvSocGauge: true, cornerRightDisplay: 'batt', cornerLeftDisplay: 'off',
+            cabinTempDisplay: false, smartAlerts: true,
+            widgetMedia: false, widgetTrip: false, widgetTpms: false,
+            brakeIndicator: 'off', belowSpeedLine1: 'off', belowSpeedLine2: 'off', gearDisplay: 'off',
+            clusterSpeedOverlay: 'off', clusterTurnCard: false, clusterEtaPill: false, wazeTurnEta: false,
+            hudHeadway: 'off', hudLine1: 'off', hudLine2: 'off', hudLine3: 'off',
+        };
+        const wantedPath = path.join(tmp, 'edrive-wanted.json');
+        const hub = new SignalHub({
+            log: { info: () => {}, warn: () => {}, error: () => {} },
+            spec: JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')),
+            settings: { values: bevSettings, get: (k) => bevSettings[k] },
+            signals: fakeSignals,
+        }, { diagLink: { available: false, cancel() {} }, ipcDir: path.join(tmp, 'ipc'), edriveWantedPath: wantedPath });
+        hub.start();
+        await new Promise((res) => setTimeout(res, 25));
+
+        const d = hub.demand();
+        const w = hub.activeWatchers();
+        assert.strictEqual(d.hvUds, true, 'BEV hvSocGauge + batt temp still wants slow HV UDS');
+        assert.strictEqual(d.hvPowerUds, false, 'BEV with no power/efficiency widgets must skip fast 420ms HV kW UDS');
+        assert.strictEqual(d.gbxUds, false, 'BEV must skip EGS 0x18 gearbox UDS even with smartAlerts');
+        assert.strictEqual(d.v12Uds, false, 'BEV must skip DME 0x12 12V UDS even with smartAlerts');
+        assert.strictEqual(d.iatUds, false, 'BEV must skip DME 0x12 IAT UDS');
+        assert.strictEqual(d.fuelUds, false, 'BEV must skip DME 0x12 fuel UDS');
+        assert.strictEqual(d.brakeUds, false);
+        assert.strictEqual(w.accelPedal, false, 'AcceleratorPedal must not subscribe when brake/efficiency off');
+        assert.strictEqual(w.vsm, false, 'VehicleStabilizationManagement must not subscribe when brake/efficiency off');
+        assert.strictEqual(w.cds2, false, 'CDS2 must not subscribe on minimal BEV');
+        assert.strictEqual(w.basicDataSet, false, 'BasicDataSet must not subscribe on BEV');
+        assert.strictEqual(w.mdrive, false, 'MDrive must not subscribe on BEV');
+        assert.strictEqual(w.cdsEngine, false, 'CDS engine RPM/temp must not subscribe on BEV');
+        assert.strictEqual(w.fesSport, false, 'FES torque/boost must not subscribe on BEV');
+        assert.strictEqual(w.eff2Power, false, 'Efficiencytainment2.statusPowerRelativHybrid must not subscribe when kW unused');
+        assert.strictEqual(w.kombiBc, false, 'KombiIF BC fields must not subscribe when trip/fuel off');
+        assert.strictEqual(w.tpms, true, 'TPMS stays active for smartAlerts');
+        assert.deepStrictEqual(watchedFields['de.bmw.infotainment.vehicle.CDS'], ['statusBattery2'], 'BEV CDS only watches low-rate statusBattery2');
+        assert.deepStrictEqual(watchedFields['de.bmw.infotainment.drivingexcitement.FES'], ['statusFESVehicleDynamicSwitchHMI'], 'BEV FES only watches drive mode');
+        assert.deepStrictEqual(watchedFields['de.bmw.infotainment.drivingexcitement.Efficiencytainment2'], ['statusBatteryTemperature', 'statusChargeOfBatteryHybrid'], 'BEV Eff2 skips 10-20Hz statusPowerRelativHybrid');
+
+        const wanted = JSON.parse(fs.readFileSync(wantedPath, 'utf8'));
+        assert.strictEqual(wanted.power, false, 'edrive-wanted must request power:false when HV kW is unused');
+        assert.strictEqual(wanted.soc, true, 'edrive-wanted keeps soc:true for hvSocGauge');
+
+        hub.stop();
+        fs.rmSync(tmp, { recursive: true, force: true });
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

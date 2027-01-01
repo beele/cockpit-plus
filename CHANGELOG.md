@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.11.2
+
+Reduces MGU CPU load across Cockpit+, `cluster-render` and `waze-on-cluster`, and increases moving FullView map frame rates while keeping the full `1632x540` display size and 3.02:1 aspect ratio.
+
+### Performance (Cockpit+)
+
+- **Layer repaint & upload caching:** every cluster and HUD layer now keeps a change key (`_renderedKey`) and skips both canvas painting and `changedRects()` buffer scans when its displayed values have not changed.
+- **Stricter demand gating:** high-rate SOME/IP feeds (`AcceleratorPedal`, `VehicleStabilizationManagement`, `CDS`/`CDS2`, `FES`, `Efficiencytainment2`, `BasicDataSet`, `MDrive`, `KombiIF` BC fields, `TPMS`, `Light`, `LSCDataSink`) now subscribe only to the fields required by active widgets and powertrain. Dynamic subscription poll timers are cleaned up on teardown.
+- **BEV telemetry trimming:** splits fast 420 ms SME kW polling from slow HV battery SoC/temp reads, skips ICE/PHEV-only UDS (`gbxUds`, `v12Uds`, `iatUds`, `fuelUds`) on BEVs, slows IPC file scans to 2 s when live power/brake aren't shown, and requests `{ power: false, soc: true }` from eDrive IPC when HV kW isn't displayed (auto-re-enabling when plugged in).
+- **Adaptive tick rate:** slows the main tick loop from 250 ms to 1000 ms when paused or only slow static badges are active, waking immediately on setting/demand changes. Removes per-tick `JSON.stringify()` in `NavTracker` diagnostics.
+
+### Native components (`cluster-render` 2.12.1 & `waze-on-cluster` 2.22.1)
+
+- **Wide dictionary compression for FullView maps (`cluster-render`):** generalizes `MapUpload` dictionary compression and adds a `u_size`-aware indexed block shader (`kWideMapLookup`) for `1632x540`, `896x496` and `1632x720`, including when `always_packed` is enabled. Cuts moving FullView `1632x540` uploads from ~440 KB/frame to ~176 KB/frame (~40%), letting the 5500 KB/s link sustain ~20–25 FPS instead of saturating at 9–11 FPS.
+- **2-thread packing & parallel partial packing (`cluster-render`):** caps `kPackThreads` at 2 (leaving 2 cores free on the 4-core MGU) and parallelizes partial block packing in `write_packed()` across 2 threads while skipping unchanged interior runs.
+- **20 FPS pacing & lower idle overhead (`waze-on-cluster`):** sets shipped defaults to `target_fps = 20`, `picture_fps = 20`, `tex_level_bits = 2`, `dirty_threshold = 8`, `dirty_settle_ms = 1000`; batches `PacketQueue::push()` wakeups on empty→non-empty transitions (~90% fewer `futex` wakes); and fixes iDrive 7 polling to drop to 1000 ms (instead of 250 ms) when both cluster and HUD maps are disabled.
+
+### To check in the car
+
+- FullView `1632x540` moving map smoothness (target ~20 FPS) and clean bezel/dial masking while driving.
+- Total MGU CPU load during normal driving and when both cluster and HUD maps are disabled.
+- All active cluster/HUD widgets update cleanly without stale values.
+
+### Package versions in v0.11.2
+
+- `id7_cockpit_plus`: **0.11.2**
+- `cluster-render`: **2.12.1** (upstream 0.11.8 + wide dictionary compression & 2-thread packing)
+- `waze-on-cluster`: **2.22.1** (upstream 0.21.8 + 20 fps pacing, wakeup batching & ID7 off-state poll fix)
+- `robertn_waze_cluster`: **0.12.0** (upstream 0.11.7)
+- `cockpit-fullview`: **1.2.27**
+
 ## v0.11.1
 
 Brings in `bmw-apps/cockpit-plus-pl` v0.10.2, and reports why nothing is drawn.

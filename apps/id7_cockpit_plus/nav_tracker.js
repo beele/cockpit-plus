@@ -1175,32 +1175,32 @@ class NavTracker {
             wazeDiag.someipHasEta = someipHasEta;
             wazeDiag.outputManeuver = Boolean(wazeNav && show);
             wazeDiag.outputEta = Boolean(wazeNav && eta);
-            const signature = JSON.stringify({
-                path: wazeDiag.path,
-                readState: wazeDiag.readState,
-                readError: wazeDiag.readError,
-                reason: wazeDiag.reason,
-                live: wazeDiag.live,
-                someipGuided: wazeDiag.someipGuided,
-                route: wazeDiag.route,
-                cardVisible: wazeDiag.cardVisible,
-                source: wazeDiag.source,
-                maneuver: wazeDiag.maneuver,
-                etaText: wazeDiag.etaText,
-                captureState: wazeDiag.captureState,
-                captureStatus: wazeDiag.captureStatus,
-                maneuverRecognized: wazeDiag.maneuverRecognized,
-                etaRecognized: wazeDiag.etaRecognized,
-                mapArrowRecognized: wazeDiag.mapArrowRecognized,
-                geoRecognized: wazeDiag.geoRecognized,
-                selected: wazeDiag.selected,
-                someipPriority: wazeDiag.someipPriority,
-                someipGuide: wazeDiag.someipGuide,
-                someipHasManeuver: wazeDiag.someipHasManeuver,
-                someipHasEta: wazeDiag.someipHasEta,
-                outputManeuver: wazeDiag.outputManeuver,
-                outputEta: wazeDiag.outputEta,
-            });
+            const signature = [
+                wazeDiag.path || '',
+                wazeDiag.readState || '',
+                wazeDiag.readError || '',
+                wazeDiag.reason || '',
+                wazeDiag.live ? 1 : 0,
+                wazeDiag.someipGuided ? 1 : 0,
+                wazeDiag.route ? 1 : 0,
+                wazeDiag.cardVisible ? 1 : 0,
+                wazeDiag.source || '',
+                wazeDiag.maneuver || '',
+                wazeDiag.etaText || '',
+                wazeDiag.captureState || '',
+                wazeDiag.captureStatus || '',
+                wazeDiag.maneuverRecognized ? 1 : 0,
+                wazeDiag.etaRecognized ? 1 : 0,
+                wazeDiag.mapArrowRecognized ? 1 : 0,
+                wazeDiag.geoRecognized ? 1 : 0,
+                wazeDiag.selected ? 1 : 0,
+                wazeDiag.someipPriority ? 1 : 0,
+                wazeDiag.someipGuide || '',
+                wazeDiag.someipHasManeuver ? 1 : 0,
+                wazeDiag.someipHasEta ? 1 : 0,
+                wazeDiag.outputManeuver ? 1 : 0,
+                wazeDiag.outputEta ? 1 : 0,
+            ].join('|');
             const logDue = this._lastWazeDiagLogM < 0 || mNow - this._lastWazeDiagLogM >= 15000;
             if (signature !== this._lastWazeDiagSig || logDue) {
                 this.log.info('waze_nav_diag: ' + JSON.stringify(wazeDiag));

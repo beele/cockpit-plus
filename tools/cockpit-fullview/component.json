@@ -1,14 +1,14 @@
 {
   "id": "cockpit-fullview",
   "kind": "tool",
-  "version": "1.2.26",
+  "version": "1.2.27",
   "title": "Cockpit+ FullView Companion",
   "description": "Configures waze-on-cluster for pure 1632x720 FullView CarPlay/AMAP/Baidu map projection alongside Cockpit+ by disabling overlapping C++ speed/guidance/trip pods cleanly, preparing shared BMW fonts, and bundling the on-demand QR diagnostic log exporter",
   "author": "Hyperionism",
   "mguHmi": ["ID7"],
   "requires": {
-    "cluster-render": "2.12.0",
-    "waze-on-cluster": "2.22.0"
+    "cluster-render": "2.12.1",
+    "waze-on-cluster": "2.22.1"
   },
   "uninstallable": true,
   "files": [

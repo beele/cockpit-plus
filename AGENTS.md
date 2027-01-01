@@ -40,7 +40,7 @@ Keep all of these through every merge:
 - **Right widget (BC pages).** Hyperionism's Efficiency card, Vehicle health card and coloured media card replace bmw-apps' Trip, Fuel and Tire pressure pages and their media card look.
   - bmw-apps changes to those pages (`_paintRightFuel`, their `_paintRightTrip`, `tripModeLabelKey`, `odoFontSize`, the fuel card style, the `_paintRightMedia` look) don't apply here. Port only fixes that our cards also need.
   - Their spring-animated gauge bar was rejected for performance: it repaints up to 25 times a second.
-- **Data only on demand.** `SignalHub.syncDemand()` gates far more than bmw-apps does (see [Performance rules](#performance-rules)). For example, ResetLogic3/2/1 are subscribed only while the Efficiency page is on, and one handler (`receiveResetLogic`) feeds both decoders.
+- **Data only on demand & low-CPU rendering.** `SignalHub.syncDemand()` gates far more than bmw-apps does (see [Performance rules](#performance-rules)): ResetLogic3/2/1 are subscribed only while the Efficiency page is on (with one `receiveResetLogic` handler feeding both decoders); high-rate SOME/IP feeds (`AcceleratorPedal`, `VehicleStabilizationManagement`, `CDS`/`CDS2`, `FES`, `Efficiencytainment2`, `BasicDataSet`, `MDrive`, `KombiIF` BC fields, `TPMS`, `Light`, `LSCDataSink`) subscribe only for fields currently used; BEV skips ICE/PHEV-only UDS (`gbxUds`, `v12Uds`, `iatUds`, `fuelUds`) and splits fast SME kW polling (`hvPowerUds`) from slow SoC/temp (`hvUds`); every rendered layer in `overlay_renderer.js` caches a `_renderedKey` so unchanged ticks skip both painting and `_upload()`; and `main.js` slows its base tick from 250 ms to 1000 ms when paused or only slow badges are active.
 - **FullView startup fix.** The `host_anchor` layer in `overlay_renderer.js` and its test, which runs against a fake cluster-render that applies the real host-eligibility rule. bmw-apps has its own anchor; keep ours.
 - **Media cover fix** in `media_tracker.js` (`_trackGen`, `_canMpOwnCover()`, `_playerArtMatchesHmi()`, `radioCover`, `coverKey`, `_coverSong`) and test 36b.
 - **Media card scroll long titles** setting. With it off, the title is truncated and the marquee timer never starts.
@@ -48,7 +48,9 @@ Keep all of these through every merge:
 - **Native components.**
   - A newer idrive-apps pin.
   - No `mgu-store` or `mgu-render`: drop those parts of a merge.
-  - `pan_blocks 1` (bmw-apps uses `0`, which limits a moving map to about 4 updates a second).
+  - `pan_blocks 1` (bmw-apps uses `0`, which limits a moving map to about 4 updates a second), `tex_level_bits 2`, `dirty_threshold 8`, `dirty_settle_ms 1000`, `target_fps 20`, `picture_fps 20`.
+  - **`cluster-render` performance patches (`patchClusterRenderPerf`):** generalizes `MapUpload` dictionary compression (`COCKPIT_WIDE_MAP_UPLOAD`, `kWideMapLookup` shader) from 1088x480 to FullView `1632x540`, Comfort Wings `896x496`, and `1632x720` — including when `always_packed` is enabled (~40% raw bandwidth on moving maps, boosting FullView FPS from ~9–11 to ~20–25 FPS); caps `kPackThreads = 2` (leaving 2 cores free on the 4-core MGU) and adds a 2-thread run-aware `PartialPackPool` for `write_packed()`. `kit/yuv_atlas.cpp` and `kit/block_pack.cpp` stay untouched for upstream `TraceGpu` golden hash parity.
+  - **`waze-on-cluster` performance patches (`patchWazePerf`):** batches `PacketQueue::push()` wakeups (`notify = count_ == 1`) to cut `futex` wakes, and fixes `main.cpp` so iDrive 7 slows polling to 1000 ms when both cluster and HUD are `off` (matching `idle`).
   - The Waze OCR runs on the extractor's screen-grab thread.
   - The extractor runs only while `/dev/shm/cockpit-vision-mode` says `waze` (or `off`; missing or older than 10 s means `off`). Cockpit+ writes `off` while nothing shows its readings. It also stops for the car's SOME/IP route box, but not for the phone's own guidance.
   - `cockpit-fullview` leaves the cluster map's colours alone (Dark by default); bmw-apps sets them to Auto.
@@ -77,7 +79,7 @@ Keep all of these through every merge:
   - `SignalHub` (`signals.js`) collects SOME/IP signals, UDS reads and the native status files;
   - `state.computeModel()` builds the model;
   - `OverlayRenderer.render()` (`overlay_renderer.js`) paints the layers and sends them to cluster-render through `cluster_render_client.js` (vendored from `redline`, Robert's MPL-2.0 file).
-- **Ticks.** The base tick runs every 250 ms. Each fast path starts only while it is needed: the speed readout (at most 30 Hz, `onSpeedChange` → `renderSpeedFast`), media (`renderMediaFast`), the title marquee (66 ms) and the HUD lane animation (50 ms).
+- **Ticks.** The base tick runs adaptively (`tickIntervalMs()` in `main.js`): `250 ms` while fast widgets, menus, DIAG, charging or demo are active, and `1000 ms` when paused or only slow static badges are shown (waking immediately on settings/demand changes). Each fast path starts only while it is needed: the speed readout (at most 30 Hz, `onSpeedChange` → `renderSpeedFast`), media (`renderMediaFast`), the title marquee (66 ms) and the HUD lane animation (50 ms).
 - **`syncDemand()`** turns the settings into demand flags (`this._demand`). It starts and stops SOME/IP subscriptions (`_setDynSub`), UDS polls, the media and nav trackers, and the Waze extractor. It runs on every settings change and when the diagnostics screen opens or closes.
 - **Native components talk to the app only through files.**
   - The app reads `/run/cluster-render/status.txt`, `/run/waze-on-cluster/status.json` and `/run/waze-on-cluster/waze_nav.json`.
@@ -101,7 +103,7 @@ Keep all of these through every merge:
 - **Clear values when their source stops** (for example `live.dmeFuelLh = undefined`), so an old reading is never shown as live.
 - **Run timers only while they are needed.** Follow the `syncXTimer(active)` pattern in `main.js`: start on demand, clear when idle, and `unref()`. Don't use free-running intervals, and don't poll where an event exists.
 - **Create a layer only when it is first shown,** with `_ensureLayer()`. Hide it with `_setVisible()`, and don't repaint hidden layers.
-- **Paint only on change.** Build a key from everything a widget's pixels depend on (see `hudNavKey` and the turn-card key) and skip painting while it is unchanged. `_upload()` then sends only the changed rectangle. Don't force whole uploads.
+- **Paint only on change.** Build a key (`_renderedKey`) from everything a widget's pixels depend on (see `hudNavKey`, the turn-card key, and each layer's `_renderedKey` in `overlay_renderer.js`) and skip both painting and `_upload()` while it is unchanged (re-uploading only when the key changes or `this.cr && !layer.prevBuf`). `_upload()` then sends only the changed rectangle bands. Don't force whole uploads.
 - **Stay within the upload budget.**
   - cluster-render paces every write to the cluster under one budget of a few MB/s, which the hosted map shares. One exact picture of the 1632x540 map is about 1.3 MB, and a media title scrolled by uploading its strip costs about 640 KB/s: that is why its shader scrolls it.
   - Avoid continuous animation. If something has to move, keep its area and rate small, and measure `renderer.bytesSent` in the bench or a test.

@@ -19,8 +19,8 @@ const path = require('path');
 // Published package versions stay in Cockpit+'s own upgrade stream. The source
 // trees below are fetched from Robert's upstream commit and repackaged here.
 const COCKPIT_PACKAGE_VERSIONS = {
-  clusterRender: '2.12.0',   // upstream cluster-render 0.11.8 (+ bmw-apps' Comfort Wings masks, mask_mode 3 and 4, upload_burst_ms 100)
-  wazeOnCluster: '2.22.0',   // upstream waze-on-cluster 0.21.8 (+ pan_blocks 1, Waze extractor off the map loop, cockpit-vision-mode, cockpit-hud-map)
+  clusterRender: '2.12.1',   // upstream cluster-render 0.11.8 (+ Comfort Wings masks, upload_burst_ms 100, wide MapUpload dictionary, kPackThreads 2, PartialPackPool)
+  wazeOnCluster: '2.22.1',   // upstream waze-on-cluster 0.21.8 (+ pan_blocks 1, 20/20 fps, PacketQueue batch wake, ID7 off 1000 ms poll, Waze extractor off the map loop)
   robertnWazeApp: '0.12.0'   // upstream robertn_waze_cluster 0.11.7 (above upstream's own number, which Hyperionism uses)
 };
 
@@ -292,9 +292,64 @@ const MASK_VIDEO_SHADERS_CPP = [
   '    gl_FragColor = vec4(c, u_opacity * ma);',
   '})";',
   '',
+  'static const char *const kWideMapLookup = R"(',
+  'uniform float u_indexed;',
+  'vec2 map_block(vec2 blk) {',
+  '    if (u_indexed < 0.5) return blk;',
+  '    float bw = u_size.x * 0.25;',
+  '    float bh = u_size.y * 0.25;',
+  '    float half_bw = u_size.x * 0.125;',
+  '    float idx_rows = ceil(bh * 0.25);',
+  '    float x = mod(blk.y, 4.0) * half_bw + floor(blk.x * 0.5);',
+  '    vec2 uv = (vec2(x, floor(blk.y * 0.25)) + 0.5) / vec2(u_size.x * 0.5, bh);',
+  '    vec4 ids = texture2D(u_image, uv);',
+  '    vec2 id = mod(blk.x, 2.0) < 0.5 ? ids.rg : ids.ba;',
+  '    float ix = byte_of(id.x) + 256.0 * byte_of(id.y);',
+  '    float row = floor((ix + 0.5) / bw);',
+  '    return vec2(ix - row * bw, idx_rows + row);',
+  '}',
+  ')";',
+  '',
+  'std::string wide_map_block_shader()',
+  '{',
+  '    return std::string(R"(#version 100',
+  'precision highp float;',
+  'uniform sampler2D u_image;',
+  'uniform vec2 u_size;',
+  'uniform float u_opacity;',
+  'varying vec2 v_uv;',
+  ')" CRK_BLOCK_DECODE_GLSL) + kWideMapLookup + R"(void main() {',
+  '    vec2 p = clamp(floor(v_uv * u_size), vec2(0.0), u_size - 1.0);',
+  '    vec2 blk = floor(p * 0.25);',
+  '    vec2 q = p - blk * 4.0;',
+  '    vec2 inv_tex = vec2(2.0, 4.0) / u_size;',
+  '    blk = map_block(blk);',
+  '    float ty = (blk.y + 0.5) * inv_tex.y;',
+  '    vec4 e = texture2D(u_image, vec2((blk.x * 2.0 + 0.5) * inv_tex.x, ty));',
+  '    vec4 s = texture2D(u_image, vec2((blk.x * 2.0 + 1.5) * inv_tex.x, ty));',
+  '    vec3 c0 = rgb565(byte_of(e.r), byte_of(e.g));',
+  '    vec3 c1 = rgb565(byte_of(e.b), byte_of(e.a));',
+  '    float row = byte_of(q.y < 1.0 ? s.r : q.y < 2.0 ? s.g : q.y < 3.0 ? s.b : s.a);',
+  '    float mul = q.x < 1.0 ? 1.0 : q.x < 2.0 ? 0.25 : q.x < 3.0 ? 0.0625 : 0.015625;',
+  '    float shifted = floor(row * mul);',
+  '    float sel = shifted - floor(shifted * 0.25) * 4.0;',
+  '    float w = sel < 0.5 ? 0.0 : sel < 1.5 ? 1.0 : sel < 2.5 ? (1.0 / 3.0) : (2.0 / 3.0);',
+  '    gl_FragColor = vec4(mix(c0, c1, w), u_opacity);',
+  '})";',
+  '}',
+  '',
+  'std::string wide_edge_block_shader()',
+  '{',
+  '    std::string s = edge_block_shader(true);',
+  '    const size_t pos = s.find(crk::kMapLookup);',
+  '    if (pos != std::string::npos)',
+  '        s.replace(pos, std::strlen(crk::kMapLookup), kWideMapLookup);',
+  '    return s;',
+  '}',
+  '',
   'std::string mask_block_shader(bool indexed)',
   '{',
-  '    return std::string(kMaskBlockHeader) + (indexed ? crk::kMapLookup : "vec2 map_block(vec2 b) { return b; }\\n") + kMaskBlockBody;',
+  '    return std::string(kMaskBlockHeader) + (indexed ? kWideMapLookup : "vec2 map_block(vec2 b) { return b; }\\n") + kMaskBlockBody;',
   '}',
   ''
 ].join('\n');
@@ -340,7 +395,7 @@ function patchHostVideoMask(crDir) {
     vlH = replaceExactOrThrow(
       vlH,
       'extern const char *const kEdgeAtlasFragmentShader;\nstd::string edge_block_shader(bool indexed);',
-      'extern const char *const kEdgeAtlasFragmentShader;\nstd::string edge_block_shader(bool indexed);\nextern const char *const kMaskAtlasFragmentShader;\nstd::string mask_block_shader(bool indexed);',
+      'extern const char *const kEdgeAtlasFragmentShader;\nstd::string edge_block_shader(bool indexed);\nextern const char *const kMaskAtlasFragmentShader;\nstd::string mask_block_shader(bool indexed);\nstd::string wide_map_block_shader();\nstd::string wide_edge_block_shader();',
       'src/video_layer.h mask shader decls'
     );
     vlH = replaceExactOrThrow(
@@ -1098,6 +1153,712 @@ function patchWazeNavVision(wocDir) {
   }
 }
 
+function patchClusterRenderPerf(crDir) {
+  // 1. Generalize MapUpload dictionary compression from hardcoded 1088x480 to any supported
+  //    size (including FullView 1632x540 and Comfort Wings 896x496), keeping static 1088x480
+  //    constants intact for upstream unit tests.
+  const muHPath = path.join(crDir, 'src', 'map_upload.h');
+  const muCppPath = path.join(crDir, 'src', 'map_upload.cpp');
+  if (fs.existsSync(muHPath) && fs.existsSync(muCppPath)) {
+    let muH = fs.readFileSync(muHPath, 'utf8');
+    if (muH.indexOf('COCKPIT_WIDE_MAP_UPLOAD') === -1) {
+      muH = replaceExactOrThrow(
+        muH,
+        [
+          '    static constexpr size_t kTable = 65536;',
+          '    static constexpr size_t kRow = 544 * 4;',
+          '    static constexpr size_t kIndices = 30 * kRow;',
+          '    static constexpr size_t kBytes = 120 * kRow;',
+          '',
+          '    crk::UploadPlan plan(Bytes &blocks, unsigned bank, bool index);'
+        ].join('\n'),
+        [
+          '    /* COCKPIT_WIDE_MAP_UPLOAD */',
+          '    static constexpr size_t kTable = 65536;',
+          '    static constexpr size_t kRow = 544 * 4;',
+          '    static constexpr size_t kIndices = 30 * kRow;',
+          '    static constexpr size_t kBytes = 120 * kRow;',
+          '',
+          '    explicit MapUpload(uint32_t w = 1088, uint32_t h = 480)',
+          '        : bw_(w / 4), tex_w_(w / 2), row_((size_t)(w / 2) * 4),',
+          '          indices_((size_t)((h / 4 + 3) / 4) * (size_t)(w / 2) * 4),',
+          '          bytes_((size_t)(h / 4) * (size_t)(w / 2) * 4) {}',
+          '    static bool supported(uint32_t w, uint32_t h)',
+          '    {',
+          '        const size_t bw = w / 4, bh = h / 4, idx_rows = (bh + 3) / 4;',
+          '        return w >= 64 && h >= 32 && w % 8 == 0 && h % 4 == 0 && bh > idx_rows &&',
+          '               bw * (bh - idx_rows) <= 65535;',
+          '    }',
+          '    uint32_t tex_w() const { return tex_w_; }',
+          '    size_t row_bytes() const { return row_; }',
+          '    size_t indices_bytes() const { return indices_; }',
+          '    size_t total_bytes() const { return bytes_; }',
+          '',
+          '    crk::UploadPlan plan(Bytes &blocks, unsigned bank, bool index);'
+        ].join('\n'),
+        'src/map_upload.h MapUpload'
+      );
+      muH = replaceExactOrThrow(
+        muH,
+        '    Bank banks_[2];\n    Bytes dictionary_;',
+        '    uint32_t bw_ = 272, tex_w_ = 544;\n    size_t row_ = kRow, indices_ = kIndices, bytes_ = kBytes;\n    Bank banks_[2];\n    Bytes dictionary_;',
+        'src/map_upload.h fields'
+      );
+      fs.writeFileSync(muHPath, muH, 'utf8');
+    }
+
+    let muCpp = fs.readFileSync(muCppPath, 'utf8');
+    if (muCpp.indexOf('COCKPIT_WIDE_MAP_UPLOAD') === -1) {
+      muCpp = replaceExactOrThrow(
+        muCpp,
+        [
+          'size_t MapUpload::encode(const Bytes &blocks, size_t limit)',
+          '{',
+          '    dictionary_.resize(kBytes);',
+          '    lookup_.assign(kTable, 0);',
+          '    size_t end = kIndices;',
+          '    for (size_t i = 0; i < kBytes; i += 8) {',
+          '        uint64_t key;',
+          '        std::memcpy(&key, &blocks[i], 8);',
+          '        uint16_t pos = (uint16_t)(((key ^ (key >> 31)) * 11400714819323198485ull) >> 48);',
+          '        unsigned probes = 0;',
+          '        while (lookup_[pos] && std::memcmp(&dictionary_[kIndices + (lookup_[pos] - 1) * 8], &blocks[i], 8)) {',
+          '            if (++probes == 32)',
+          '                return 0;',
+          '            ++pos;',
+          '        }',
+          '        if (!lookup_[pos]) {',
+          '            if (end + 8 > limit)',
+          '                return 0;',
+          '            lookup_[pos] = (uint16_t)((end - kIndices) / 8 + 1);',
+          '            std::memcpy(&dictionary_[end], &blocks[i], 8);',
+          '            end += 8;',
+          '        }',
+          '        const unsigned id = lookup_[pos] - 1;',
+          '        dictionary_[i / 4] = (uint8_t)id;',
+          '        dictionary_[i / 4 + 1] = (uint8_t)(id >> 8);',
+          '    }',
+          '    const size_t padded = (end + kRow - 1) / kRow * kRow;',
+          '    std::fill(dictionary_.begin() + end, dictionary_.begin() + padded, 0);',
+          '    return padded;',
+          '}',
+          '',
+          '// A partial write addresses 8-byte blocks in the destination bank. An',
+          '// indexed image can use a shorter prefix than its predecessor.',
+          'static UploadPlan changes(const MapUpload::Bytes &before, const MapUpload::Bytes &after, size_t bytes)',
+          '{',
+          '    const uint32_t rows = (uint32_t)(bytes / MapUpload::kRow);',
+          '    if (before.size() >= bytes) {',
+          '        for (unsigned tile : {4u, 8u, 16u, 32u}) {',
+          '            crk::UploadPlanner planner(272, rows, 8, tile, tile);',
+          '            UploadPlan delta = planner.plan(before.data(), after.data(), 0, nullptr, nullptr, false);',
+          '            if (delta.rects.size() > kMaxWrites)',
+          '                continue;',
+          '            for (PixelRect &r : delta.rects) {',
+          '                r.x *= 2;',
+          '                r.w *= 2;',
+          '            }',
+          '            if (delta.bytes + delta.rects.size() * kRectCost < bytes)',
+          '                return delta;',
+          '            break;',
+          '        }',
+          '    }',
+          '    UploadPlan p;',
+          '    p.bytes = bytes;',
+          '    p.rects.push_back({0, 0, 544, rows});',
+          '    return p;',
+          '}',
+          '',
+          'UploadPlan MapUpload::plan(Bytes &blocks, unsigned bank, bool index)',
+          '{',
+          '    Bank &dst = banks_[bank];',
+          '    UploadPlan p = changes(dst.bytes, blocks, kBytes);',
+          '    const size_t cost = p.bytes + kRectCost * p.rects.size();',
+          '    const size_t limit = std::min(cost - cost / 16, kBytes - kRow);',
+          '    const size_t n = index && limit > kIndices ? encode(blocks, limit) : 0;',
+          '    dst.indexed = n && n <= limit;',
+          '    if (dst.indexed) {',
+          '        p = changes(dst.bytes, dictionary_, n);',
+          '        dictionary_.resize(n);',
+          '        dst.bytes.swap(dictionary_);',
+          '    } else {',
+          '        dst.bytes.swap(blocks);',
+          '    }',
+          '    return p;',
+          '}'
+        ].join('\n'),
+        [
+          '/* COCKPIT_WIDE_MAP_UPLOAD */',
+          'size_t MapUpload::encode(const Bytes &blocks, size_t limit)',
+          '{',
+          '    dictionary_.resize(bytes_);',
+          '    const size_t idx_used = bytes_ / 4;',
+          '    if (indices_ > idx_used)',
+          '        std::fill(dictionary_.begin() + idx_used, dictionary_.begin() + indices_, 0);',
+          '    lookup_.assign(kTable, 0);',
+          '    size_t end = indices_;',
+          '    for (size_t i = 0; i < bytes_; i += 8) {',
+          '        uint64_t key;',
+          '        std::memcpy(&key, &blocks[i], 8);',
+          '        uint16_t pos = (uint16_t)(((key ^ (key >> 31)) * 11400714819323198485ull) >> 48);',
+          '        unsigned probes = 0;',
+          '        while (lookup_[pos] && std::memcmp(&dictionary_[indices_ + (lookup_[pos] - 1) * 8], &blocks[i], 8)) {',
+          '            if (++probes == 32)',
+          '                return 0;',
+          '            ++pos;',
+          '        }',
+          '        if (!lookup_[pos]) {',
+          '            if (end + 8 > limit)',
+          '                return 0;',
+          '            lookup_[pos] = (uint16_t)((end - indices_) / 8 + 1);',
+          '            std::memcpy(&dictionary_[end], &blocks[i], 8);',
+          '            end += 8;',
+          '        }',
+          '        const unsigned id = lookup_[pos] - 1;',
+          '        dictionary_[i / 4] = (uint8_t)id;',
+          '        dictionary_[i / 4 + 1] = (uint8_t)(id >> 8);',
+          '    }',
+          '    const size_t padded = (end + row_ - 1) / row_ * row_;',
+          '    std::fill(dictionary_.begin() + end, dictionary_.begin() + padded, 0);',
+          '    return padded;',
+          '}',
+          '',
+          '// A partial write addresses 8-byte blocks in the destination bank. An',
+          '// indexed image can use a shorter prefix than its predecessor.',
+          'static UploadPlan changes(const MapUpload::Bytes &before, const MapUpload::Bytes &after, size_t bytes,',
+          '                          uint32_t bw, uint32_t tex_w, size_t row_bytes)',
+          '{',
+          '    const uint32_t rows = (uint32_t)(bytes / row_bytes);',
+          '    if (before.size() >= bytes) {',
+          '        for (unsigned tile : {4u, 8u, 16u, 32u}) {',
+          '            crk::UploadPlanner planner(bw, rows, 8, tile, tile);',
+          '            UploadPlan delta = planner.plan(before.data(), after.data(), 0, nullptr, nullptr, false);',
+          '            if (delta.rects.size() > kMaxWrites)',
+          '                continue;',
+          '            for (PixelRect &r : delta.rects) {',
+          '                r.x *= 2;',
+          '                r.w *= 2;',
+          '            }',
+          '            if (delta.bytes + delta.rects.size() * kRectCost < bytes)',
+          '                return delta;',
+          '            break;',
+          '        }',
+          '    }',
+          '    UploadPlan p;',
+          '    p.bytes = bytes;',
+          '    p.rects.push_back({0, 0, tex_w, rows});',
+          '    return p;',
+          '}',
+          '',
+          'UploadPlan MapUpload::plan(Bytes &blocks, unsigned bank, bool index)',
+          '{',
+          '    Bank &dst = banks_[bank];',
+          '    UploadPlan p = changes(dst.bytes, blocks, bytes_, bw_, tex_w_, row_);',
+          '    const size_t cost = p.bytes + kRectCost * p.rects.size();',
+          '    const size_t limit = std::min(cost - cost / 16, bytes_ - row_);',
+          '    const size_t n = index && limit > indices_ ? encode(blocks, limit) : 0;',
+          '    dst.indexed = n && n <= limit;',
+          '    if (dst.indexed) {',
+          '        p = changes(dst.bytes, dictionary_, n, bw_, tex_w_, row_);',
+          '        dictionary_.resize(n);',
+          '        dst.bytes.swap(dictionary_);',
+          '    } else {',
+          '        dst.bytes.swap(blocks);',
+          '    }',
+          '    return p;',
+          '}'
+        ].join('\n'),
+        'src/map_upload.cpp MapUpload'
+      );
+      fs.writeFileSync(muCppPath, muCpp, 'utf8');
+    }
+  }
+
+  // 2. VideoLayer: kPackThreads=2 (leave 2 cores free on 4-core MGU), generalized map_banks(),
+  //    always_packed + map_updates dictionary compression, and 2-thread run-aware write_packed().
+  const vlHPath = path.join(crDir, 'src', 'video_layer.h');
+  if (fs.existsSync(vlHPath)) {
+    let vlH = fs.readFileSync(vlHPath, 'utf8');
+    if (vlH.indexOf('COCKPIT_CR_PERF') === -1 && vlH.indexOf('kPackThreads = 3;') !== -1) {
+      vlH = replaceExactOrThrow(
+        vlH,
+        '    static const unsigned kPackThreads = 3;',
+        '    /* COCKPIT_CR_PERF: 2 threads leave 2 cores free for waze-on-cluster and BMW HMI on 4-core MGU */\n    static const unsigned kPackThreads = 2;',
+        'src/video_layer.h kPackThreads'
+      );
+      vlH = replaceExactOrThrow(
+        vlH,
+        '    bool map_banks() const { return p_.map_updates && p_.w == 1088 && p_.h == 480; }',
+        '    bool map_banks() const { return p_.map_updates && MapUpload::supported(p_.w, p_.h); }',
+        'src/video_layer.h map_banks'
+      );
+      fs.writeFileSync(vlHPath, vlH, 'utf8');
+    }
+  }
+
+  const vlCppPath = path.join(crDir, 'src', 'video_layer.cpp');
+  if (fs.existsSync(vlCppPath)) {
+    let vlCpp = fs.readFileSync(vlCppPath, 'utf8');
+    if (vlCpp.indexOf('COCKPIT_CR_PERF') === -1 && vlCpp.indexOf('VideoLayer::write_packed(') !== -1) {
+      vlCpp = replaceExactOrThrow(
+        vlCpp,
+        '#include <algorithm>',
+        '#include <algorithm>\n#include <condition_variable>\n#include <mutex>\n#include <system_error>\n#include <thread>',
+        'src/video_layer.cpp includes'
+      );
+      vlCpp = replaceExactOrThrow(
+        vlCpp,
+        '      motion_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, 0), dictionary_(dictionary)',
+        '      motion_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, 0), dictionary_(dictionary),\n      map_(p.w, p.h)',
+        'src/video_layer.cpp ctor map_'
+      );
+      vlCpp = replaceExactOrThrow(
+        vlCpp,
+        [
+          '    } else {',
+          '        const uint32_t bw = crk::block_texels_w(p_.w), bh = crk::block_texels_h(p_.h);',
+          '        good = (block_buf_[0] = g->buffer(TexFormat::RGBA8, bw, bh, Sampling::Nearest)) != 0;',
+          '        good = good && make_block_quads(g);',
+          '        block_bank_ = 0;',
+          '    }'
+        ].join('\n'),
+        [
+          '    } else {',
+          '        const uint32_t bw = crk::block_texels_w(p_.w), bh = crk::block_texels_h(p_.h);',
+          '        const int banks = dictionary_ ? 2 : 1;',
+          '        for (int k = 0; k < banks && good; k++)',
+          '            good = (block_buf_[k] = g->buffer(TexFormat::RGBA8, bw, bh, Sampling::Nearest)) != 0;',
+          '        good = good && make_block_quads(g);',
+          '        block_bank_ = 0;',
+          '    }'
+        ].join('\n'),
+        'src/video_layer.cpp attach always_packed banks'
+      );
+      const partialPoolCpp = [
+        '/* COCKPIT_CR_PERF: 2-thread run-aware partial block packer for write_packed() */',
+        'namespace {',
+        'class PartialPackPool {',
+        'public:',
+        '    ~PartialPackPool()',
+        '    {',
+        '        {',
+        '            std::lock_guard<std::mutex> lk(mu_);',
+        '            stop_ = true;',
+        '        }',
+        '        cv_work_.notify_all();',
+        '        if (worker_.joinable())',
+        '            worker_.join();',
+        '    }',
+        '    void run(const uint8_t *src, uint32_t w, uint32_t h, const uint8_t *mask, uint8_t *dst)',
+        '    {',
+        '        const uint32_t bh = h / 4;',
+        '        if (bh < 4) {',
+        '            pack_span(src, w, h, mask, dst, 0, bh);',
+        '            return;',
+        '        }',
+        '        std::lock_guard<std::mutex> call_lk(call_mu_);',
+        '        if (!started_) {',
+        '            started_ = true;',
+        '            try {',
+        '                worker_ = std::thread([this] { loop(); });',
+        '            } catch (const std::system_error &) {}',
+        '        }',
+        '        if (!worker_.joinable()) {',
+        '            pack_span(src, w, h, mask, dst, 0, bh);',
+        '            return;',
+        '        }',
+        '        const uint32_t mid = bh / 2;',
+        '        {',
+        '            std::lock_guard<std::mutex> lk(mu_);',
+        '            src_ = src; w_ = w; h_ = h; mask_ = mask; dst_ = dst;',
+        '            by0_ = mid; by1_ = bh;',
+        '            busy_ = true;',
+        '            gen_++;',
+        '        }',
+        '        cv_work_.notify_one();',
+        '        pack_span(src, w, h, mask, dst, 0, mid);',
+        '        std::unique_lock<std::mutex> lk(mu_);',
+        '        cv_done_.wait(lk, [this] { return !busy_; });',
+        '    }',
+        '    static void pack_span(const uint8_t *src, uint32_t w, uint32_t h, const uint8_t *mask, uint8_t *dst,',
+        '                          uint32_t by0, uint32_t by1)',
+        '    {',
+        '        const uint32_t bw = w / 4;',
+        '        for (uint32_t by = by0; by < by1; by++) {',
+        '            const uint8_t *row = mask + (size_t)by * bw;',
+        '            uint32_t bx = 0;',
+        '            while (bx < bw) {',
+        '                while (bx < bw && !row[bx])',
+        '                    bx++;',
+        '                if (bx >= bw)',
+        '                    break;',
+        '                const uint32_t x0 = bx;',
+        '                while (bx < bw) {',
+        '                    while (bx < bw && row[bx])',
+        '                        bx++;',
+        '                    uint32_t gap = 0;',
+        '                    while (bx + gap < bw && !row[bx + gap] && gap <= 4)',
+        '                        gap++;',
+        '                    if (gap <= 4 && bx + gap < bw)',
+        '                        bx += gap;',
+        '                    else',
+        '                        break;',
+        '                }',
+        '                crk::pack_block_rect(src, w, h, x0, by, bx, by + 1, dst + ((size_t)by * bw + x0) * 8);',
+        '            }',
+        '        }',
+        '    }',
+        'private:',
+        '    void loop()',
+        '    {',
+        '        uint64_t seen = 0;',
+        '        for (;;) {',
+        '            const uint8_t *src = nullptr, *mask = nullptr;',
+        '            uint8_t *dst = nullptr;',
+        '            uint32_t w = 0, h = 0, by0 = 0, by1 = 0;',
+        '            {',
+        '                std::unique_lock<std::mutex> lk(mu_);',
+        '                cv_work_.wait(lk, [this, seen] { return stop_ || gen_ != seen; });',
+        '                if (stop_)',
+        '                    return;',
+        '                seen = gen_;',
+        '                src = src_; w = w_; h = h_; mask = mask_; dst = dst_; by0 = by0_; by1 = by1_;',
+        '            }',
+        '            pack_span(src, w, h, mask, dst, by0, by1);',
+        '            {',
+        '                std::lock_guard<std::mutex> lk(mu_);',
+        '                busy_ = false;',
+        '            }',
+        '            cv_done_.notify_one();',
+        '        }',
+        '    }',
+        '    std::mutex call_mu_, mu_;',
+        '    std::condition_variable cv_work_, cv_done_;',
+        '    std::thread worker_;',
+        '    bool started_ = false, stop_ = false, busy_ = false;',
+        '    uint64_t gen_ = 0;',
+        '    const uint8_t *src_ = nullptr, *mask_ = nullptr;',
+        '    uint8_t *dst_ = nullptr;',
+        '    uint32_t w_ = 0, h_ = 0, by0_ = 0, by1_ = 0;',
+        '};',
+        'PartialPackPool &partial_pack_pool() { static PartialPackPool p; return p; }',
+        '}  // namespace',
+        ''
+      ].join('\n');
+      vlCpp = replaceExactOrThrow(
+        vlCpp,
+        'size_t VideoLayer::write_packed(const std::vector<PixelRect> &rects, bool whole, bool fill, bool *written)',
+        partialPoolCpp + 'size_t VideoLayer::write_packed(const std::vector<PixelRect> &rects, bool whole, bool fill, bool *written)',
+        'src/video_layer.cpp partial pool'
+      );
+      vlCpp = replaceExactOrThrow(
+        vlCpp,
+        [
+          '    /* Into packed_: all of it on the packing threads, else each row\'s',
+          '     * marked blocks from the first to the last, its rows converted once. */',
+          '    if (out.size() == 1 && out[0].w == bw && out[0].h == bh) {',
+          '        crk::pack_blocks(src, p_.w, p_.h, packed_.data(), kPackThreads, times_ ? &helpers_ns : nullptr);',
+          '    } else {',
+          '        for (uint32_t by = 0; by < bh; by++) {',
+          '            const uint8_t *row = block_mask_.data() + (size_t)by * bw;',
+          '            uint32_t x0 = 0, x1 = bw;',
+          '            while (x0 < bw && !row[x0])',
+          '                x0++;',
+          '            while (x1 > x0 && !row[x1 - 1])',
+          '                x1--;',
+          '            if (x0 < x1)',
+          '                crk::pack_block_rect(src, p_.w, p_.h, x0, by, x1, by + 1, packed_.data() + ((size_t)by * bw + x0) * 8);',
+          '        }',
+          '    }'
+        ].join('\n'),
+        [
+          '    /* Into packed_: full frame on PackPool, partial frames with >=256 dirty blocks',
+          '     * across 2 threads skipping unchanged interior runs. */',
+          '    if (out.size() == 1 && out[0].w == bw && out[0].h == bh) {',
+          '        crk::pack_blocks(src, p_.w, p_.h, packed_.data(), kPackThreads, times_ ? &helpers_ns : nullptr);',
+          '    } else {',
+          '        size_t marked_blocks = 0;',
+          '        for (const PixelRect &b : out)',
+          '            marked_blocks += (size_t)b.w * b.h;',
+          '        if (marked_blocks >= 256)',
+          '            partial_pack_pool().run(src, p_.w, p_.h, block_mask_.data(), packed_.data());',
+          '        else',
+          '            PartialPackPool::pack_span(src, p_.w, p_.h, block_mask_.data(), packed_.data(), 0, bh);',
+          '    }'
+        ].join('\n'),
+        'src/video_layer.cpp write_packed parallel'
+      );
+      vlCpp = replaceExactOrThrow(
+        vlCpp,
+        'staged_.small_motion = m.bytes <= MapUpload::kIndices;',
+        'staged_.small_motion = m.bytes <= map_.indices_bytes();',
+        'src/video_layer.cpp small_motion'
+      );
+      vlCpp = replaceExactOrThrow(
+        vlCpp,
+        [
+          '    if (p_.always_packed) {',
+          '        /* the blocks that changed, the buffer whole when stale */',
+          '        staged_.packed = true;',
+          '        staged_.raw = staged_.accepted = write_packed(staged_.rects, whole, buffer_stale_, &written);',
+          '    } else {'
+        ].join('\n'),
+        [
+          '    if (p_.always_packed && dictionary_ && (whole || map_.indexed(block_bank_) || raw > map_.indices_bytes())) {',
+          '        const Stage st = stage_blocks(now_ms, fresh);',
+          '        if (st == Stage::Wrote) {',
+          '            planned_hidden(true);',
+          '            if (uncover)',
+          '                uncovers_++;',
+          '        }',
+          '        return st;',
+          '    }',
+          '    if (p_.always_packed) {',
+          '        /* the blocks that changed, the buffer whole when stale */',
+          '        staged_.packed = true;',
+          '        staged_.raw = staged_.accepted = write_packed(staged_.rects, whole, buffer_stale_, &written);',
+          '        if (map_banks())',
+          '            map_.commit(block_bank_, false);',
+          '    } else {'
+        ].join('\n'),
+        'src/video_layer.cpp always_packed dictionary'
+      );
+      vlCpp = replaceExactOrThrow(
+        vlCpp,
+        '            map_.pixels(staged_.next_bank).data(), 544, 4, plan.rects, &rect_scratch_,',
+        '            map_.pixels(staged_.next_bank).data(), map_.tex_w(), 4, plan.rects, &rect_scratch_,',
+        'src/video_layer.cpp stage_blocks tex_w'
+      );
+      vlCpp = replaceExactOrThrow(
+        vlCpp,
+        [
+          '    if (s.kind == Kind::Blocks) {',
+          '        block_bank_ = s.next_bank;',
+          '        if (p_.map_updates)'
+        ].join('\n'),
+        [
+          '    if (s.kind == Kind::Blocks) {',
+          '        block_bank_ = s.next_bank;',
+          '        if (p_.always_packed) {',
+          '            shown_.swap(front_);',
+          '            front_stale_ = true;',
+          '            planner_.reset();',
+          '            buffer_stale_ = false;',
+          '            first_ = false;',
+          '            packed_writes_++;',
+          '            shown_ms_ = front_ms_;',
+          '            front_pending_ = false;',
+          '            return;',
+          '        }',
+          '        if (p_.map_updates)'
+        ].join('\n'),
+        'src/video_layer.cpp committed always_packed blocks'
+      );
+      vlCpp = replaceExactOrThrow(
+        vlCpp,
+        '    if (p_.always_packed)\n        return block_buf_[0] ? b : 0;',
+        '    if (p_.always_packed)\n        return (block_buf_[0] ? b : 0) + (block_buf_[1] ? b : 0);',
+        'src/video_layer.cpp buffer_bytes'
+      );
+      fs.writeFileSync(vlCppPath, vlCpp, 'utf8');
+    }
+  }
+
+  // 3. Compositor: enable MapUpload dictionary for all supported sizes (including 1632x540
+  //    and always_packed + map_updates) while keeping 1088x480 on untouched crk::map_block_shader().
+  const compHPath = path.join(crDir, 'src', 'compositor.h');
+  const compPath = path.join(crDir, 'src', 'compositor.cpp');
+  if (fs.existsSync(compHPath) && fs.existsSync(compPath)) {
+    let compH = fs.readFileSync(compHPath, 'utf8');
+    if (compH.indexOf('wide_map_fx_') === -1 && compH.indexOf('int map_fx_ = 0;') !== -1) {
+      compH = replaceExactOrThrow(
+        compH,
+        '    int map_fx_ = 0;\n    bool map_tried_ = false;',
+        '    int map_fx_ = 0;\n    bool map_tried_ = false;\n    int wide_map_fx_ = 0, wide_edge_fx_ = 0;\n    bool wide_map_tried_ = false;',
+        'src/compositor.h wide_map_fx_'
+      );
+      fs.writeFileSync(compHPath, compH, 'utf8');
+    }
+    let comp = fs.readFileSync(compPath, 'utf8');
+    if (comp.indexOf('wide_map_fx_') === -1 && comp.indexOf('if (map_fx_) gpu_->drop_effect(map_fx_);') !== -1) {
+      comp = replaceExactOrThrow(
+        comp,
+        '    if (map_fx_) gpu_->drop_effect(map_fx_);',
+        '    if (map_fx_) gpu_->drop_effect(map_fx_);\n    if (wide_map_fx_) gpu_->drop_effect(wide_map_fx_);\n    if (wide_edge_fx_) gpu_->drop_effect(wide_edge_fx_);',
+        'src/compositor.cpp dtor wide_map_fx_'
+      );
+      comp = replaceExactOrThrow(
+        comp,
+        [
+          '    const bool map = vp.map_updates && pan && !packed_only && vp.w == 1088 && vp.h == 480;',
+          '    const size_t bytes = atlas * (packed_only ? 3 : 4) + (pan ? crk::block_bytes(vp.w, vp.h) : 0) +',
+          '                         (map ? 3 * MapUpload::kBytes + 2 * MapUpload::kTable : 0);',
+          '    const uint32_t id = admit(owner, target, (int64_t)bytes + (int64_t)composites - (int64_t)now_composites, err);',
+          '    if (!id)',
+          '        return 0;',
+          '    Entry &e = layers_[id];',
+          '    if (map && !map_tried_) {',
+          '        map_tried_ = true;',
+          '        std::string why;',
+          '        map_fx_ = gpu_->effect(kQuadVertexShader, crk::map_block_shader().c_str(), &why);',
+          '        if (map_fx_)',
+          '            edge_fx_[2] = gpu_->effect(kQuadVertexShader, edge_block_shader(true).c_str(), &why);',
+          '        if (!edge_fx_[2])',
+          '            log_warn("map dictionary unavailable: %s", why.c_str());',
+          '    }',
+          '    const bool indexed = map && map_fx_ && edge_fx_[2];',
+          '    VideoLayer *v = new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, indexed ? map_fx_ : block_fx_,',
+          '                                   vp, now_ms, indexed);'
+        ].join('\n'),
+        [
+          '    const bool map = vp.map_updates && pan && MapUpload::supported(vp.w, vp.h);',
+          '    const size_t map_bytes = map ? crk::block_bytes(vp.w, vp.h) : 0;',
+          '    const size_t bytes = atlas * (packed_only ? 3 : 4) + (pan ? crk::block_bytes(vp.w, vp.h) : 0) +',
+          '                         (map ? 3 * map_bytes + 2 * MapUpload::kTable : 0);',
+          '    const uint32_t id = admit(owner, target, (int64_t)bytes + (int64_t)composites - (int64_t)now_composites, err);',
+          '    if (!id)',
+          '        return 0;',
+          '    Entry &e = layers_[id];',
+          '    const bool wide_map = map && (vp.w != 1088 || vp.h != 480);',
+          '    if (map && !wide_map && !map_tried_) {',
+          '        map_tried_ = true;',
+          '        std::string why;',
+          '        map_fx_ = gpu_->effect(kQuadVertexShader, crk::map_block_shader().c_str(), &why);',
+          '        if (map_fx_)',
+          '            edge_fx_[2] = gpu_->effect(kQuadVertexShader, edge_block_shader(true).c_str(), &why);',
+          '        if (!edge_fx_[2])',
+          '            log_warn("map dictionary unavailable: %s", why.c_str());',
+          '    }',
+          '    if (wide_map && !wide_map_tried_) {',
+          '        wide_map_tried_ = true;',
+          '        std::string why;',
+          '        wide_map_fx_ = gpu_->effect(kQuadVertexShader, wide_map_block_shader().c_str(), &why);',
+          '        if (wide_map_fx_)',
+          '            wide_edge_fx_ = gpu_->effect(kQuadVertexShader, wide_edge_block_shader().c_str(), &why);',
+          '        if (!wide_edge_fx_)',
+          '            log_warn("wide map dictionary unavailable: %s", why.c_str());',
+          '    }',
+          '    const bool indexed = wide_map ? (wide_map_fx_ && wide_edge_fx_) : (map && map_fx_ && edge_fx_[2]);',
+          '    const int bfx = indexed ? (wide_map ? wide_map_fx_ : map_fx_) : block_fx_;',
+          '    VideoLayer *v = new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, bfx,',
+          '                                   vp, now_ms, indexed);'
+        ].join('\n'),
+        'src/compositor.cpp add_video wide_map'
+      );
+      comp = replaceExactOrThrow(
+        comp,
+        [
+          '                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1],',
+          '                                    mask_fx_[0], mask_fx_[video->dictionary() ? 2 : 1])) {'
+        ].join('\n'),
+        [
+          '                const bool wide_idx = video->dictionary() && (video->video().w != 1088 || video->video().h != 480);',
+          '                const int efx_blk = video->dictionary() ? (wide_idx ? wide_edge_fx_ : edge_fx_[2]) : edge_fx_[1];',
+          '                if (video->set_edge(ed, edge_fx_[0], efx_blk,',
+          '                                    mask_fx_[0], mask_fx_[video->dictionary() ? 2 : 1])) {'
+        ].join('\n'),
+        'src/compositor.cpp arrange wide_edge_fx_'
+      );
+      fs.writeFileSync(compPath, comp, 'utf8');
+    }
+  }
+}
+
+function patchWazePerf(wocDir) {
+  // 1. Batch PacketQueue::push() wakeups: notify consumer only on 0 -> 1 transition (~90% fewer futex wakes)
+  const pqPath = path.join(wocDir, 'src', 'packet_queue.h');
+  if (fs.existsSync(pqPath)) {
+    let pq = fs.readFileSync(pqPath, 'utf8');
+    if (pq.indexOf('COCKPIT_PQ_BATCH_WAKE') === -1) {
+      pq = replaceExactOrThrow(
+        pq,
+        [
+          '        const int64_t now = now_us();',
+          '        {',
+          '            std::lock_guard<std::mutex> lock(mutex_);',
+          '            while (count_ > 0 && (count_ == slots_.size() || bytes_ + len > max_bytes_))',
+          '                drop_oldest();',
+          '            if (len > max_bytes_ || slots_.empty()) {',
+          '                carry_++;',
+          '                overflows_++;',
+          '                return;',
+          '            }',
+          '            Packet &p = slots_[(head_ + count_) % slots_.size()];',
+          '            if (p.data.capacity() == 0 && !free_.empty()) {',
+          '                p.data = std::move(free_.back());',
+          '                free_.pop_back();',
+          '            }',
+          '            p.data.assign(data, data + len);',
+          '            p.source = source;',
+          '            p.dropped = carry_;',
+          '            p.frame_start = frame_start;',
+          '            p.arrived_us = now;',
+          '            carry_ = 0;',
+          '            count_++;',
+          '            bytes_ += len;',
+          '            starts_ += frame_start;',
+          '            if (count_ > high_)',
+          '                high_ = count_;',
+          '        }',
+          '        cv_.notify_one();'
+        ].join('\n'),
+        [
+          '        const int64_t now = now_us();',
+          '        bool notify = false;',
+          '        {',
+          '            std::lock_guard<std::mutex> lock(mutex_);',
+          '            while (count_ > 0 && (count_ == slots_.size() || bytes_ + len > max_bytes_))',
+          '                drop_oldest();',
+          '            if (len > max_bytes_ || slots_.empty()) {',
+          '                carry_++;',
+          '                overflows_++;',
+          '                return;',
+          '            }',
+          '            Packet &p = slots_[(head_ + count_) % slots_.size()];',
+          '            if (p.data.capacity() == 0 && !free_.empty()) {',
+          '                p.data = std::move(free_.back());',
+          '                free_.pop_back();',
+          '            }',
+          '            p.data.assign(data, data + len);',
+          '            p.source = source;',
+          '            p.dropped = carry_;',
+          '            p.frame_start = frame_start;',
+          '            p.arrived_us = now;',
+          '            carry_ = 0;',
+          '            count_++;',
+          '            bytes_ += len;',
+          '            starts_ += frame_start;',
+          '            if (count_ > high_)',
+          '                high_ = count_;',
+          '            /* COCKPIT_PQ_BATCH_WAKE: only wake decode thread on empty -> non-empty transition */',
+          '            notify = count_ == 1;',
+          '        }',
+          '        if (notify)',
+          '            cv_.notify_one();'
+        ].join('\n'),
+        'waze-on-cluster/src/packet_queue.h push'
+      );
+      fs.writeFileSync(pqPath, pq, 'utf8');
+    }
+  }
+
+  // 2. Fix active poll rate when cluster and HUD are both off on iDrive 7 (1000 ms instead of 250 ms)
+  const mainPath = path.join(wocDir, 'src', 'main.cpp');
+  if (fs.existsSync(mainPath)) {
+    let main = fs.readFileSync(mainPath, 'utf8');
+    const oldActive = 'active = live || control.owner_fd() >= 0 || (fs.state != "idle" && !(id8 && fs.state == "off")) ||';
+    if (main.indexOf(oldActive) !== -1) {
+      main = replaceExactOrThrow(
+        main,
+        oldActive,
+        'active = live || control.owner_fd() >= 0 || (fs.state != "idle" && fs.state != "off") ||',
+        'waze-on-cluster/src/main.cpp active off poll'
+      );
+      fs.writeFileSync(mainPath, main, 'utf8');
+    }
+  }
+}
+
 function patchIdriveApps(rootDir) {
   const crDir = path.join(rootDir, 'native', 'cluster-render');
   const wocDir = path.join(rootDir, 'native', 'waze-on-cluster');
@@ -1107,6 +1868,8 @@ function patchIdriveApps(rootDir) {
   patchMapGeometry(crDir);
   // 1b. Embed alpha-cutout dial/bezel mask + discard directly in video shaders so KOMBI4 dials stay 100% intact
   patchHostVideoMask(crDir);
+  // 1c. Generalize MapUpload dictionary compression to FullView 1632x540 & parallelize write_packed()
+  patchClusterRenderPerf(crDir);
 
   // 2. Bump cluster-render SemVer cleanly (> 2.0.29 forks) & ensure uninstallable in MGU Store
   const crCompPath = path.join(crDir, 'component.json');
@@ -1134,11 +1897,14 @@ function patchIdriveApps(rootDir) {
   // (a third of the bytes) and the exact picture follows. With 0 (bmw-apps v0.9.31, v0.9.35-0.9.36 here)
   // every 1632x540 hosted update waited for ~1.3 MB of budget: a moving FullView map managed ~4 updates/s.
   wocConf = setIniLine(wocConf, 'pan_blocks', '1');
-  wocConf = setIniLine(wocConf, 'tex_level_bits', '0');
-  wocConf = setIniLine(wocConf, 'dirty_threshold', '4');
-  wocConf = setIniLine(wocConf, 'dirty_settle_ms', '250');
-  wocConf = setIniLine(wocConf, 'target_fps', '30');
-  wocConf = setIniLine(wocConf, 'picture_fps', '30');
+  // Live MGU A/B test on 1632x540 FullView: upstream defaults (2 / 8 / 1000) drop static
+  // cluster-render CPU by ~35% and static KOMBI uploads by ~96% vs bmw-apps' 0 / 4 / 250.
+  wocConf = setIniLine(wocConf, 'tex_level_bits', '2');
+  wocConf = setIniLine(wocConf, 'dirty_threshold', '8');
+  wocConf = setIniLine(wocConf, 'dirty_settle_ms', '1000');
+  // 20 fps matches FullView 1632x540 dictionary-compressed throughput while cutting VPP/pack/diff CPU ~33% vs 30 fps.
+  wocConf = setIniLine(wocConf, 'target_fps', '20');
+  wocConf = setIniLine(wocConf, 'picture_fps', '20');
   fs.writeFileSync(wocConfPath, wocConf, 'utf8');
 
   // 3b. Scale/crop unhosted 1632x720 frame with live 1.0x..1.5x centered zoom in native 1088x480 mode
@@ -1147,6 +1913,8 @@ function patchIdriveApps(rootDir) {
   patchCarplayPhysicalSize(wocDir);
   // 3d. Embed Waze Turn Card & ETA Pill center-screen + cluster-map visual extractor (`waze_nav.json`)
   patchWazeNavVision(wocDir);
+  // 3e. Batch PacketQueue wakeups & fix idle/off poll interval on iDrive 7
+  patchWazePerf(wocDir);
 
   // 4. Patch patchd.js so --panel high defaults to 1632x720 when waze-on-cluster.conf sets tex_size = 1632x720
   // (Leaving mock unit tests without that conf expecting 1088x480 passing 100%)
@@ -1408,6 +2176,8 @@ module.exports = {
   UPSTREAM_PINS,
   patchMapGeometry,
   patchHostVideoMask,
+  patchClusterRenderPerf,
   patchNativeMapZoom,
+  patchWazePerf,
   patchIdriveApps
 };

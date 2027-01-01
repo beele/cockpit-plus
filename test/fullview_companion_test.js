@@ -197,10 +197,10 @@ function testActivatePendingRecoveryWhenWazeArrivesLater() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.11.1');
-  assert.strictEqual(appJson.requires['cluster-render'], '2.12.0');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.22.0');
-  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.26');
+  assert.strictEqual(appJson.version, '0.11.2');
+  assert.strictEqual(appJson.requires['cluster-render'], '2.12.1');
+  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.22.1');
+  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.27');
 
   const dryRes = childProcess.execFileSync(
     process.execPath,
@@ -218,7 +218,7 @@ function testAppRequiresAndSchema2Catalog() {
   const appEntry = catalog.components.find((c) => c.id === 'id7_cockpit_plus');
   assert.ok(toolEntry && toolEntry.kind === 'tool' && toolEntry.artifact && toolEntry.artifact.sha256);
   assert.ok(appEntry && appEntry.kind === 'app' && appEntry.artifact && appEntry.artifact.sha256);
-  assert.deepStrictEqual(toolEntry.requires, { 'cluster-render': '2.12.0', 'waze-on-cluster': '2.22.0' });
+  assert.deepStrictEqual(toolEntry.requires, { 'cluster-render': '2.12.1', 'waze-on-cluster': '2.22.1' });
   assert.ok(toolEntry.texts && toolEntry.texts['zh-CN'] && toolEntry.texts['zh-CN'].title, 'tool catalog entry must include zh-CN texts');
   assert.ok(appEntry.texts && appEntry.texts['zh-CN'] && appEntry.texts['zh-CN'].title, 'app catalog entry must include zh-CN texts');
   assert.ok(toolEntry.texts && toolEntry.texts['zh-TW'] && toolEntry.texts['zh-TW'].title, 'tool catalog entry must include zh-TW texts');
@@ -230,7 +230,7 @@ function testAppRequiresAndSchema2Catalog() {
   const sorted = sortComponentsForInstall([
     appEntry,
     toolEntry,
-    { id: 'waze-on-cluster', kind: 'tool', requires: { 'cluster-render': '2.12.0' } },
+    { id: 'waze-on-cluster', kind: 'tool', requires: { 'cluster-render': '2.12.1' } },
     { id: 'cluster-render', kind: 'tool' },
     { id: 'app-privacy', kind: 'tool' },
   ]);
@@ -244,7 +244,7 @@ function testAppRequiresAndSchema2Catalog() {
   const toolTgz = path.join(ROOT, 'dist', toolEntry.artifact.name);
   const verifiedTool = verifyToolPackage(toolTgz);
   assert.strictEqual(verifiedTool.id, 'cockpit-fullview');
-  assert.deepStrictEqual(verifiedTool.requires, { 'cluster-render': '2.12.0', 'waze-on-cluster': '2.22.0' });
+  assert.deepStrictEqual(verifiedTool.requires, { 'cluster-render': '2.12.1', 'waze-on-cluster': '2.22.1' });
   const entries = readTarEntries(toolTgz);
   assert.ok(entries.has('component.json'));
   assert.ok(entries.has('files/cockpit_fullview.js'));
@@ -288,11 +288,107 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     'std::string edge_block_shader(bool indexed);',
     'bool set_edge(const VideoEdge &e, int atlas_effect, int block_effect);',
     '    void make_edge_quads();',
-    '    void drop_edge_quads();'
+    '    void drop_edge_quads();',
+    '    static const unsigned kPackThreads = 3;',
+    '    bool map_banks() const { return p_.map_updates && p_.w == 1088 && p_.h == 480; }'
+  ].join('\n'), 'utf8');
+  fs.writeFileSync(path.join(crDir, 'src', 'map_upload.h'), [
+    '    static constexpr size_t kTable = 65536;',
+    '    static constexpr size_t kRow = 544 * 4;',
+    '    static constexpr size_t kIndices = 30 * kRow;',
+    '    static constexpr size_t kBytes = 120 * kRow;',
+    '',
+    '    crk::UploadPlan plan(Bytes &blocks, unsigned bank, bool index);',
+    '    Bank banks_[2];',
+    '    Bytes dictionary_;'
+  ].join('\n'), 'utf8');
+  fs.writeFileSync(path.join(crDir, 'src', 'map_upload.cpp'), [
+    'size_t MapUpload::encode(const Bytes &blocks, size_t limit)',
+    '{',
+    '    dictionary_.resize(kBytes);',
+    '    lookup_.assign(kTable, 0);',
+    '    size_t end = kIndices;',
+    '    for (size_t i = 0; i < kBytes; i += 8) {',
+    '        uint64_t key;',
+    '        std::memcpy(&key, &blocks[i], 8);',
+    '        uint16_t pos = (uint16_t)(((key ^ (key >> 31)) * 11400714819323198485ull) >> 48);',
+    '        unsigned probes = 0;',
+    '        while (lookup_[pos] && std::memcmp(&dictionary_[kIndices + (lookup_[pos] - 1) * 8], &blocks[i], 8)) {',
+    '            if (++probes == 32)',
+    '                return 0;',
+    '            ++pos;',
+    '        }',
+    '        if (!lookup_[pos]) {',
+    '            if (end + 8 > limit)',
+    '                return 0;',
+    '            lookup_[pos] = (uint16_t)((end - kIndices) / 8 + 1);',
+    '            std::memcpy(&dictionary_[end], &blocks[i], 8);',
+    '            end += 8;',
+    '        }',
+    '        const unsigned id = lookup_[pos] - 1;',
+    '        dictionary_[i / 4] = (uint8_t)id;',
+    '        dictionary_[i / 4 + 1] = (uint8_t)(id >> 8);',
+    '    }',
+    '    const size_t padded = (end + kRow - 1) / kRow * kRow;',
+    '    std::fill(dictionary_.begin() + end, dictionary_.begin() + padded, 0);',
+    '    return padded;',
+    '}',
+    '',
+    '// A partial write addresses 8-byte blocks in the destination bank. An',
+    '// indexed image can use a shorter prefix than its predecessor.',
+    'static UploadPlan changes(const MapUpload::Bytes &before, const MapUpload::Bytes &after, size_t bytes)',
+    '{',
+    '    const uint32_t rows = (uint32_t)(bytes / MapUpload::kRow);',
+    '    if (before.size() >= bytes) {',
+    '        for (unsigned tile : {4u, 8u, 16u, 32u}) {',
+    '            crk::UploadPlanner planner(272, rows, 8, tile, tile);',
+    '            UploadPlan delta = planner.plan(before.data(), after.data(), 0, nullptr, nullptr, false);',
+    '            if (delta.rects.size() > kMaxWrites)',
+    '                continue;',
+    '            for (PixelRect &r : delta.rects) {',
+    '                r.x *= 2;',
+    '                r.w *= 2;',
+    '            }',
+    '            if (delta.bytes + delta.rects.size() * kRectCost < bytes)',
+    '                return delta;',
+    '            break;',
+    '        }',
+    '    }',
+    '    UploadPlan p;',
+    '    p.bytes = bytes;',
+    '    p.rects.push_back({0, 0, 544, rows});',
+    '    return p;',
+    '}',
+    '',
+    'UploadPlan MapUpload::plan(Bytes &blocks, unsigned bank, bool index)',
+    '{',
+    '    Bank &dst = banks_[bank];',
+    '    UploadPlan p = changes(dst.bytes, blocks, kBytes);',
+    '    const size_t cost = p.bytes + kRectCost * p.rects.size();',
+    '    const size_t limit = std::min(cost - cost / 16, kBytes - kRow);',
+    '    const size_t n = index && limit > kIndices ? encode(blocks, limit) : 0;',
+    '    dst.indexed = n && n <= limit;',
+    '    if (dst.indexed) {',
+    '        p = changes(dst.bytes, dictionary_, n);',
+    '        dictionary_.resize(n);',
+    '        dst.bytes.swap(dictionary_);',
+    '    } else {',
+    '        dst.bytes.swap(blocks);',
+    '    }',
+    '    return p;',
+    '}'
   ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'src', 'video_layer.cpp'), [
+    '#include <algorithm>',
     'VideoLayer::VideoLayer(uint32_t id, int target, uint64_t seq, crk::UploadPacer &pacer, int atlas_effect,',
+    '      motion_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, 0), dictionary_(dictionary)',
     'if (g_ && s.drawn && opaque_ && s.opacity * s.fade >= 1.0f && !s.turned)',
+    '    } else {',
+    '        const uint32_t bw = crk::block_texels_w(p_.w), bh = crk::block_texels_h(p_.h);',
+    '        good = (block_buf_[0] = g->buffer(TexFormat::RGBA8, bw, bh, Sampling::Nearest)) != 0;',
+    '        good = good && make_block_quads(g);',
+    '        block_bank_ = 0;',
+    '    }',
     'bool VideoLayer::make_atlas_quads(Graph *g)',
     '{',
     '    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;',
@@ -337,18 +433,69 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '        drop_edge_quads();',
     '        make_edge_quads();',
     '    }',
-    '    set_opacity();'
+    '    set_opacity();',
+    'size_t VideoLayer::write_packed(const std::vector<PixelRect> &rects, bool whole, bool fill, bool *written)',
+    '    /* Into packed_: all of it on the packing threads, else each row\'s',
+    '     * marked blocks from the first to the last, its rows converted once. */',
+    '    if (out.size() == 1 && out[0].w == bw && out[0].h == bh) {',
+    '        crk::pack_blocks(src, p_.w, p_.h, packed_.data(), kPackThreads, times_ ? &helpers_ns : nullptr);',
+    '    } else {',
+    '        for (uint32_t by = 0; by < bh; by++) {',
+    '            const uint8_t *row = block_mask_.data() + (size_t)by * bw;',
+    '            uint32_t x0 = 0, x1 = bw;',
+    '            while (x0 < bw && !row[x0])',
+    '                x0++;',
+    '            while (x1 > x0 && !row[x1 - 1])',
+    '                x1--;',
+    '            if (x0 < x1)',
+    '                crk::pack_block_rect(src, p_.w, p_.h, x0, by, x1, by + 1, packed_.data() + ((size_t)by * bw + x0) * 8);',
+    '        }',
+    '    }',
+    'staged_.small_motion = m.bytes <= MapUpload::kIndices;',
+    '    if (p_.always_packed) {',
+    '        /* the blocks that changed, the buffer whole when stale */',
+    '        staged_.packed = true;',
+    '        staged_.raw = staged_.accepted = write_packed(staged_.rects, whole, buffer_stale_, &written);',
+    '    } else {',
+    '            map_.pixels(staged_.next_bank).data(), 544, 4, plan.rects, &rect_scratch_,',
+    '    if (s.kind == Kind::Blocks) {',
+    '        block_bank_ = s.next_bank;',
+    '        if (p_.map_updates)',
+    '    if (p_.always_packed)',
+    '        return block_buf_[0] ? b : 0;'
   ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'src', 'compositor.h'), [
+    '    int map_fx_ = 0;',
+    '    bool map_tried_ = false;',
     '    int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */',
     '    bool edge_tried_ = false;',
     '    bool edge_effects();'
   ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'src', 'compositor.cpp'), [
+    '    if (map_fx_) gpu_->drop_effect(map_fx_);',
     '    for (int fx : edge_fx_)',
     '        if (fx) gpu_->drop_effect(fx);',
     '    return edge_fx_[0] != 0;',
     '}',
+    '    const bool map = vp.map_updates && pan && !packed_only && vp.w == 1088 && vp.h == 480;',
+    '    const size_t bytes = atlas * (packed_only ? 3 : 4) + (pan ? crk::block_bytes(vp.w, vp.h) : 0) +',
+    '                         (map ? 3 * MapUpload::kBytes + 2 * MapUpload::kTable : 0);',
+    '    const uint32_t id = admit(owner, target, (int64_t)bytes + (int64_t)composites - (int64_t)now_composites, err);',
+    '    if (!id)',
+    '        return 0;',
+    '    Entry &e = layers_[id];',
+    '    if (map && !map_tried_) {',
+    '        map_tried_ = true;',
+    '        std::string why;',
+    '        map_fx_ = gpu_->effect(kQuadVertexShader, crk::map_block_shader().c_str(), &why);',
+    '        if (map_fx_)',
+    '            edge_fx_[2] = gpu_->effect(kQuadVertexShader, edge_block_shader(true).c_str(), &why);',
+    '        if (!edge_fx_[2])',
+    '            log_warn("map dictionary unavailable: %s", why.c_str());',
+    '    }',
+    '    const bool indexed = map && map_fx_ && edge_fx_[2];',
+    '    VideoLayer *v = new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, indexed ? map_fx_ : block_fx_,',
+    '                                   vp, now_ms, indexed);',
     '                if (ed.on() && !edge_effects())',
     '                    ed = VideoEdge();',
     '                auto *video = static_cast<VideoLayer *>(e.layer.get());',
@@ -483,6 +630,40 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     'utf8'
   );
   fs.writeFileSync(
+    path.join(wocDir, 'src', 'packet_queue.h'),
+    [
+      '        const int64_t now = now_us();',
+      '        {',
+      '            std::lock_guard<std::mutex> lock(mutex_);',
+      '            while (count_ > 0 && (count_ == slots_.size() || bytes_ + len > max_bytes_))',
+      '                drop_oldest();',
+      '            if (len > max_bytes_ || slots_.empty()) {',
+      '                carry_++;',
+      '                overflows_++;',
+      '                return;',
+      '            }',
+      '            Packet &p = slots_[(head_ + count_) % slots_.size()];',
+      '            if (p.data.capacity() == 0 && !free_.empty()) {',
+      '                p.data = std::move(free_.back());',
+      '                free_.pop_back();',
+      '            }',
+      '            p.data.assign(data, data + len);',
+      '            p.source = source;',
+      '            p.dropped = carry_;',
+      '            p.frame_start = frame_start;',
+      '            p.arrived_us = now;',
+      '            carry_ = 0;',
+      '            count_++;',
+      '            bytes_ += len;',
+      '            starts_ += frame_start;',
+      '            if (count_ > high_)',
+      '                high_ = count_;',
+      '        }',
+      '        cv_.notify_one();'
+    ].join('\n'),
+    'utf8'
+  );
+  fs.writeFileSync(
     path.join(wocDir, 'src', 'main.cpp'),
     [
       '#include "turn_card_setting.h"',
@@ -497,6 +678,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       '    GuidanceLink guidance;',
       '    bool map_aa = false;   /* the map is Android Auto\'s, as far as can be told */',
       '    for (;;) {',
+      '        active = live || control.owner_fd() >= 0 || (fs.state != "idle" && !(id8 && fs.state == "off")) ||',
       '        status = status_line(fs, card.name(), turn_card_blocked(guided && !guidance.on_hook(), guidance.guiding(), guidance.nav_view()));',
       '        if (producer.take(&frame, &id, &same, &part, &frame_w, &frame_h, &hud_part)) {',
       '            if (!same && share.wanted())',
@@ -527,8 +709,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
 
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.12.0');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.22.0');
+  assert.strictEqual(res.clusterRenderVersion, '2.12.1');
+  assert.strictEqual(res.wazeOnClusterVersion, '2.22.1');
   assert.strictEqual(res.robertnWazeAppVersion, '0.12.0');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
@@ -623,8 +805,17 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     const kv = l.split('=').map((s) => s.trim());
     quality[kv[0]] = kv[1];
   });
-  const wantQuality = { pan_blocks: 1, tex_level_bits: 0, dirty_threshold: 4, dirty_settle_ms: 250, target_fps: 30, picture_fps: 30 };
+  const wantQuality = { pan_blocks: 1, tex_level_bits: 2, dirty_threshold: 8, dirty_settle_ms: 1000, target_fps: 20, picture_fps: 20 };
   Object.keys(wantQuality).forEach((k) => assert.strictEqual(quality[k], String(wantQuality[k]), k));
+  // Option 2 native perf patches: wide MapUpload dictionary + 2-thread partial block packing + PacketQueue batching + ID7 off poll
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'map_upload.h'), 'utf8').includes('COCKPIT_WIDE_MAP_UPLOAD'), 'map_upload.h must support generalized dimensions');
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'map_upload.cpp'), 'utf8').includes('COCKPIT_WIDE_MAP_UPLOAD'), 'map_upload.cpp must use runtime dimensions');
+  assert.ok(vlHOut.includes('static const unsigned kPackThreads = 2;'), 'kPackThreads must be capped at 2 on 4-core MGU');
+  assert.ok(vlHOut.includes('MapUpload::supported(p_.w, p_.h)'), 'map_banks() must use MapUpload::supported()');
+  assert.ok(vlCppOut.includes('PartialPackPool') && vlCppOut.includes('wide_map_block_shader()'), 'video_layer.cpp must include PartialPackPool and wide_map_block_shader');
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('wide_map_fx_'), 'compositor.cpp must lazily compile wide_map_fx_ for non-1088x480 maps');
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'packet_queue.h'), 'utf8').includes('notify = count_ == 1;'), 'packet_queue.h must batch cv_.notify_one() on 0->1 transitions');
+  assert.ok(fs.readFileSync(path.join(wocDir, 'src', 'main.cpp'), 'utf8').includes('(fs.state != "idle" && fs.state != "off")'), 'waze-on-cluster main.cpp must slow poll when off on ID7 too');
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitFullviewResArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitMigrateKeepArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitEnsureFullviewFeatures'));

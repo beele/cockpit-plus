@@ -28,9 +28,19 @@ $CR/src/video_layer.cpp	float sideW = 544\.0	Comfort Wings mask for the 260 km/h
 $CR/src/server.cpp	32, 4, 160\}	mask_mode 4 accepted from clients
 $CR/cluster-render.conf	^${S}upload_burst_ms${S}=${S}100	conf: upload burst below one exact map picture
 $CR/src/server.cpp	"host_mask_wings"	Comfort Wings mask revision reported to clients
+$CR/src/map_upload.h	COCKPIT_WIDE_MAP_UPLOAD	generalized MapUpload dictionary sizes (1632x540, 896x496, 1632x720)
+$CR/src/map_upload.cpp	COCKPIT_WIDE_MAP_UPLOAD	runtime-sized MapUpload::encode and delta planner
+$CR/src/video_layer.h	kPackThreads = 2;	2-thread block packing cap for 4-core MGU
+$CR/src/video_layer.cpp	PartialPackPool	2-thread run-aware partial block packing in write_packed()
+$CR/src/video_layer.cpp	wide_map_block_shader\(\)	wide indexed map block shader (kWideMapLookup)
+$CR/src/compositor.cpp	wide_map_fx_	compositor compiles wide indexed shaders for non-1088x480 maps
 $CR/component.json	"uninstallable": true	cluster-render uninstallable
 $WOC/waze-on-cluster.conf	^${S}tex_size${S}=${S}1632x720	conf: 1632x720 texture
+$WOC/waze-on-cluster.conf	^${S}target_fps${S}=${S}20	conf: 20 fps cluster map target
+$WOC/waze-on-cluster.conf	^${S}picture_fps${S}=${S}20	conf: 20 fps decoder picture cap
 $WOC/waze-on-cluster.conf	^${S}waze_nav${S}=${S}1	conf: Waze extractor on
+$WOC/src/packet_queue.h	COCKPIT_PQ_BATCH_WAKE	PacketQueue batches cv_.notify_one() on 0->1 transitions
+$WOC/src/main.cpp	fs\.state != "idle" && fs\.state != "off"	ID7 slow-polls (1000 ms) when cluster and HUD are both off
 $WOC/src/keys.cpp	"waze_nav"	waze_nav config keys defined
 $WOC/src/main.cpp	WazeNavExtractor	Waze extractor wired into main.cpp
 $WOC/src/main.cpp	COCKPIT_VISION_MODE	Cockpit+ switches the Waze reader (vision_mode_path)
