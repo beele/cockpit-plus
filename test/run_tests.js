@@ -3496,7 +3496,7 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.version, '0.11.0');
+        assert.strictEqual(appSpec.version, '0.11.1');
         assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.12.0');
         assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.22.0');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.2.26');

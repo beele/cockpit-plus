@@ -197,7 +197,7 @@ function testActivatePendingRecoveryWhenWazeArrivesLater() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.version, '0.11.0');
+  assert.strictEqual(appJson.version, '0.11.1');
   assert.strictEqual(appJson.requires['cluster-render'], '2.12.0');
   assert.strictEqual(appJson.requires['waze-on-cluster'], '2.22.0');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.26');

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.11.1
 
 Brings in `bmw-apps/cockpit-plus-pl` v0.10.2, and reports why nothing is drawn.
 
@@ -18,7 +18,6 @@ Brings in `bmw-apps/cockpit-plus-pl` v0.10.2, and reports why nothing is drawn.
 ### Fixes
 
 - **Efficiency averages** on cars that report them through the second-generation trip computer (`ResetLogic2`): they are used when the newest table lacks the selected period, and a message without averages no longer clears them.
-
 - **Cockpit+ says why nothing is drawn.** When the cluster and HUD stay empty, Studio, the main status row and the diagnostics page show the reason and what to do, and the log records when it started and ended:
   - `cluster-render` blocked Cockpit+, because the cluster display dropped out twice while it drew;
   - `cluster-render` has not answered yet, as when it lets apps back one at a time after a dropout;
@@ -35,6 +34,16 @@ These do not prevent the cluster from dropping its connection to the head unit, 
 - No message appears in Studio during a normal start and drive.
 - If the cluster and HUD go empty: note the message, and use **Save logs** in Maps on cluster before restarting the head unit.
 - After locking the car, the widgets go off as before.
+
+### Package versions in v0.11.1
+
+Only the app is new; the native components are those of v0.11.0.
+
+- `id7_cockpit_plus`: **0.11.1**
+- `cluster-render`: **2.12.0** (upstream 0.11.8)
+- `waze-on-cluster`: **2.22.0** (upstream 0.21.8)
+- `robertn_waze_cluster`: **0.12.0** (upstream 0.11.7)
+- `cockpit-fullview`: **1.2.26**
 
 ## v0.11.0
 

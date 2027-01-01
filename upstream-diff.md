@@ -1,13 +1,13 @@
 # Differences from upstream
 
-This repository (`beele/cockpit-plus`, v0.11.0) is a fork of a fork:
+This repository (`beele/cockpit-plus`, v0.11.1) is a fork of a fork:
 
 ```text
 Hyperionism/idrive7-cockpit-plus   v0.9.24 (366ab0f) ──► v0.9.29 (8459ae5) ──► … ──► v0.10.12 (458e5d0)
                                         │                    ┆ ported by hand             ┆ ported in part
 bmw-apps/cockpit-plus-pl                └─► v0.9.25 … v0.9.31 ─► v0.9.32 ─► v0.9.34 (d2f34e2) ─► v0.10.1 (93124ab) ─► v0.10.2 (c481e78)
                                                          │ merged     │ merged    │ merged             │ merged             │ merged
-beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.37 ─► v0.9.39 ─► v0.9.40 ─► v0.11.0 ─► unreleased
+beele/cockpit-plus (this repo)                           └─► v0.9.31 … v0.9.37 ─► v0.9.39 ─► v0.9.40 ─► v0.11.0 ─► v0.11.1
 ```
 
 | Repository | Role | Compared at |
@@ -157,7 +157,7 @@ Merged in v0.9.38 (2026-12-18). bmw-apps v0.9.32 also ported Hyperionism v0.9.29
 
 ### Release and other changes
 
-- Version 0.9.31 and up (now 0.11.0) in `app.json`, `package.json` and `mgu-repo.json`. MGU Store sees an update over bmw-apps 0.10.2 and Hyperionism 0.10.12.
+- Version 0.9.31 and up (now 0.11.1) in `app.json`, `package.json` and `mgu-repo.json`. MGU Store sees an update over bmw-apps 0.10.2 and Hyperionism 0.10.12.
 - The repository link (`repoLink` in `app.json`, the default repo in `release/build_catalog.js`, the README install source) points to `beele/cockpit-plus`.
 - The turn card distance setting marks its real default ("Always show while routing") instead of "350 m before turn". bmw-apps has the same wrong marker.
 - **Tests:**
@@ -281,7 +281,7 @@ Its two native fixes (display replies paired by session, and signals blocked bef
 
 ### Added since v0.9.24
 
-Details are in `CHANGELOG.md` (v0.9.25–v0.11.0).
+Details are in `CHANGELOG.md` (v0.9.25–v0.11.1).
 
 - **Waze guidance:**
   - Turn cards and ETA from Waze, read off the CarPlay screen by a C++ extractor. The sources are `apps/id7_cockpit_plus/waze_nav.js` and `native/waze_nav/`; the extractor is built into `waze-on-cluster`.
